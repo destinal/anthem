@@ -54,6 +54,7 @@ machine; USB and PCI devices of this computer passed to a machine.
     (cd host && cargo build --release)       # the library and the command line: host/target/release/anthem
     cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
     gui/build/anthem-gui                     # the window (--show ID: with that machine's window; --start ID: started, too)
+    ./install.sh                             # for yourself, without root: ~/.local/bin/anthem and anthem-gui, a menu entry
 
 Needs Linux with KVM (`/dev/kvm`), a Rust toolchain, Qt 6 and CMake for the window, and for QEMU: git, a C compiler, meson, ninja, glib2, pixman,
 libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where --tools` says what it found.
