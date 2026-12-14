@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Anthem
+Comment=macOS virtual machines on QEMU and KVM
+Exec=anthem-gui
+Icon=anthem
+Categories=System;Emulator;
+Terminal=false

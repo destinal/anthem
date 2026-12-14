@@ -10,7 +10,7 @@ passing a real device through. Everything the window does, the `anthem` command 
 wants to read it, so scripts and AI agents can drive it.
 
 **State: early.** What is here was started and seen working on one Linux computer (see "What works"). There is no
-window yet and no release to download.
+release to download.
 
 ## What works
 
@@ -40,7 +40,11 @@ Known not to work: with wifi=ax200 the card and its driver come up (macOS has a 
 simulated network failed in the one try made. The pointer reaches the first display only, unless the machine has a
 relative mouse and the pointer is grabbed.
 
-Not there yet, in the order planned: the window (being built in `gui/`); kernel debugging as a setting (KDP);
+- **The window** (`gui/`, Qt 6 Widgets): the machines on the left; the chosen one's Overview, Screen (the live
+  display, with keyboard and mouse), Settings (made from the same catalogue as `anthem settings`) and Logs; a window
+  per machine; a New machine dialog. Seen on X11; not tried on Wayland. The wheel does not scroll in the guest yet.
+
+Not there yet, in the order planned: terminals and files in the window; kernel debugging as a setting (KDP);
 making a system and a disk from Apple's downloads (the first-run wizard); kernel extensions of one's own per
 machine; USB and PCI devices of this computer passed to a machine.
 
@@ -48,8 +52,10 @@ machine; USB and PCI devices of this computer passed to a machine.
 
     ./build.sh                               # Anthem's QEMU: fetches QEMU 11.1.4, applies qemu/patches, builds
     (cd host && cargo build --release)       # the library and the command line: host/target/release/anthem
+    cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
+    gui/build/anthem-gui                     # the window (--show ID: with that machine's window; --start ID: started, too)
 
-Needs Linux with KVM (`/dev/kvm`), a Rust toolchain, and for QEMU: git, a C compiler, meson, ninja, glib2, pixman,
+Needs Linux with KVM (`/dev/kvm`), a Rust toolchain, Qt 6 and CMake for the window, and for QEMU: git, a C compiler, meson, ninja, glib2, pixman,
 libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where --tools` says what it found.
 
 ## A first machine
@@ -80,6 +86,7 @@ Two displays on a VirtIO GPU need another stick, which the engine builds:
 | --- | --- |
 | `host/core` | the library: machines and their settings, the QEMU command line, starting and supervising, QEMU's machine protocol, adb and the terminal, the engine, this computer's checks |
 | `host/ffi` | the library's C interface, for the window |
+| `gui` | the window: Qt 6 Widgets on that interface |
 | `host/cli` | `anthem`, the command line; its `run` is what a started machine is, a process of its own, so machines go on running when the terminal or window that started them is closed |
 | `qemu/`, `build.sh` | the changes to QEMU, applied to one pinned release, and what was learned about QEMU's own devices with macOS: [qemu/README.md](qemu/README.md) |
 | `guest/vdagent` | an experiment: the guest's end of QEMU's vdagent channel |
