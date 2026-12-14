@@ -3,6 +3,7 @@
 mod console;
 mod engine;
 mod files;
+mod setup;
 mod wait;
 
 use anthem_core::machine::{Create, DiskFrom, Machine};
@@ -25,6 +26,9 @@ usage: anthem <command>
   settings [ID] [--json]             every setting a machine has: what it is for, its values and its default;
                                      with ID: that machine's values. --json: the same for a program (the window's
                                      settings pages are made from it)
+  create NAME system=desktop|headless [KEY=VALUE ...]
+                                     a machine from a system disk that setup made: its disk keeps only what it
+                                     changes (an overlay), its stick is a copy
   create NAME disk=IMAGE stick=IMAGE [disk_from=overlay|copy|link] [kind=desktop|headless] [KEY=VALUE ...]
                                      a machine from a system disk and the stick it starts from (an Anathema build's
                                      target disk and stick.img). disk_from: overlay (the default) - the machine's
@@ -70,6 +74,21 @@ usage: anthem <command>
                                      kernel panicked. One line says how it ended. Exit status 0: reached; 1: not
                                      within the time; 2: it cannot come any more (the machine went off or panicked
                                      while adb was waited for, went off while a panic was); 3: an error
+  setup [--json]                     the steps from nothing to a system disk machines are made from, and how far
+                                     they are: Anathema fetched and built, Apple's macOS 27.3 installer, Kernel
+                                     Debug Kit and kernel headers downloaded (each after you have read and accepted
+                                     Apple's licence yourself), the system unpacked, its programs recompiled to
+                                     x86-64 (the long step, about an hour on 20 threads), installed into a folder,
+                                     and a disk made. About 150 GB at its peak; everything is in <work>/system
+  setup run [STEP] [--until STEP] [kinds=desktop|headless|both] [--progress json]
+                                     runs the steps that are not done, in order (--until: up to and with that one);
+                                     STEP: that one alone, again. A step that failed or was interrupted is run again
+                                     from its start; most go on where they stopped (a download, the recompiling).
+                                     kinds: which system disks the last step makes. --progress json: a line of JSON
+                                     for everything that happens, for a program; a licence is then answered on
+                                     standard input with the line: AGREE <sha256 of its text>
+  setup use installer=FILE           Apple's SharedSupport.dmg for 27.3 that you have already, in place of the download
+  setup stop                         ends a set-up the window started, with the step it is at
   engine [--json]                    the Anathema checkout that builds sticks: where it is, what it can build, what
                                      is missing. Exits 0 when it is ready
   engine set checkout=FOLDER [work=FOLDER] [kdk=FOLDER] [sdk=FOLDER]
@@ -124,16 +143,31 @@ fn create(args: &[String]) -> Result<()> {
     let mut opts = pairs(&args[2..])?;
     let o = opts.as_object_mut().unwrap();
     let mut take = |k: &str| o.remove(k).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
-    let disk = take("disk").ok_or_else(|| anyhow!("create needs disk=IMAGE: the system disk (an Anathema build's target disk)"))?;
-    let stick =
-        take("stick").ok_or_else(|| anyhow!("create needs stick=IMAGE: what the machine starts from (an Anathema build's stick.img)"))?;
+    // system=KIND: a system disk and its stick that set-up made
+    let system = take("system");
+    let made = match &system {
+        Some(kind) => Some(anthem_core::setup::image(&anthem_core::setup::system_dir(), kind).ok_or_else(|| {
+            anyhow!("there is no system disk \"{kind}\" yet: anthem setup says how far set-up is (anthem setup run kinds={kind} makes it)")
+        })?),
+        None => None,
+    };
+    let (disk, stick) = match made {
+        Some((d, s)) => (d.to_string_lossy().to_string(), s.to_string_lossy().to_string()),
+        None => (
+            take("disk").ok_or_else(|| {
+                anyhow!("create needs system=desktop (a system that setup made), or disk=IMAGE and stick=IMAGE of your own")
+            })?,
+            take("stick")
+                .ok_or_else(|| anyhow!("create needs stick=IMAGE: what the machine starts from (an Anathema build's stick.img)"))?,
+        ),
+    };
     let disk_from = match take("disk_from").as_deref() {
         None | Some("overlay") => DiskFrom::Overlay,
         Some("copy") => DiskFrom::Copy,
         Some("link") => DiskFrom::Link,
         Some(other) => bail!("disk_from: overlay, copy or link, not \"{other}\""),
     };
-    let kind = take("kind").unwrap_or_default();
+    let kind = take("kind").or(system).unwrap_or_default();
     if !["", "desktop", "headless"].contains(&kind.as_str()) {
         bail!("kind: desktop or headless, not \"{kind}\"");
     }
@@ -311,6 +345,7 @@ fn main() {
             "push" => files::push(&machine(&args)?, &args[2.min(args.len())..])?,
             "pull" => files::pull(&machine(&args)?, &args[2.min(args.len())..])?,
             "wait" => return Ok(wait::run(&args)),
+            "setup" => return setup::run(&args, &pairs),
             "doctor" => return engine::doctor(&args),
             "engine" => return engine::engine(&args, &pairs),
             "stick" => return engine::stick(&args),

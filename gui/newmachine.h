@@ -1,6 +1,8 @@
-// The dialog for a new machine: its name, the system disk and the stick it starts from (an Anathema
-// build's target disk and stick.img), what the disk starts into, and how the machine gets its disk
-// from the image. Create runs anthem_create_json on a worker thread and shows what it says.
+// The dialog for a new machine: its name, and what it is made from - a system set-up made (where
+// there is one: the plan's "systems"), or image files of the user's: the system disk and the
+// stick it starts from (an Anathema build's target disk and stick.img), what the disk starts
+// into, and how the machine gets its disk from the image. Create runs anthem_create_json on a
+// worker thread and shows what it says.
 #pragma once
 #include "widgets.h"
 #include "shell.h"
@@ -16,13 +18,47 @@ public:
         setWindowTitle(tr("New machine"));
         auto *v = new QVBoxLayout(this);
         v->setSpacing(12);
-        auto *form = new QFormLayout;
+        form = new QFormLayout;
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         form->setVerticalSpacing(10);
         name = new QLineEdit;
         name->setObjectName("name");
         name->setPlaceholderText(tr("Desktop"));
         form->addRow(tr("Name:"), name);
+        // a system set-up made, where there is one: the usual way to a machine
+        systems = take(anthem_setup_plan_json())["systems"].toArray();
+        if (!systems.isEmpty()) {
+            // (each in a row of the form: a note of several lines gets its height there)
+            auto *first = new QWidget;
+            auto *fl = new QHBoxLayout(first);
+            fl->setContentsMargins(0, 0, 0, 0);
+            fromSetup = new QRadioButton(tr("The system set-up made"));
+            fromSetup->setObjectName("from-setup");
+            fromSetup->setChecked(true);
+            fl->addWidget(fromSetup);
+            whichSystem = new QComboBox;
+            whichSystem->setObjectName("system");
+            for (const auto &v : std::as_const(systems)) {
+                const QString k = v.toObject()["kind"].toString();
+                whichSystem->addItem(k == "desktop" ? tr("with the macOS desktop") : k == "headless" ? tr("without a desktop (headless)") : k);
+            }
+            whichSystem->setVisible(systems.size() > 1);
+            fl->addWidget(whichSystem);
+            fl->addStretch(1);
+            form->addRow(tr("Made from:"), first);
+            QLabel *means = small(tr("The machine keeps only what it changes: the system disk is not written to, and any number of machines share it."));
+            means->setContentsMargins(style()->pixelMetric(QStyle::PM_ExclusiveIndicatorWidth) + style()->pixelMetric(QStyle::PM_RadioButtonLabelSpacing), 0, 0, 0);
+            form->addRow(QString(), means);
+            fromFiles = new QRadioButton(tr("Image files of my own"));
+            fromFiles->setObjectName("from-files");
+            form->addRow(QString(), fromFiles);
+            // (the two are one choice, though each is in a row of its own)
+            auto *either = new QButtonGroup(this);
+            either->addButton(fromSetup);
+            either->addButton(fromFiles);
+            connect(fromSetup, &QRadioButton::toggled, this, [this] { follow(); });
+        }
+        ownFrom = form->rowCount();
         disk = new QLineEdit;
         disk->setObjectName("disk");
         form->addRow(tr("System disk image:"), picker(disk, tr("System disk image"), tr("Disk images (*.qcow2 *.img *.raw);;All files (*)")));
@@ -41,7 +77,7 @@ public:
         v->addLayout(form);
 
         // how the machine gets its disk from the image (anthem help, create: disk_from)
-        auto *how = new QGroupBox(tr("The machine's disk"));
+        how = new QGroupBox(tr("The machine's disk"));
         auto *hl = new QVBoxLayout(how);
         hl->setSpacing(4);
         const struct {
@@ -94,6 +130,8 @@ public:
             connect(e, &QLineEdit::textChanged, this, [this] { follow(); });
         follow();
         setMinimumWidth(620);
+        shownOfSetup = -1;
+        follow();
     }
 
     // (while the machine is made the dialog stays: the work goes on whatever becomes of the window)
@@ -103,11 +141,14 @@ public:
             QDialog::reject();
     }
 
-    // For pictures and tests: "name TEXT", "disk FILE", "stick FILE", "kind desktop|headless|", "from overlay|copy|link", "make"
+    // For pictures and tests: "name TEXT", "source setup|files", "disk FILE", "stick FILE", "kind desktop|headless|",
+    // "from overlay|copy|link", "make"
     void play(const QString &what, const QString &arg)
     {
         if (what == "name")
             name->setText(arg);
+        else if (what == "source" && fromSetup)
+            (arg == "files" ? fromFiles : fromSetup)->setChecked(true);
         else if (what == "disk")
             disk->setText(arg);
         else if (what == "stick")
@@ -152,9 +193,32 @@ private:
         return w;
     }
 
+    // made from the system set-up made (not from files of the user's)
+    bool ofSetup() const { return fromSetup && fromSetup->isChecked(); }
+
     void follow()
     {
-        create->setEnabled(!making && !name->text().trimmed().isEmpty() && !disk->text().trimmed().isEmpty() && !stick->text().trimmed().isEmpty());
+        // (the files, and what is done with them, only where the machine is made from files)
+        for (int row = ownFrom; row < form->rowCount(); row++)
+            form->setRowVisible(row, !ofSetup());
+        how->setVisible(!ofSetup());
+        if (whichSystem)
+            whichSystem->setEnabled(ofSetup());
+        create->setEnabled(!making && !name->text().trimmed().isEmpty() && (ofSetup() || (!disk->text().trimmed().isEmpty() && !stick->text().trimmed().isEmpty())));
+        // (as high as what it shows now: the rows for image files come and go)
+        if (shownOfSetup != int(ofSetup())) {
+            shownOfSetup = ofSetup();
+            fit();
+        }
+    }
+
+    // The dialog as high as what it shows takes at its width (a dialog is not asked how high its notes of
+    // several lines come out)
+    void fit()
+    {
+        layout()->activate();
+        const int w = qMax(width(), minimumWidth());
+        resize(w, layout()->totalHeightForWidth(w));
     }
 
     // one line of what the making says, from the worker's thread to this one
@@ -173,13 +237,19 @@ private:
         for (const QRadioButton *b : std::as_const(from))
             if (b->isChecked())
                 how = b->property("from").toString();
-        const QByteArray o = QJsonDocument(QJsonObject{{"name", name->text().trimmed()}, {"disk", disk->text().trimmed()}, {"stick", stick->text().trimmed()},
-                                                       {"disk_from", how}, {"kind", kind->currentData().toString()}})
-                                 .toJson(QJsonDocument::Compact);
+        QJsonObject options{{"name", name->text().trimmed()}, {"disk", disk->text().trimmed()}, {"stick", stick->text().trimmed()},
+                            {"disk_from", how}, {"kind", kind->currentData().toString()}};
+        if (ofSetup()) {
+            // (an overlay on the system's disk, a copy of its stick)
+            const QJsonObject s = systems[qMax(0, whichSystem->currentIndex())].toObject();
+            options = QJsonObject{{"name", name->text().trimmed()}, {"disk", s["disk"]}, {"stick", s["stick"]}, {"disk_from", "overlay"}, {"kind", s["kind"]}};
+        }
+        const QByteArray o = QJsonDocument(options).toJson(QJsonDocument::Compact);
         making = true;
         wrong->hide();
         said->clear();
         said->show();
+        fit();
         create->setText(tr("Creating…"));
         cancel->setEnabled(false);
         for (QWidget *w : findChildren<QWidget *>())
@@ -196,6 +266,7 @@ private:
             wrong->setText(r["error"].toString(tr("Something went wrong.")));
             wrong->show();
             said->setVisible(!said->toPlainText().isEmpty());
+            fit();
             create->setText(tr("Create"));
             cancel->setEnabled(true);
             for (QWidget *w : findChildren<QWidget *>())
@@ -205,6 +276,13 @@ private:
         });
     }
 
+    QFormLayout *form;
+    QJsonArray systems;                     // the system disks set-up made (the plan's "systems")
+    QRadioButton *fromSetup = nullptr, *fromFiles = nullptr;
+    QComboBox *whichSystem = nullptr;
+    int ownFrom = 0;                        // the form's first row that is about image files of the user's
+    int shownOfSetup = -1;                  // what the dialog's height was last fitted to (-1: not yet)
+    QGroupBox *how;
     QLineEdit *name, *disk, *stick;
     QComboBox *kind;
     QList<QRadioButton *> from;

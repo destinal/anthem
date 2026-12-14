@@ -33,6 +33,13 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
   gpu=virtio, the Wi-Fi driver for wifi=ax200) in under a minute and puts it in the machine. The checkout is read,
   never written to. It needs Anathema's work of December 2026, which is on the branch `dev` of
   [destinal/anathema](https://github.com/destinal/anathema/tree/dev) until it is upstream.
+- **From nothing to a system** (`anthem setup`): 14 steps, each resumable - Anathema fetched and built, Apple's
+  macOS 27.3 installer, Kernel Debug Kit and kernel headers downloaded (each only after you have read Apple's
+  licence and typed your agreement yourself), the system unpacked, about 1,000 programs recompiled to x86-64,
+  installed into a folder, a system disk made. Built from macOS 27 alone: nothing from an older macOS is read or
+  put in. Seen in one clean pass on 2026-12-14: 69 minutes on 20 threads, 1,008 programs recompiled and none stood
+  in for, and the disk it made started to the desktop. `anthem create NAME system=desktop` then makes a machine in
+  a second. Not yet seen: the three downloads through Anthem (that pass used files already here).
 - **`anthem doctor`** checks this computer: KVM, processor, memory, disk, QEMU, firmware, and what only some
   settings need.
 
@@ -43,10 +50,13 @@ relative mouse and the pointer is grabbed.
 - **The window** (`gui/`, Qt 6 Widgets): the machines on the left; the chosen one's Overview, Screen (the live
   display, with keyboard and mouse), Settings (made from the same catalogue as `anthem settings`) and Logs; a window
   per machine; a New machine dialog. Seen on X11; not tried on Wayland. The wheel does not scroll in the guest yet.
+  Set-up has a page of its own there: the steps with their times, a progress bar with an estimate, what the steps
+  say, each licence to read with the agreement to type, stop and go on. It runs as a job that goes on when the
+  window is closed. Seen with recorded runs played back; not yet with a real one.
 
-Not there yet, in the order planned: terminals and files in the window; kernel debugging as a setting (KDP);
-making a system and a disk from Apple's downloads (the first-run wizard); kernel extensions of one's own per
-machine; USB and PCI devices of this computer passed to a machine.
+Not there yet, in the order planned: terminals, files and logs as panes of a machine's window (being built);
+kernel debugging as a setting (KDP); kernel extensions of one's own per machine; USB and PCI devices of this
+computer passed to a machine.
 
 ## Build
 
@@ -61,7 +71,15 @@ libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where -
 
 ## A first machine
 
-With a system disk and a stick from an Anathema build:
+From nothing (about 150 GB free and an hour and a half, most of it unattended):
+
+    anthem doctor
+    anthem setup                             # the steps, and how far they are
+    anthem setup run                         # asks you to read and accept Apple's licences, then works
+    anthem create "Desktop" system=desktop
+    anthem start desktop
+
+Or with a system disk and a stick you have from an Anathema build:
 
     anthem doctor
     anthem create "Desktop" disk=/path/to/target.qcow2 stick=/path/to/stick.img kind=desktop memory=8G

@@ -304,6 +304,13 @@ impl Machine {
             copy_file(&c.stick, &dir.join("stick.img"))?;
             let meta = json!({"name": name, "kind": c.kind, "created": now(), "disk": how, "settings": Value::Object(checked)});
             let mut m = Machine { id: id.clone(), dir: dir.clone(), meta };
+            // a stick that set-up made is one for default settings: written down, so that a start says when the
+            // machine's settings ask for another (gpu=virtio, wifi=ax200)
+            if c.stick.starts_with(crate::setup::system_dir()) {
+                let switches: serde_json::Map<String, Value> =
+                    crate::engine::stick_switches(&json!({})).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+                m.meta["stick"] = json!({"from": "setup", "switches": switches});
+            }
             m.allocate_ports()?;
             m.save()?;
             Ok(m)

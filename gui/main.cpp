@@ -20,6 +20,7 @@
 #include "logview.h"
 #include "newmachine.h"
 #include "machinewindow.h"
+#include "wizard.h"
 #include "icon.h"
 
 // ANTHEM_STATUS_FIXTURE=FILE.json, for the self-test's pictures of what cannot be had on demand (a kernel
@@ -186,6 +187,10 @@ public:
 
         auto *file = menuBar()->addMenu(tr("&File"));
         file->addAction(newAct);
+        // set-up, step by step (wizard.h): also when there are machines
+        setupAct = file->addAction(tr("&Set up macOS…"));
+        setupAct->setToolTip(tr("From nothing to a system disk machines are made from: Anathema, Apple's downloads, the build"));
+        connect(setupAct, &QAction::triggered, this, [this] { wiz->begin(); });
         file->addSeparator();
         auto *prefs = file->addAction(themed("preferences-system", QStyle::SP_FileDialogDetailedView), tr("&Preferences…"));
         prefs->setShortcut(QKeySequence::Preferences);
@@ -246,6 +251,31 @@ public:
         msl->addWidget(header);
         msl->addWidget(tabs, 1);
         stack->addWidget(machineSide);
+        // set-up (wizard.h): in front when asked for, and by itself while there is nothing to make a machine from
+        wiz = new wizard::Page;
+        wiz->onActive = [this](bool on) {
+            wizardUp = on;
+            showSide();
+        };
+        wiz->onNewMachine = [this] { newAct->trigger(); };
+        wiz->selectMachine = [this](const QString &id) { selectId(id); };
+        wiz->startMachineOf = [this](const QString &id) {
+            wizardUp = false;
+            if (current == id) {
+                showSide();
+                start();
+            } else {
+                selectId(id);
+                QTimer::singleShot(900, this, [this] { start(); });
+            }
+        };
+        wiz->onChanged = [this] { followSetup(); };
+        stack->addWidget(wiz);
+        // ... and how far it is, under the list, while another page is in front
+        setupLine = new wizard::Brief;
+        setupLine->clicked = [this] { wiz->showBuild(); };
+        setupLine->hide();
+        side->foot->addWidget(setupLine);
         split->addWidget(stack);
         split->setStretchFactor(1, 1);
         split->setHandleWidth(1);
@@ -266,7 +296,16 @@ public:
         header->menu->addSeparator();
         header->menu->addAction(removeAct);
 
-        connect(list, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *it) { select(it ? it->data(shell::IdRole).toString() : QString()); });
+        connect(list, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *it) {
+            wizardUp = false;       // (a machine marked by hand: set-up steps aside; the File menu and its line bring it back)
+            select(it ? it->data(shell::IdRole).toString() : QString());
+        });
+        connect(list, &QListWidget::itemClicked, this, [this] {
+            if (wizardUp) {
+                wizardUp = false;
+                showSide();
+            }
+        });
         connect(list, &QListWidget::itemDoubleClicked, this, [this] { state.on ? (void)openWindow(current) : start(); });
         connect(tabs, &QTabWidget::currentChanged, this, [this] { loadTab(); });
 
@@ -302,6 +341,8 @@ public:
             logView->findField()->setText(arg);
     }
     void playAbout() { aboutAct->trigger(); }
+    void playWizard(const QString &what, const QString &arg) { wiz->play(what, arg); }
+    void playNew() { newAct->trigger(); }
     void playPreferences(const QString &file)
     {
         PreferencesDialog p(this);
@@ -408,7 +449,9 @@ private:
             const QString keep = wanted.isEmpty() ? current : wanted;
             wanted.clear();
             side->setMachines(ms, starting ? startingId : QString(), keep);
+            listKnown = true;
             noneText->setText(ms.isEmpty() ? tr("There are no machines yet.") : QString());
+            showSide();
             const QString id = side->currentId();
             if (id != current) {
                 select(id);
@@ -427,7 +470,7 @@ private:
     void select(const QString &id)
     {
         current = id;
-        stack->setCurrentIndex(id.isEmpty() ? 0 : 1);
+        showSide();
         dropScreen();
         status = QJsonObject();
         loaded.clear();
@@ -459,6 +502,30 @@ private:
                     loadTab();
             }
         });
+    }
+
+    // The right side: set-up where it was asked for, and by itself while there is neither a machine nor a system
+    // to make one from; else the marked machine, or that there is none
+    void showSide()
+    {
+        const bool nothing = listKnown && current.isEmpty() && wiz->nothingYet();
+        stack->setCurrentIndex(wizardUp || nothing ? 2 : current.isEmpty() ? 0 : 1);
+        followSetup();
+    }
+
+    // How far set-up is, under the list, while its own page is not the one in front
+    void followSetup()
+    {
+        // (the plan became known, or a system ready: the right side may be another)
+        const bool nothing = listKnown && current.isEmpty() && wiz->nothingYet();
+        const int want = wizardUp || nothing ? 2 : current.isEmpty() ? 0 : 1;
+        if (stack->currentIndex() != want)
+            stack->setCurrentIndex(want);
+        QString level;
+        const QString words = wiz->brief(&level);
+        setupLine->setVisible(!words.isEmpty() && !(stack->currentIndex() == 2 && wiz->stepsInFront()));
+        if (!words.isEmpty())
+            setupLine->say(words, level);
     }
 
     // ---- no machine
@@ -723,7 +790,11 @@ private:
         async(this, [i] { return take(anthem_delete_json(i.constData())); }, [this](const QJsonObject &r) { complain(this, r); refreshList(); });
     }
 
-    QAction *newAct, *startAct, *pauseAct, *stopAct, *showAct, *renameAct, *removeAct, *aboutAct;
+    QAction *newAct, *startAct, *pauseAct, *stopAct, *showAct, *renameAct, *removeAct, *aboutAct, *setupAct;
+    wizard::Page *wiz = nullptr;
+    wizard::Brief *setupLine = nullptr;
+    bool wizardUp = false;          // set-up is in front, though a machine may be marked
+    bool listKnown = false;         // the machines were listed once
     QListWidget *list;
     QStackedWidget *stack;
     QTabWidget *tabs;
@@ -1020,6 +1091,10 @@ int main(int argc, char **argv)
             m.playSettings(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "screen")
             m.playScreen(arg.section(' ', 0, 0), arg.section(' ', 1));
+        else if (what == "wizard")      // "wizard begin", "wizard next", "wizard start", "wizard agree TEXT" ... (wizard::Page::play)
+            m.playWizard(arg.section(' ', 0, 0), arg.section(' ', 1));
+        else if (what == "new")         // the dialog for a new machine, as from the menu (it stays in front: grabmodal, press)
+            m.playNew();
         else if (what == "log")
             m.playLog(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "appearance" && appearance::parseMode(arg, &mode))

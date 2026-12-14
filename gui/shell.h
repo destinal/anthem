@@ -293,6 +293,7 @@ class MachineSide : public QWidget
 public:
     QLineEdit *filter;
     QListWidget *list;
+    QVBoxLayout *foot;      // under the list: what the launcher has to say whatever machine is marked (set-up running)
 
     explicit MachineSide(QAction *newAct)
     {
@@ -341,6 +342,8 @@ public:
             "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }")
             .arg(blend(l.side, l.text, 0.22).name(), blend(l.side, l.text, 0.38).name()));
         v->addWidget(list, 1);
+        foot = new QVBoxLayout;
+        v->addLayout(foot);
         none = new QLabel;
         none->setWordWrap(true);
         none->setContentsMargins(8, 0, 8, 0);

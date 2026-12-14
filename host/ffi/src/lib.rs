@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+mod files;
+mod term;
+
 fn out(v: Value) -> *mut c_char {
     CString::new(v.to_string().replace('\0', "")).unwrap_or_default().into_raw()
 }
@@ -347,4 +350,98 @@ pub unsafe extern "C" fn anthem_screen_wheel(s: *const anthem_screen, x: c_int, 
 #[no_mangle]
 pub unsafe extern "C" fn anthem_screen_key(s: *const anthem_screen, evdev: c_int, keysym: c_int, down: c_int) -> c_int {
     (*s).0.key(evdev.max(0) as u32, keysym.max(0) as u32, down != 0) as c_int
+}
+
+// ---- this computer, the engine, set-up
+
+/// {"checks": [{"id", "what", "level": "ok"|"info"|"warn"|"stop", "says", "detail"}], "exit"}
+#[no_mangle]
+pub extern "C" fn anthem_doctor_json() -> *mut c_char {
+    guarded(|| Ok(anthem_core::doctor::run()))
+}
+
+/// The engine as `anthem engine --json` has it: {"set", "checkout", "kdk", "sdk", "commit", "can", "missing"}.
+#[no_mangle]
+pub extern "C" fn anthem_engine_json() -> *mut c_char {
+    guarded(|| Ok(anthem_core::engine::describe()))
+}
+
+/// changes_json: {"checkout": FOLDER, "work": FOLDER, "kdk": FOLDER, "sdk": FOLDER}, any of them. The engine after it.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_engine_set_json(changes_json: *const c_char) -> *mut c_char {
+    let changes = text(changes_json);
+    guarded(move || {
+        anthem_core::engine::set(&parsed(&changes)?)?;
+        Ok(anthem_core::engine::describe())
+    })
+}
+
+/// Set-up's steps and how far they are (setup.rs `plan`): {"system", "free_gb", "needs_gb", "steps": [{"id",
+/// "title", "about", "state": "done"|"todo", "minutes", "licence"}], "next", "minutes_left", "ready", "running", "systems"}.
+#[no_mangle]
+pub extern "C" fn anthem_setup_plan_json() -> *mut c_char {
+    guarded(|| Ok(anthem_core::setup::plan()))
+}
+
+/// what_json: {"installer": FILE} - Apple's installer image the user has already. The plan after it.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_setup_use_json(what_json: *const c_char) -> *mut c_char {
+    let what = text(what_json);
+    guarded(move || {
+        anthem_core::setup::use_own(&parsed(&what)?)?;
+        Ok(anthem_core::setup::plan())
+    })
+}
+
+/// Starts set-up as a job of its own, which goes on when this program ends: the steps not done yet, or
+/// `only` (a step's id) alone. kinds: "desktop", "headless" or "both". Follow it with anthem_setup_events_json.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_setup_start_json(kinds: *const c_char, only: *const c_char) -> *mut c_char {
+    let (kinds, only) = (text(kinds), text(only));
+    guarded(move || {
+        let kinds = if kinds.is_empty() { "desktop" } else { kinds.as_str() };
+        anthem_core::setup::start_job(kinds, Some(only.as_str()).filter(|o| !o.is_empty()))?;
+        Ok(json!({}))
+    })
+}
+
+/// Ends the running job with the step it is at.
+#[no_mangle]
+pub extern "C" fn anthem_setup_stop_json() -> *mut c_char {
+    guarded(|| anthem_core::setup::stop_job().map(|_| json!({})))
+}
+
+/// The job's events from line `from` on: {"events": [...], "next", "running"}. An event is one of
+///   {"kind":"step","id","title","state":"start"|"done"|"failed"|"skipped","n","of"[,"about","minutes","error","log","seconds"]}
+///   {"kind":"line","id","text"}  {"kind":"status","id","text"} (a passing line: a download's progress)
+///   {"kind":"progress","id","done","total","what"}
+///   {"kind":"licence","id","what","file","sha256"} (the job waits for anthem_setup_answer_json)
+///   {"kind":"end","ok","error"}
+#[no_mangle]
+pub extern "C" fn anthem_setup_events_json(from: u64) -> *mut c_char {
+    guarded(move || Ok(anthem_core::setup::events(from as usize)))
+}
+
+/// The user's answer to the licence the job asks about: agree != 0 only when the user has read the text
+/// (the event's file) and typed the agreement themselves.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_setup_answer_json(sha256: *const c_char, agree: c_int) -> *mut c_char {
+    let sha = text(sha256);
+    guarded(move || anthem_core::setup::answer(&sha, agree != 0).map(|_| json!({})))
 }

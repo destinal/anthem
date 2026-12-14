@@ -40,8 +40,10 @@ The first point Anthem at what they have. The second are taken through it by a w
    machine. The screen at first through the machine's local VNC socket (a socket file in its run folder, no
    network) or QEMU's own window; later through QEMU's D-Bus display, which passes frames as shared memory and has
    a channel per display.
-5. **Systems and sticks**: what a machine is made from. Built so far: the engine as a checkout the user names, and
-   a machine's stick built for its settings (`anthem stick ID build`).
+5. **Systems and sticks**: what a machine is made from. Built: the engine as a checkout the user names or one
+   set-up clones; a machine's stick built for its settings (`anthem stick ID build`); and set-up itself
+   (`anthem setup`, setup.rs), which runs Anathema's tools and pipeline steps in `<work>/system` with licences,
+   progress and tidying, and makes the system disk machines are overlays on.
    - The *engine* is an Anathema checkout: one the user already has, or one Anthem clones. Its pipeline does the
      work; Anthem runs it, shows its progress and keeps its results.
    - A *library* of Apple's downloads, kept on disk once fetched and verified, so new systems are built without

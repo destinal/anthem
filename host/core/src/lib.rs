@@ -17,6 +17,7 @@ pub mod qmp;
 pub mod rfb;
 pub mod runner;
 pub mod settings;
+pub mod setup;
 pub mod term;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

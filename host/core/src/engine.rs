@@ -17,11 +17,10 @@ use crate::machine::Machine;
 use crate::{paths, settings};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const PIPELINE: &str = "tools/m27/r273/pipeline";
+pub(crate) const PIPELINE: &str = "tools/m27/r273/pipeline";
 const STICK_STEP: &str = "70-stick-portable.sh";
 /// The build the pipeline is for: the KDK's folder is named after it.
 const BUILD: &str = "26C5056a";
@@ -51,11 +50,11 @@ pub fn load() -> Option<Engine> {
     e.is_object().then(|| Engine { checkout: path_of(&e["checkout"]), kdk: path_of(&e["kdk"]), sdk: path_of(&e["sdk"]) })
 }
 
-fn kernel_of(kdk: &Path) -> PathBuf {
+pub(crate) fn kernel_of(kdk: &Path) -> PathBuf {
     kdk.join(format!("k_{BUILD}/kdk_files/System/Library/Kernels/kernel"))
 }
 
-fn headers_of(sdk: &Path) -> PathBuf {
+pub(crate) fn headers_of(sdk: &Path) -> PathBuf {
     sdk.join("System/Library/Frameworks/Kernel.framework/Headers")
 }
 
@@ -143,7 +142,7 @@ pub fn set(changes: &Value) -> Result<Engine> {
     Ok(e)
 }
 
-fn git(checkout: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(checkout: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git").arg("-C").arg(checkout).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
@@ -159,7 +158,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("md5sum", "the pipeline's checks"),
 ];
 
-fn tool(name: &str) -> Option<PathBuf> {
+pub(crate) fn tool(name: &str) -> Option<PathBuf> {
     paths::on_path(name).or_else(|| ["/usr/sbin", "/sbin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file()))
 }
 
@@ -241,18 +240,20 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
     env
 }
 
-/// Runs a command, each line it says given to `say` and written to `log`; Err with its last lines.
-fn run_logged(cmd: &mut Command, log: &Path, say: &dyn Fn(&str)) -> Result<()> {
-    use std::io::Write;
+/// Runs a command to its end. What it says on either stream is written to `log` and given to `say`
+/// a line at a time: (the line, whether it is a passing one - a progress line ended by a carriage
+/// return, as curl draws them - that the next one replaces). Err with its last lines.
+pub(crate) fn run_watched(cmd: &mut Command, log: &Path, say: &dyn Fn(&str, bool)) -> Result<()> {
+    use std::io::{Read, Write};
     // The checkout chooses its own Rust (rust-toolchain.toml, with the UEFI target for the loader).
     // A program started by cargo has cargo's choice in its environment, which would win over the
     // checkout's: the loader's target was then "missing" (2026-12-14).
     for k in ["RUSTUP_TOOLCHAIN", "CARGO", "RUSTC", "RUSTDOC", "RUSTFLAGS", "CARGO_MANIFEST_DIR"] {
         cmd.env_remove(k);
     }
-    let mut file = std::fs::File::create(log)?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
     // (one pipe for both: the steps log to standard error)
-    let (reader, writer) = std::io::pipe()?;
+    let (mut reader, writer) = std::io::pipe()?;
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
@@ -262,19 +263,50 @@ fn run_logged(cmd: &mut Command, log: &Path, say: &dyn Fn(&str)) -> Result<()> {
     // (the command's own copies of the pipe's writing end are the only ones left: reading ends with it)
     drop(std::mem::replace(cmd, Command::new("true")));
     let mut last: Vec<String> = Vec::new();
-    for line in BufReader::new(reader).lines().map_while(|l| l.ok()) {
-        let _ = writeln!(file, "{line}");
-        say(&line);
-        last.push(line);
-        if last.len() > 8 {
-            last.remove(0);
+    let mut line: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 8192];
+    let take = |line: &mut Vec<u8>, passing: bool, file: &mut std::fs::File, last: &mut Vec<String>| {
+        let text = String::from_utf8_lossy(line).trim_end().to_string();
+        line.clear();
+        if text.is_empty() {
+            return;
+        }
+        say(&text, passing);
+        if !passing {
+            let _ = writeln!(file, "{text}");
+            last.push(text);
+            if last.len() > 8 {
+                last.remove(0);
+            }
+        }
+    };
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        for &b in &buf[..n] {
+            match b {
+                b'\n' => take(&mut line, false, &mut file, &mut last),
+                b'\r' => take(&mut line, true, &mut file, &mut last),
+                _ => line.push(b),
+            }
         }
     }
+    take(&mut line, false, &mut file, &mut last);
     let st = child.wait()?;
     if !st.success() {
         bail!("it failed ({st}); its log is {}:\n{}", log.display(), last.join("\n"));
     }
     Ok(())
+}
+
+fn run_logged(cmd: &mut Command, log: &Path, say: &dyn Fn(&str)) -> Result<()> {
+    run_watched(cmd, log, &|line, passing| {
+        if !passing {
+            say(line)
+        }
+    })
 }
 
 /// Builds the machine's stick anew for its settings and puts it in the machine's folder (the one
@@ -302,6 +334,7 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
         lock.lock()?;
     }
     let log = m.dir.join("stick-build.log");
+    let _ = std::fs::remove_file(&log);
     let kextld = target.join("release/anathema-kextld");
     say("Anathema's kext linker (anathema-kextld)");
     let mut cargo = Command::new("cargo");
