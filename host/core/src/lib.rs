@@ -1,8 +1,14 @@
 //! Anthem's library: macOS virtual machines on QEMU and KVM - their settings, their QEMU command
 //! line, starting and stopping them, and talking to them while they run.
 
+pub mod adb;
+pub mod adbfiles;
+pub mod adblink;
 pub mod detach;
+pub mod doctor;
+pub mod engine;
 pub mod glob;
+pub mod guest;
 pub mod jsonfmt;
 pub mod machine;
 pub mod paths;
@@ -11,5 +17,6 @@ pub mod qmp;
 pub mod rfb;
 pub mod runner;
 pub mod settings;
+pub mod term;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -222,6 +222,11 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
         add(&["-netdev", &net, "-device", if text("nic") == "virtio" { "virtio-net-pci,netdev=n0" } else { "e1000e,netdev=n0" }]);
     }
 
+    // the emulated Wi-Fi card: its access points' network is a QEMU network of its own (qemu/MODEL.md)
+    if text("wifi") == "ax200" {
+        add(&["-netdev", "user,id=wan", "-device", "iwl-ax200,id=wifi,netdev=wan"]);
+    }
+
     // ---- sound, input
     if text("sound") == "virtio" {
         add(&["-audiodev", &format!("{},id=a0", audio(&program, &text("audio"))?), "-device", "virtio-sound-pci,audiodev=a0"]);

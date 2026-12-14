@@ -9,6 +9,8 @@
 //! - A stop is QEMU's `quit` (`Machine::stop`), or a signal to the run (SIGTERM, SIGINT, SIGHUP).
 //! - While the machine runs it writes `run/state.json` once a second: QEMU's state, when the
 //!   guest's kernel was first seen to panic and the panic's first line (from the kernel's console).
+//! - It holds the guest's adb console, where the machine has one, and serves it to every adb
+//!   client on the machine's adb port (`adblink`); how that line is, is in `run/adb-link.json`.
 
 use crate::machine::Machine;
 use crate::qmp::{Endpoints, Qmp};
@@ -18,6 +20,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -155,6 +158,7 @@ fn tidy(dir: &Path, run: &Path, mine: &str) {
         let _ = std::fs::remove_file(f);
     }
     let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(run.join(crate::adblink::STATE_FILE));
 }
 
 fn end(child: &mut Child, patience: Duration) {
@@ -240,6 +244,23 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     ends_with_us(&mut c);
     let mut qemu = c.spawn().with_context(|| format!("starting {}", plan.program.display()))?;
     let started = crate::machine::now();
+    // the guest's adb console: held here while the machine runs, served to every adb client on the machine's port
+    let adb_stop = Arc::new(AtomicBool::new(false));
+    if let Some(port) = crate::adb::port(m) {
+        let served = crate::adblink::serve(
+            ends.get(crate::adblink::END),
+            port,
+            Some(ends.get(crate::adblink::RESET_QMP)),
+            run.join(crate::adblink::STATE_FILE),
+            adb_stop.clone(),
+        );
+        match served {
+            Ok(()) => println!("adb: the guest's console is served on 127.0.0.1:{port}"),
+            Err(e) => eprintln!("adb is not served: port {port} of this computer could not be had ({e}); the machine runs without it"),
+        }
+    }
+    // what the settings ask to be done inside the guest, each time it has started (guest.rs)
+    crate::guest::watch(m, adb_stop.clone());
     let mine = ends.get("run-qmp");
     let mut monitor: Option<Qmp> = None;
     let mut state = json!({"started": started, "qemu_pid": qemu.id(), "own_qemu": plan.own, "displays": plan.vnc, "status": "starting"});
@@ -291,6 +312,7 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(200));
     };
+    adb_stop.store(true, Ordering::SeqCst);
     let _ = qemu.wait();
     result
 }

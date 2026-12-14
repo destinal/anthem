@@ -30,17 +30,18 @@ The first point Anthem at what they have. The second are taken through it by a w
 ## Parts, built or planned
 
 1. **Machines** (built): create from a disk and a stick, settings, start, stop, pause, status, logs, screenshot, QMP.
-2. **Reaching the guest** (next): adb through the VirtIO console served by the run itself (scribbler's adb link and
-   adb client: shell, push, pull, a file browser), a terminal on the kernel's console, waiting for a state
-   (`anthem wait ID adb|off|panic`).
-3. **This computer** (`anthem doctor`): KVM and its permissions, the processor, memory, disk space, QEMU and whether
-   it is Anthem's own, firmware, virtiofsd, /dev/udmabuf, /dev/vhost-vsock, the IOMMU for PCI passthrough.
+2. **Reaching the guest** (built): adb through the VirtIO console served by the run itself (scribbler's adb link
+   and adb client: shell, push, pull, ls), a terminal on the kernel's console, waiting for a state
+   (`anthem wait ID adb|off|panic`), and what settings need done inside the guest after each start (guest.rs).
+3. **This computer** (built, `anthem doctor`): KVM and its permissions, the processor, memory, disk space, QEMU and
+   whether it is Anthem's own, firmware, virtiofsd, /dev/udmabuf, /dev/vhost-vsock, the IOMMU for PCI passthrough.
 4. **The window**: Qt Widgets on the library through a C interface, as scribbler's. The list of machines on the
    left, the chosen one's pages on the right (Overview, Screen, Settings, Console, adb, Files, Logs), a window per
    machine. The screen at first through the machine's local VNC socket (a socket file in its run folder, no
    network) or QEMU's own window; later through QEMU's D-Bus display, which passes frames as shared memory and has
    a channel per display.
-5. **Systems and sticks**: what a machine is made from.
+5. **Systems and sticks**: what a machine is made from. Built so far: the engine as a checkout the user names, and
+   a machine's stick built for its settings (`anthem stick ID build`).
    - The *engine* is an Anathema checkout: one the user already has, or one Anthem clones. Its pipeline does the
      work; Anthem runs it, shows its progress and keeps its results.
    - A *library* of Apple's downloads, kept on disk once fetched and verified, so new systems are built without
@@ -54,6 +55,14 @@ The first point Anthem at what they have. The second are taken through it by a w
 7. **Devices of this computer**: USB devices handed to a machine, PCI passthrough (VFIO) with the checks it needs.
 8. **Debugging**: QEMU's gdb stub, the kernel's own debugger (KDP), panic capture with the log kept, a report
    bundle with private details taken out.
+
+## Settings and the recipes
+
+qemu/RECIPES.md is the specification of the settings: for each device it says which QEMU options it takes, what
+this computer has to have and what the guest has to carry. A setting is those three made automatic: the options in
+qemu.rs, the need in settings.rs (checked before a start, and by doctor), the driver as a switch of the stick build
+(engine.rs), and what is left to do in the running guest in guest.rs. A new device is first a recipe, tried by
+hand, then a setting.
 
 ## What comes from where
 

@@ -14,20 +14,35 @@ window yet and no release to download.
 
 ## What works
 
-Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a macOS 27.3 disk and stick built with
-Anathema:
+Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a macOS 27.3 disk built with Anathema:
 
-- `anthem create` makes a machine from an existing system disk and stick. By default its disk is an overlay: the
-  image it was made from is never written to.
-- `anthem start` boots it to the macOS desktop in the background; `stop`, `pause`, `resume`, `status` (JSON),
-  `logs`, `screenshot`, `qmp` (any QEMU machine-protocol command), `qemu-args` (the command line, nothing started).
-- Settings with checks and defaults (`anthem settings`): processors, memory, disk controller, graphics card (standard
-  VGA or VirtIO GPU with several displays), input devices, network and forwarded ports, sound, a shared folder
-  (virtio-fs), vsock, pvpanic and what happens on a kernel panic, QEMU's gdb stub, extra QEMU arguments.
+- **Machines.** `anthem create` makes a machine from an existing system disk and stick. By default its disk is an
+  overlay: the image it was made from is never written to. `anthem start` boots it to the macOS desktop in the
+  background; `stop`, `pause`, `resume`, `status` (JSON), `logs`, `screenshot`, `qmp` (any QEMU machine-protocol
+  command), `qemu-args` (the command line, nothing started).
+- **Settings** with checks and defaults (`anthem settings`): processors, memory, disk controller, graphics card
+  (standard VGA, or VirtIO GPU with several displays: two were seen), input devices, network and forwarded ports, an
+  emulated Wi-Fi card, sound, a shared folder (virtio-fs), vsock, pvpanic and what happens on a kernel panic, QEMU's
+  gdb stub, extra QEMU arguments. What a setting needs inside the guest is done by Anthem after each start (the
+  shared folder mounted, vsock's buffer set): `status` shows it under "guest".
+- **Into the guest**, with no adb program and no network needed: `anthem adb ID` (a root shell, or a command with
+  its exit status), `push`, `pull`, `ls`, `console` (the kernel's serial console), `wait ID adb|off|panic`. The
+  stock `adb` works beside it on the machine's port. There is no authentication: the port is on 127.0.0.1 only.
+- **Sticks built for a machine's settings**: `anthem engine set checkout=... work=...` names an Anathema checkout
+  and what its pipeline left; `anthem stick ID build` then builds the stick the settings need (AnathemaFB for
+  gpu=virtio, the Wi-Fi driver for wifi=ax200) in under a minute and puts it in the machine. The checkout is read,
+  never written to. It needs Anathema's work of December 2026, which is on the branch `dev` of
+  [destinal/anathema](https://github.com/destinal/anathema/tree/dev) until it is upstream.
+- **`anthem doctor`** checks this computer: KVM, processor, memory, disk, QEMU, firmware, and what only some
+  settings need.
 
-Not there yet, in the order planned: adb served by Anthem itself and a terminal on the kernel's console; checking
-this computer (`doctor`); the window; building the system and the stick from Apple's downloads (the first-run
-wizard); kernel extensions per machine; USB and PCI devices of this computer passed to a machine.
+Known not to work: with wifi=ax200 the card and its driver come up (macOS has a Wi-Fi port), but joining the
+simulated network failed in the one try made. The pointer reaches the first display only, unless the machine has a
+relative mouse and the pointer is grabbed.
+
+Not there yet, in the order planned: the window (being built in `gui/`); kernel debugging as a setting (KDP);
+making a system and a disk from Apple's downloads (the first-run wizard); kernel extensions of one's own per
+machine; USB and PCI devices of this computer passed to a machine.
 
 ## Build
 
@@ -41,12 +56,21 @@ libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where -
 
 With a system disk and a stick from an Anathema build:
 
+    anthem doctor
     anthem create "Desktop" disk=/path/to/target.qcow2 stick=/path/to/stick.img kind=desktop memory=8G
     anthem start desktop
+    anthem wait desktop adb                  # until a command runs in the guest
+    anthem adb desktop sw_vers
     anthem screenshot desktop /tmp/desktop.ppm
     anthem status desktop                    # state, ports, sockets, logs
-    anthem set desktop gpu=virtio displays=2 # from its next start
     anthem stop desktop
+
+Two displays on a VirtIO GPU need another stick, which the engine builds:
+
+    anthem engine set checkout=/path/to/anathema work=/path/to/its/pipeline/work
+    anthem set desktop gpu=virtio displays=2
+    anthem stick desktop build
+    anthem start desktop
 
 `anthem help` lists every command; `anthem settings` every setting with what it needs.
 
@@ -54,7 +78,8 @@ With a system disk and a stick from an Anathema build:
 
 | Part | What it is |
 | --- | --- |
-| `host/core` | the library: machines and their settings, the QEMU command line, starting and supervising, QEMU's machine protocol |
+| `host/core` | the library: machines and their settings, the QEMU command line, starting and supervising, QEMU's machine protocol, adb and the terminal, the engine, this computer's checks |
+| `host/ffi` | the library's C interface, for the window |
 | `host/cli` | `anthem`, the command line; its `run` is what a started machine is, a process of its own, so machines go on running when the terminal or window that started them is closed |
 | `qemu/`, `build.sh` | the changes to QEMU, applied to one pinned release, and what was learned about QEMU's own devices with macOS: [qemu/README.md](qemu/README.md) |
 | `guest/vdagent` | an experiment: the guest's end of QEMU's vdagent channel |
@@ -65,8 +90,8 @@ The work folder is `$ANTHEM_WORK`, else `~/anthem-work` where that exists, else 
 
 ## Where it comes from
 
-Anthem's framework (the machine folders, the detached run, QEMU's machine protocol, the shape of the command line)
-comes from [scribbler](https://github.com/destinal/scribbler), an emulator for Klipper 3D printers by the same
+Anthem's framework (the machine folders, the detached run, QEMU's machine protocol, the adb client and its serial
+link, the terminal, the screen client, the shape of the command line) comes from [scribbler](https://github.com/destinal/scribbler), an emulator for Klipper 3D printers by the same
 author, GPL-2.0-or-later. The way macOS is started, and the QEMU settings it needs, come from work on
 [Anathema](https://github.com/summythq/anathema) (MIT).
 

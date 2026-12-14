@@ -1,7 +1,12 @@
 //! `anthem`: every machine from the command line, and the process a started machine is (`run`).
 
+mod console;
+mod engine;
+mod files;
+mod wait;
+
 use anthem_core::machine::{Create, DiskFrom, Machine};
-use anthem_core::{paths, qemu, runner, settings};
+use anthem_core::{paths, qemu, runner, settings, term};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -10,6 +15,11 @@ const USAGE: &str = "\
 usage: anthem <command>
   version                            this program's version (also --version, -V)
   list [--json]                      the machines, each with its state: off, running, paused, panicked
+  doctor [--json]                    checks this computer before a first machine: KVM and whether you may use it, the
+                                     processor, memory, disk space, QEMU and whether it is Anthem's own, firmware,
+                                     and what only some settings need (virtiofsd, /dev/udmabuf, /dev/vhost-vsock, an
+                                     IOMMU). Nothing is changed. Exits 0 if ready, 1 on a warning, 2 on a problem
+                                     that stops machines
   where [--tools]                    the folder the machines are kept in; --tools: also the QEMU, firmware and
                                      helper programs this program would use, and whether that QEMU is Anthem's own
   settings [ID] [--json]             every setting a machine has: what it is for, its values and its default;
@@ -26,7 +36,7 @@ usage: anthem <command>
                                      back to its default; name=NEW renames. A running machine has them from its
                                      next start
   status ID                          what it is and what it is doing, as JSON: state, settings, ports, the run's
-                                     sockets and logs, the first line of a kernel panic
+                                     sockets and logs, the first line of a kernel panic, how its adb line is (adb.link)
   start ID | stop ID                 switch a machine on (it keeps running in the background; returns when its
                                      QEMU answers) or off (QEMU is told to quit: as pulling the plug)
   pause ID | resume ID               hold the guest still, or let it go on (also after on_panic=pause)
@@ -40,11 +50,46 @@ usage: anthem <command>
                                      '{\"command-line\":\"info pci\"}')
   screenshot ID FILE.ppm [--display N]
                                      a picture of a display (QEMU's screendump: PPM), the first unless N says another
+  adb ID [COMMAND ...]               a root shell in the running machine's guest, through its adb daemon, in this
+                                     terminal (Ctrl-] leaves). With COMMAND: runs it there - its output on standard
+                                     output, its errors on standard error, its exit status this program's. No adb
+                                     program is needed, and your own works beside this (adb connect 127.0.0.1:PORT;
+                                     status says the port). NO AUTHENTICATION: whoever reaches that port is root there
+  push ID [-n] LOCAL... REMOTE       files and folders of this computer to the running machine (push) or from it
+  pull ID [-n] REMOTE... LOCAL       (pull), as cp has it: into the last path where that is a folder, else that is
+                                     the place and name of the one thing copied. Folders go with all in them; a file
+                                     that is there is replaced (-n: left as it is). Paths on the machine start with /
+  ls ID [PATH] [--json]              the names in a folder of the running machine (/ unless PATH says another): mode,
+                                     size, time (UTC), name, where a link leads; --json: the same for a program
+  console ID                         the kernel's serial console in this terminal: what it said so far, then what it
+                                     says, and your keys to it (Ctrl-] leaves; the machine keeps running). QEMU
+                                     serves it to one terminal at a time
+  wait ID adb|off|panic [--timeout S]
+                                     stays until the machine is that far, 300 seconds unless S says another: adb - a
+                                     command runs in the guest through adb; off - it is switched off; panic - its
+                                     kernel panicked. One line says how it ended. Exit status 0: reached; 1: not
+                                     within the time; 2: it cannot come any more (the machine went off or panicked
+                                     while adb was waited for, went off while a panic was); 3: an error
+  engine [--json]                    the Anathema checkout that builds sticks: where it is, what it can build, what
+                                     is missing. Exits 0 when it is ready
+  engine set checkout=FOLDER [work=FOLDER] [kdk=FOLDER] [sdk=FOLDER]
+                                     checkout: an Anathema repository with the Linux pipeline. work: a folder its
+                                     pipeline has worked in, from which the Kernel Debug Kit and the SDK's kernel
+                                     headers are taken; or name them with kdk= and sdk=. The checkout and those
+                                     folders are read, never written to: sticks are built in <work>/engine
+  stick ID                           the machine's stick: the volume it starts, when Anthem built it and for which
+                                     settings, and whether the settings have changed since (stale)
+  stick ID build                     builds the stick anew for the machine's settings (gpu=virtio: AnathemaFB;
+                                     wifi=ax200: the Wi-Fi driver, with Intel's firmware fetched from linux-firmware)
+                                     with the engine, and puts it in the machine; the one before is kept as
+                                     stick.prev.img. The machine has to be off. Under a minute once built before
   run ID                             what a started machine is: starts its QEMU and stays until it ends. `start`
                                      runs this detached; by hand it shows what QEMU is started with
 
 Work folder: $ANTHEM_WORK, else ~/anthem-work if it is there, else ~/.local/share/anthem.
 QEMU: $ANTHEM_QEMU, else <work>/qemu/build (build.sh), else the system's (no modern VirtIO devices then).
+adb, push, pull, ls and wait go through the guest's adb console; with ANTHEM_ADB_VIA=network, through the guest's
+network instead (a machine with network=user).
 Exit status: 0 done; 1 an error (said on standard error); 2 not a command.
 ";
 
@@ -239,6 +284,36 @@ fn main() {
                 m.qmp("screendump", a)?;
                 println!("{}", file.display());
             }
+            "adb" if args.len() > 2 => {
+                use std::io::Write;
+                let c = anthem_core::adb::Connection::to(&machine(&args)?)?;
+                // output and errors as they come, each to its own; the command's exit status is this program's
+                let status = c.exec(&args[2..].join(" "), &mut |err, b| {
+                    let _ = if err {
+                        std::io::stderr().write_all(b)
+                    } else {
+                        std::io::stdout().write_all(b).and_then(|_| std::io::stdout().flush())
+                    };
+                })?;
+                match status {
+                    Some(s) => return Ok(s),
+                    // (a daemon that tells the status, and none came: the connection went under the command)
+                    None if c.shell_v2() => bail!("the command's end was not seen: {}", c.ended()),
+                    None => {}
+                }
+            }
+            "adb" => console::run(&machine(&args)?, term::ADB)?,
+            "console" => console::run(&machine(&args)?, term::CONSOLE)?,
+            "ls" => {
+                let path = args.get(2).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("/");
+                files::ls(&machine(&args)?, path, has(&args, "--json"))?
+            }
+            "push" => files::push(&machine(&args)?, &args[2.min(args.len())..])?,
+            "pull" => files::pull(&machine(&args)?, &args[2.min(args.len())..])?,
+            "wait" => return Ok(wait::run(&args)),
+            "doctor" => return engine::doctor(&args),
+            "engine" => return engine::engine(&args, &pairs),
+            "stick" => return engine::stick(&args),
             "run" => runner::run(&machine(&args)?)?,
             _ => {
                 eprint!("anthem: there is no command \"{cmd}\"\n\n{USAGE}");

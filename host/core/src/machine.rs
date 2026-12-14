@@ -6,9 +6,10 @@
 //! - `vars.fd`: its UEFI variables;
 //! - `launch.log`: what its last start said;
 //! - `run.lock`, `run.owner`: held by its run while it is switched on (runner.rs);
+//! - `console.hold`, `console.holder`: which program has the kernel's console in a terminal (term.rs);
 //! - `run/`: the sockets and logs of a run (qmp.sock, vnc.sock, serial.sock and serial.log,
-//!   adb.sock, qemu.err), made anew at each start. Elsewhere when its path would be too long for
-//!   a socket (`run_dir`).
+//!   adb.sock, qemu.err; adb-link.json and adb-link.log, how its adb line is: adblink.rs), made
+//!   anew at each start. Elsewhere when its path would be too long for a socket (`run_dir`).
 
 use crate::paths;
 use crate::qmp::{ask, Endpoints, Qmp};
@@ -404,7 +405,18 @@ impl Machine {
         // what cannot work is said here, by the program the user started, before anything runs
         let mut ends = Endpoints::new(&self.run_dir());
         crate::qemu::plan(self, &mut ends)?;
-        let notes = self.allocate_ports()?;
+        let mut notes = self.allocate_ports()?;
+        // a stick Anthem built for other settings than the machine has now (engine.rs): said, not refused -
+        // the machine starts, with the drivers of the stick it has
+        let built = &self.meta["stick"]["switches"];
+        let wanted: serde_json::Map<String, Value> =
+            crate::engine::stick_switches(self.settings()).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+        if built.is_object() && *built != Value::Object(wanted) {
+            notes.push(format!(
+                "The stick was built for other settings than the machine has now: anthem stick {} build makes it anew.",
+                self.id
+            ));
+        }
         self.meta["started"] = json!(now());
         self.save()?;
         let run = self.run_dir();
@@ -440,6 +452,11 @@ impl Machine {
     /// Pulls the plug: QEMU is told to quit. What the guest had not written to its disk is lost.
     pub fn stop(&self) -> Result<()> {
         let _ = std::fs::write(self.run_dir().join(crate::runner::STOPPING), b"");
+        // first on the monitor that is nobody's: the others have a client each for as long as the machine runs
+        // (the run, the adb link), and QEMU answers a second one on such a monitor only when the first has gone
+        if let Some(e) = self.endpoints().find("qmp") {
+            let _ = ask(&e, "quit", Value::Null);
+        }
         for e in self.endpoints().all_qmp() {
             let _ = ask(&e, "quit", Value::Null);
         }
@@ -517,6 +534,14 @@ impl Machine {
                 if let Ok(st) = serde_json::from_slice::<Value>(&st) {
                     v["run"] = st;
                 }
+            }
+            // what was done in the guest after it started (guest.rs)
+            if let Some(g) = std::fs::read(run.join(crate::guest::STATE_FILE)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+                v["guest"] = g;
+            }
+            // how the adb line is, as the run that holds it wrote it down (adblink.rs)
+            if let Some(link) = crate::adblink::state(&run).filter(|_| v["adb"].is_object()) {
+                v["adb"]["link"] = link;
             }
         }
         v
