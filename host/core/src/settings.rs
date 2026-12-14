@@ -1,0 +1,561 @@
+//! A machine's settings: the one list of them (`CATALOGUE`), from which `anthem set`'s checks, its
+//! help, `anthem settings --json` and the window's settings pages all come. A setting that is not
+//! in a machine's file has its default; `set KEY=default` (or an empty value) takes it out again.
+//!
+//! Values are kept as they are written on the command line: a number as a number, everything
+//! else as text ("on"/"off" for a switch). A setting says what it needs of this computer and of
+//! the guest (`needs`), and `qemu::plan` refuses a start where a need is not met, with the reason.
+
+use anyhow::{bail, Result};
+use serde_json::{json, Value};
+
+/// What a setting's value is.
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    Int {
+        min: i64,
+        max: i64,
+    },
+    /// Memory: a number with M or G ("6G", "8192M").
+    Size,
+    /// One of these words, each with what it means.
+    Choice(&'static [(&'static str, &'static str)]),
+    OnOff,
+    /// "1920x1080"
+    Resolution,
+    Text,
+    /// A folder of this computer; empty: none.
+    Folder,
+    /// A file of this computer; empty: the default.
+    File,
+    /// Ports of this computer passed to the guest: "tcp:8080:80", several with commas.
+    Forwards,
+}
+
+/// What a value other than the default needs to work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Need {
+    /// Anthem's own QEMU (build.sh): macOS finds a modern VirtIO device's capabilities only when
+    /// they are linked in ascending order, which stock QEMU does not do.
+    OwnQemu,
+    /// Read and write access to /dev/udmabuf.
+    Udmabuf,
+    /// Write access to /dev/vhost-vsock.
+    VhostVsock,
+    /// The program virtiofsd.
+    Virtiofsd,
+    /// A driver on the machine's stick: its name.
+    Driver(&'static str),
+}
+
+pub struct Setting {
+    pub key: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub kind: Kind,
+    pub default: &'static str,
+    pub help: &'static str,
+    /// (the value that has the need, the need); "*" is every value but the default.
+    pub needs: &'static [(&'static str, Need)],
+}
+
+const ON: &str = "on";
+const OFF: &str = "off";
+
+pub const CATALOGUE: &[Setting] = &[
+    Setting {
+        key: "cpus",
+        group: "System",
+        label: "Processors",
+        kind: Kind::Int { min: 1, max: 64 },
+        default: "4",
+        help: "How many processors the guest has.",
+        needs: &[],
+    },
+    Setting {
+        key: "memory",
+        group: "System",
+        label: "Memory",
+        kind: Kind::Size,
+        default: "6G",
+        help: "The guest's memory (4G at least for a desktop).",
+        needs: &[],
+    },
+    Setting {
+        key: "cpu",
+        group: "System",
+        label: "Processor model",
+        kind: Kind::Text,
+        default: "Haswell-noTSX,stepping=3",
+        help: "QEMU's -cpu: the processor the guest is shown. The default is one macOS 27's kernel and Anathema's loader are known to start on; \"host\" passes this computer's own through.",
+        needs: &[],
+    },
+    Setting {
+        key: "disk_bus",
+        group: "Storage",
+        label: "Disk controller",
+        kind: Kind::Choice(&[("virtio", "VirtIO block device (fastest)"), ("nvme", "NVMe")]),
+        default: "virtio",
+        help: "How the guest sees its system disk.",
+        needs: &[("virtio", Need::OwnQemu)],
+    },
+    Setting {
+        key: "disk_writes",
+        group: "Storage",
+        label: "What the guest writes",
+        kind: Kind::Choice(&[("keep", "kept on the disk"), ("discard", "thrown away when the machine is switched off: every start is the same disk")]),
+        default: "keep",
+        help: "discard is for tests that must start from the same state each time.",
+        needs: &[],
+    },
+    Setting {
+        key: "gpu",
+        group: "Display",
+        label: "Graphics card",
+        kind: Kind::Choice(&[("std", "QEMU's standard VGA (one display)"), ("virtio", "VirtIO GPU (several displays, no copy per frame)")]),
+        default: "std",
+        help: "virtio needs AnathemaFB with its virtio-gpu backend on the machine's stick.",
+        needs: &[("virtio", Need::OwnQemu), ("virtio", Need::Driver("AnathemaFB (virtio-gpu)"))],
+    },
+    Setting {
+        key: "displays",
+        group: "Display",
+        label: "Displays",
+        kind: Kind::Int { min: 1, max: 8 },
+        default: "1",
+        help: "How many displays the VirtIO GPU has (gpu=virtio). The pointer reaches the first one only, unless the machine has a relative mouse (input=virtio-mouse) and the pointer is grabbed.",
+        needs: &[],
+    },
+    Setting {
+        key: "resolution",
+        group: "Display",
+        label: "Resolution",
+        kind: Kind::Resolution,
+        default: "1920x1080",
+        help: "The size each display starts with (gpu=virtio).",
+        needs: &[],
+    },
+    Setting {
+        key: "gpu_blob",
+        group: "Display",
+        label: "Show guest memory directly",
+        kind: Kind::OnOff,
+        default: ON,
+        help: "VirtIO GPU blob resources: the display shows the guest's own memory, with no copy per frame (gpu=virtio). Needs /dev/udmabuf.",
+        needs: &[],
+    },
+    Setting {
+        key: "qemu_window",
+        group: "Display",
+        label: "QEMU's own window",
+        kind: Kind::OnOff,
+        default: OFF,
+        help: "Also open QEMU's GTK window (one tab per display). The screen is in Anthem's window and on the machine's VNC socket either way.",
+        needs: &[],
+    },
+    Setting {
+        key: "input",
+        group: "Input",
+        label: "Keyboard and pointer",
+        kind: Kind::Choice(&[
+            ("usb", "USB keyboard and tablet"),
+            ("virtio", "VirtIO keyboard and tablet"),
+            ("virtio-mouse", "VirtIO keyboard, tablet and a relative mouse"),
+            ("none", "none"),
+        ]),
+        default: "usb",
+        help: "A tablet follows the pointer without a grab, on the first display. A relative mouse needs the pointer grabbed and reaches every display.",
+        needs: &[("virtio", Need::OwnQemu), ("virtio-mouse", Need::OwnQemu)],
+    },
+    Setting {
+        key: "network",
+        group: "Network",
+        label: "Network",
+        kind: Kind::Choice(&[("user", "QEMU's own network: the guest reaches the internet through this computer"), ("none", "no network")]),
+        default: "user",
+        help: "With user, nothing outside this computer reaches the guest except through the forwarded ports.",
+        needs: &[],
+    },
+    Setting {
+        key: "nic",
+        group: "Network",
+        label: "Network card",
+        kind: Kind::Choice(&[("virtio", "VirtIO network device"), ("e1000e", "Intel 82574 (e1000e)")]),
+        default: "virtio",
+        help: "The card the guest sees.",
+        needs: &[("virtio", Need::OwnQemu)],
+    },
+    Setting {
+        key: "forward",
+        group: "Network",
+        label: "Forwarded ports",
+        kind: Kind::Forwards,
+        default: "",
+        help: "Ports of this computer (on 127.0.0.1) passed to the guest: tcp:HOST:GUEST or udp:HOST:GUEST, several with commas (\"tcp:2222:22,tcp:8080:80\").",
+        needs: &[],
+    },
+    Setting {
+        key: "sound",
+        group: "Sound",
+        label: "Sound card",
+        kind: Kind::Choice(&[("off", "none"), ("virtio", "VirtIO sound device")]),
+        default: "virtio",
+        help: "Played through this computer's sound system (audio).",
+        needs: &[("virtio", Need::OwnQemu)],
+    },
+    Setting {
+        key: "audio",
+        group: "Sound",
+        label: "Played through",
+        kind: Kind::Choice(&[("auto", "PipeWire, else PulseAudio, else nothing"), ("pipewire", "PipeWire"), ("pa", "PulseAudio"), ("none", "nothing: the guest has a card, no sound is heard")]),
+        default: "auto",
+        help: "QEMU's audio backend.",
+        needs: &[],
+    },
+    Setting {
+        key: "share",
+        group: "Sharing",
+        label: "Shared folder",
+        kind: Kind::Folder,
+        default: "",
+        help: "A folder of this computer in the guest, over virtio-fs, mounted at /Volumes/<share_tag> once adb answers. Files the guest makes are yours here.",
+        needs: &[("*", Need::OwnQemu), ("*", Need::Virtiofsd)],
+    },
+    Setting {
+        key: "share_tag",
+        group: "Sharing",
+        label: "Its name in the guest",
+        kind: Kind::Text,
+        default: "host",
+        help: "The shared folder's tag: mounted at /Volumes/<tag>.",
+        needs: &[],
+    },
+    Setting {
+        key: "vsock",
+        group: "Sharing",
+        label: "Sockets between host and guest (vsock)",
+        kind: Kind::OnOff,
+        default: OFF,
+        help: "AF_VSOCK sockets with no network: this computer is CID 2, the guest the CID in its status.",
+        needs: &[("on", Need::OwnQemu), ("on", Need::VhostVsock)],
+    },
+    Setting {
+        key: "adb",
+        group: "Debugging",
+        label: "adb over a VirtIO console",
+        kind: Kind::OnOff,
+        default: ON,
+        help: "A root shell, push and pull through the guest's nocry-adbd, whatever the network does; served on a port of this computer (status says which). NO AUTHENTICATION: whoever reaches that port is root in the guest; it is on 127.0.0.1 only.",
+        needs: &[],
+    },
+    Setting {
+        key: "pvpanic",
+        group: "Debugging",
+        label: "Kernel panics reported to QEMU",
+        kind: Kind::OnOff,
+        default: ON,
+        help: "A pvpanic device: Apple's ApplePVPanic tells QEMU of a kernel panic, and the machine's status says \"panicked\".",
+        needs: &[("on", Need::Driver("ApplePVPanic"))],
+    },
+    Setting {
+        key: "on_panic",
+        group: "Debugging",
+        label: "After a kernel panic",
+        kind: Kind::Choice(&[
+            ("pause", "the guest is held still, for a look at it"),
+            ("none", "the guest goes on (the kernel's own debugger, KDP)"),
+            ("shutdown", "the machine is switched off"),
+        ]),
+        default: "pause",
+        help: "What QEMU does when the guest reports a panic.",
+        needs: &[],
+    },
+    Setting {
+        key: "gdb",
+        group: "Debugging",
+        label: "QEMU's debugger stub",
+        kind: Kind::OnOff,
+        default: OFF,
+        help: "gdb's remote protocol on the machine's gdb socket (status says where): the whole guest, kernel included, from its first instruction.",
+        needs: &[],
+    },
+    Setting {
+        key: "qemu",
+        group: "Advanced",
+        label: "QEMU program",
+        kind: Kind::File,
+        default: "",
+        help: "Another qemu-system-x86_64 for this machine (a build of your own). Empty: Anthem's.",
+        needs: &[],
+    },
+    Setting {
+        key: "qemu_args",
+        group: "Advanced",
+        label: "More QEMU arguments",
+        kind: Kind::Text,
+        default: "",
+        help: "Added at the end of QEMU's command line as they are, split at spaces (quotes keep a space): a device model of your own, a passed-through PCI device.",
+        needs: &[],
+    },
+];
+
+pub fn find(key: &str) -> Option<&'static Setting> {
+    CATALOGUE.iter().find(|s| s.key == key)
+}
+
+/// "6G", "8192M", "6" (GiB) -> MiB.
+pub fn size_mib(text: &str) -> Option<u64> {
+    let t = text.trim();
+    let (n, unit) = match t.chars().last()? {
+        'G' | 'g' => (&t[..t.len() - 1], 1024),
+        'M' | 'm' => (&t[..t.len() - 1], 1),
+        c if c.is_ascii_digit() => (t, 1024),
+        _ => return None,
+    };
+    n.trim().parse::<u64>().ok().map(|n| n * unit).filter(|m| *m > 0)
+}
+
+/// "1920x1080" -> (1920, 1080)
+pub fn resolution(text: &str) -> Option<(u32, u32)> {
+    let (w, h) = text.trim().split_once(['x', 'X'])?;
+    let (w, h) = (w.parse().ok()?, h.parse().ok()?);
+    ((320..=8192).contains(&w) && (200..=8192).contains(&h)).then_some((w, h))
+}
+
+/// "tcp:2222:22,udp:5000:5000" -> [("tcp", 2222, 22), ...]
+pub fn forwards(text: &str) -> Result<Vec<(String, u16, u16)>> {
+    let mut out = Vec::new();
+    for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let f: Vec<&str> = part.split(':').collect();
+        let ok = f.len() == 3 && (f[0] == "tcp" || f[0] == "udp");
+        let ports = ok.then(|| Some((f[1].parse::<u16>().ok()?, f[2].parse::<u16>().ok()?))).flatten();
+        match ports {
+            Some((h, g)) if h > 0 && g > 0 => out.push((f[0].to_string(), h, g)),
+            _ => bail!("\"{part}\" is not a forwarded port: tcp:HOST:GUEST or udp:HOST:GUEST (tcp:2222:22)"),
+        }
+    }
+    Ok(out)
+}
+
+fn as_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.trim().to_string(),
+        Value::Bool(true) => ON.to_string(),
+        Value::Bool(false) => OFF.to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// A value for `key` as given, checked: Ok(None) is the default (the key is taken out of the file).
+pub fn check(key: &str, value: &Value) -> Result<Option<Value>> {
+    let Some(s) = find(key) else {
+        let near: Vec<&str> = CATALOGUE.iter().map(|s| s.key).filter(|k| k.contains(key) || key.contains(k)).collect();
+        bail!(
+            "there is no setting \"{key}\"{} (anthem settings lists them)",
+            if near.is_empty() { String::new() } else { format!("; did you mean {}?", near.join(", ")) }
+        );
+    };
+    let text = as_text(value);
+    if text.is_empty() || text == "default" {
+        return Ok(None);
+    }
+    let v = match s.kind {
+        Kind::Int { min, max } => match text.parse::<i64>() {
+            Ok(n) if (min..=max).contains(&n) => json!(n),
+            _ => bail!("{key}: a number from {min} to {max}, not \"{text}\""),
+        },
+        Kind::Size => match size_mib(&text) {
+            Some(m) if m >= 1024 => json!(if m % 1024 == 0 { format!("{}G", m / 1024) } else { format!("{m}M") }),
+            _ => bail!("{key}: memory as 6G or 8192M (1G at least), not \"{text}\""),
+        },
+        Kind::Choice(choices) => {
+            if !choices.iter().any(|(c, _)| *c == text) {
+                bail!("{key}: one of {}, not \"{text}\"", choices.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", "));
+            }
+            json!(text)
+        }
+        Kind::OnOff => match text.as_str() {
+            "on" | "yes" | "true" | "1" => json!(ON),
+            "off" | "no" | "false" | "0" => json!(OFF),
+            _ => bail!("{key}: on or off, not \"{text}\""),
+        },
+        Kind::Resolution => match resolution(&text) {
+            Some((w, h)) => json!(format!("{w}x{h}")),
+            None => bail!("{key}: a size as 1920x1080, not \"{text}\""),
+        },
+        Kind::Forwards => {
+            let f = forwards(&text)?;
+            json!(f.iter().map(|(p, h, g)| format!("{p}:{h}:{g}")).collect::<Vec<_>>().join(","))
+        }
+        Kind::Folder => {
+            if !std::path::Path::new(&text).is_dir() {
+                bail!("{key}: \"{text}\" is not a folder of this computer");
+            }
+            json!(text)
+        }
+        Kind::File => {
+            if !std::path::Path::new(&text).is_file() {
+                bail!("{key}: there is no file \"{text}\"");
+            }
+            json!(text)
+        }
+        Kind::Text => json!(text),
+    };
+    Ok((as_text(&v) != s.default).then_some(v))
+}
+
+/// The value of `key` in a machine's settings, or its default.
+pub fn text(settings: &Value, key: &str) -> String {
+    match settings.get(key) {
+        Some(v) if !v.is_null() => as_text(v),
+        _ => find(key).map(|s| s.default.to_string()).unwrap_or_default(),
+    }
+}
+
+pub fn int(settings: &Value, key: &str) -> i64 {
+    text(settings, key).parse().unwrap_or(0)
+}
+
+pub fn on(settings: &Value, key: &str) -> bool {
+    text(settings, key) == ON
+}
+
+/// What the values in `settings` need (`Setting::needs`), each once, with the setting that asks.
+pub fn needs(settings: &Value) -> Vec<(Need, String)> {
+    let mut out: Vec<(Need, String)> = Vec::new();
+    for s in CATALOGUE {
+        let v = text(settings, s.key);
+        for (value, need) in s.needs {
+            let asked = if *value == "*" { v != s.default } else { v == *value };
+            if asked && !out.iter().any(|(n, _)| n == need) {
+                out.push((*need, format!("{}={v}", s.key)));
+            }
+        }
+    }
+    out
+}
+
+fn kind_json(k: &Kind) -> Value {
+    match k {
+        Kind::Int { min, max } => json!({"kind": "int", "min": min, "max": max}),
+        Kind::Size => json!({"kind": "size"}),
+        Kind::Choice(c) => json!({"kind": "choice", "choices": c.iter().map(|(v, w)| json!({"value": v, "means": w})).collect::<Vec<_>>()}),
+        Kind::OnOff => json!({"kind": "onoff"}),
+        Kind::Resolution => json!({"kind": "resolution"}),
+        Kind::Text => json!({"kind": "text"}),
+        Kind::Folder => json!({"kind": "folder"}),
+        Kind::File => json!({"kind": "file"}),
+        Kind::Forwards => json!({"kind": "forwards"}),
+    }
+}
+
+fn need_words(n: &Need) -> String {
+    match n {
+        Need::OwnQemu => "Anthem's own QEMU (build.sh)".into(),
+        Need::Udmabuf => "read and write access to /dev/udmabuf".into(),
+        Need::VhostVsock => "write access to /dev/vhost-vsock".into(),
+        Need::Virtiofsd => "the program virtiofsd".into(),
+        Need::Driver(d) => format!("the driver {d} on the machine's stick"),
+    }
+}
+
+/// The catalogue for a window or a script; with `settings`, each entry also has the machine's value.
+pub fn describe(settings: Option<&Value>) -> Value {
+    Value::Array(
+        CATALOGUE
+            .iter()
+            .map(|s| {
+                let mut v = kind_json(&s.kind);
+                v["key"] = json!(s.key);
+                v["group"] = json!(s.group);
+                v["label"] = json!(s.label);
+                v["default"] = json!(s.default);
+                v["help"] = json!(s.help);
+                v["needs"] = json!(s.needs.iter().map(|(value, n)| json!({"value": value, "needs": need_words(n)})).collect::<Vec<_>>());
+                if let Some(set) = settings {
+                    v["value"] = json!(text(set, s.key));
+                    v["is_default"] = json!(set.get(s.key).is_none_or(Value::is_null));
+                }
+                v
+            })
+            .collect(),
+    )
+}
+
+/// The catalogue as `anthem settings` prints it.
+pub fn help_text() -> String {
+    let mut out = String::new();
+    let mut group = "";
+    for s in CATALOGUE {
+        if s.group != group {
+            group = s.group;
+            out.push_str(&format!("\n{group}\n"));
+        }
+        let values = match s.kind {
+            Kind::Int { min, max } => format!("{min}..{max}"),
+            Kind::Size => "6G, 8192M".into(),
+            Kind::Choice(c) => c.iter().map(|(v, _)| *v).collect::<Vec<_>>().join("|"),
+            Kind::OnOff => "on|off".into(),
+            Kind::Resolution => "WxH".into(),
+            Kind::Text => "TEXT".into(),
+            Kind::Folder => "FOLDER".into(),
+            Kind::File => "FILE".into(),
+            Kind::Forwards => "tcp:HOST:GUEST,...".into(),
+        };
+        let default = if s.default.is_empty() { "none".to_string() } else { s.default.to_string() };
+        out.push_str(&format!("  {}={values}   (default: {default})\n      {}: {}\n", s.key, s.label, s.help));
+        if let Kind::Choice(c) = s.kind {
+            for (v, means) in c {
+                out.push_str(&format!("        {v}: {means}\n"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_default_passes_its_own_check() {
+        for s in CATALOGUE {
+            if s.default.is_empty() {
+                continue;
+            }
+            assert_eq!(check(s.key, &json!(s.default)).unwrap(), None, "{}", s.key);
+        }
+    }
+
+    #[test]
+    fn keys_are_there_once() {
+        for (i, s) in CATALOGUE.iter().enumerate() {
+            assert!(!CATALOGUE[..i].iter().any(|o| o.key == s.key), "{} twice", s.key);
+        }
+    }
+
+    #[test]
+    fn values_are_checked_and_put_in_one_form() {
+        assert_eq!(check("memory", &json!("8192M")).unwrap(), Some(json!("8G")));
+        assert_eq!(check("memory", &json!("6G")).unwrap(), None);
+        assert_eq!(check("cpus", &json!("8")).unwrap(), Some(json!(8)));
+        assert_eq!(check("cpus", &json!(8)).unwrap(), Some(json!(8)));
+        assert!(check("cpus", &json!(0)).is_err());
+        assert_eq!(check("vsock", &json!(true)).unwrap(), Some(json!("on")));
+        assert_eq!(check("vsock", &json!("default")).unwrap(), None);
+        assert_eq!(check("resolution", &json!("2560X1440")).unwrap(), Some(json!("2560x1440")));
+        assert!(check("gpu", &json!("voodoo")).is_err());
+        assert!(check("no_such", &json!(1)).is_err());
+        assert_eq!(check("forward", &json!("tcp:2222:22, udp:53:53")).unwrap(), Some(json!("tcp:2222:22,udp:53:53")));
+        assert!(check("forward", &json!("tcp:22")).is_err());
+    }
+
+    #[test]
+    fn what_values_need() {
+        let n = needs(&json!({"gpu": "virtio", "disk_bus": "nvme", "nic": "e1000e", "sound": "off", "input": "usb", "pvpanic": "off"}));
+        assert!(n.iter().any(|(n, why)| *n == Need::OwnQemu && why == "gpu=virtio"), "{n:?}");
+        let n = needs(&json!({"disk_bus": "nvme", "nic": "e1000e", "sound": "off", "pvpanic": "off"}));
+        assert!(n.is_empty(), "{n:?}");
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "anthem-core"
+description = "Anthem's library: macOS virtual machines on QEMU and KVM, their settings, starting them and talking to them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+# float_roundtrip: a number read back is the number written (machine.json)
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

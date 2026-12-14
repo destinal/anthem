@@ -1,0 +1,322 @@
+//! A machine's run (`anthem run ID`): the process that starts its QEMU and helpers, keeps them
+//! together and ends with them. It is started detached (detach.rs) by `Machine::start`, so the
+//! machine goes on when the window or the terminal that started it is closed.
+//!
+//! - It holds `run.lock` for as long as it lives: whether a machine runs is told by that lock,
+//!   which the system lets go of however the run ends.
+//! - QEMU is its child and is told to end with it (the kernel's parent-death signal), as are the
+//!   helpers: a run that is killed leaves nothing behind.
+//! - A stop is QEMU's `quit` (`Machine::stop`), or a signal to the run (SIGTERM, SIGINT, SIGHUP).
+//! - While the machine runs it writes `run/state.json` once a second: QEMU's state, when the
+//!   guest's kernel was first seen to panic and the panic's first line (from the kernel's console).
+
+use crate::machine::Machine;
+use crate::qmp::{Endpoints, Qmp};
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// The file in the run folder that `Machine::stop` puts there before it tells QEMU to quit.
+pub const STOPPING: &str = "stopping";
+/// What the run knows of the machine, rewritten as it changes (`Machine::status`'s "run").
+pub const STATE_FILE: &str = "state.json";
+
+#[cfg(unix)]
+fn catch_signals() {
+    extern "C" fn on_signal(_: libc::c_int) {
+        STOP.store(true, Ordering::SeqCst);
+    }
+    unsafe {
+        libc::signal(libc::SIGTERM, on_signal as usize);
+        libc::signal(libc::SIGINT, on_signal as usize);
+        libc::signal(libc::SIGHUP, on_signal as usize);
+    }
+}
+
+/// The child is sent SIGTERM (QEMU: a clean quit) when this process ends, however it ends.
+fn ends_with_us(c: &mut Command) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        c.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = c;
+}
+
+/// A machine started tied (`Machine::start_tied`: the launcher, where its user chose that the
+/// machines are switched off when it quits) reads its standard input, a pipe from that program.
+/// The letter "k" means: keep running whatever becomes of me. The pipe's end without that letter
+/// means the program crashed or was killed: the machine is switched off.
+fn tied() {
+    if std::env::var_os("ANTHEM_TIED").is_none() {
+        return;
+    }
+    std::thread::spawn(|| {
+        if !kept(std::io::stdin()) {
+            eprintln!("the program that started this machine is gone without saying to keep it running (a crash, a kill): switching the machine off");
+            STOP.store(true, Ordering::SeqCst);
+        }
+    });
+}
+
+fn kept(mut from: impl Read) -> bool {
+    let mut kept = false;
+    let mut b = [0u8; 1];
+    loop {
+        match from.read(&mut b) {
+            Ok(1) => kept = kept || b[0] == b'k',
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return kept,
+        }
+    }
+}
+
+pub fn owner_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("run.owner")
+}
+
+pub fn lock_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("run.lock")
+}
+
+/// This process holds a machine's run lock (it is that machine's run): `run_lives` leaves the
+/// question to QEMU here.
+static HOLDS_RUN_LOCK: AtomicBool = AtomicBool::new(false);
+
+fn hold_run_lock(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_file(dir))?;
+    // (`run_lives` elsewhere holds it shared for a moment while it asks: tried again for a second)
+    for _ in 0..20 {
+        match f.try_lock() {
+            Ok(()) => {
+                HOLDS_RUN_LOCK.store(true, Ordering::SeqCst);
+                return Ok(Some(f));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether another process's run holds this machine's run lock (it runs, however busy its QEMU is).
+pub fn run_lives(dir: &Path) -> bool {
+    !HOLDS_RUN_LOCK.load(Ordering::SeqCst) && lock_held(&lock_file(dir))
+}
+
+fn lock_held(file: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(file) else { return false };
+    matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+fn process_lives(pid: u32) -> bool {
+    // (no signal is sent; EPERM would mean somebody else's process: there)
+    pid > 0
+        && pid <= i32::MAX as u32
+        && (unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+/// Waits until the run that owned this machine's run folder has gone (it removes its sockets at
+/// its end - they must not be a newer run's). False: it is still there after `limit`. A file left
+/// by a run that was killed is cleared away.
+pub fn wait_gone(dir: &Path, limit: Duration) -> bool {
+    let file = owner_file(dir);
+    let until = Instant::now() + limit;
+    loop {
+        let Ok(text) = std::fs::read_to_string(&file) else { return true };
+        if !text.trim().parse::<u32>().is_ok_and(process_lives) {
+            let _ = std::fs::remove_file(&file);
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A run's end: its sockets are removed - unless the run folder is another run's by now.
+fn tidy(dir: &Path, run: &Path, mine: &str) {
+    let file = owner_file(dir);
+    if std::fs::read_to_string(&file).is_ok_and(|t| t.trim() != mine) {
+        return;
+    }
+    for f in crate::glob::matching(run, "*.sock") {
+        let _ = std::fs::remove_file(f);
+    }
+    let _ = std::fs::remove_file(&file);
+}
+
+fn end(child: &mut Child, patience: Duration) {
+    let until = Instant::now() + patience;
+    while Instant::now() < until {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn last_line(file: &Path) -> String {
+    String::from_utf8_lossy(&crate::machine::tail(file, 2000)).trim().lines().last().unwrap_or("").to_string()
+}
+
+/// The first line of a kernel panic in what the kernel's console has said so far, from `from` on.
+fn panic_line(log: &Path, from: &mut u64) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(log).ok()?;
+    f.seek(SeekFrom::Start(*from)).ok()?;
+    let mut new = Vec::new();
+    f.read_to_end(&mut new).ok()?;
+    // (a line still being written is read again next time)
+    let whole = new.iter().rposition(|b| *b == b'\n').map(|p| p + 1).unwrap_or(0);
+    *from += whole as u64;
+    String::from_utf8_lossy(&new[..whole]).lines().find(|l| l.contains("panic(")).map(|l| l.trim().chars().take(300).collect())
+}
+
+/// Starts the machine's QEMU and waits until it ends (the machine is switched off).
+pub fn run(m: &Machine) -> Result<()> {
+    catch_signals();
+    tied();
+    if m.running() {
+        bail!("this machine is running already");
+    }
+    let _lock = match hold_run_lock(&m.dir) {
+        Ok(Some(f)) => Some(f),
+        Ok(None) => bail!("this machine is running already"),
+        Err(e) => {
+            eprintln!("the run's lock file could not be made ({e}): whether the machine runs is asked of its QEMU only");
+            None
+        }
+    };
+    let run = m.run_dir();
+    wait_gone(&m.dir, Duration::from_secs(10));
+    std::fs::create_dir_all(&run)?;
+    let mine = std::process::id().to_string();
+    std::fs::write(owner_file(&m.dir), &mine)?;
+    let mut children: Vec<Child> = Vec::new();
+    let result = run_once(m, &run, &mut children);
+    for c in children.iter_mut().rev() {
+        end(c, Duration::from_secs(3));
+    }
+    tidy(&m.dir, &run, &mine);
+    result
+}
+
+fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
+    let mut ends = Endpoints::new(run);
+    let plan = crate::qemu::plan(m, &mut ends)?;
+    ends.save()?;
+    if let Some((program, args)) = &plan.virtiofsd {
+        let log = std::fs::File::create(run.join("virtiofsd.log"))?;
+        let mut c = Command::new(program);
+        c.args(args).current_dir(run).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        ends_with_us(&mut c);
+        children.push(c.spawn().with_context(|| format!("starting {}", program.display()))?);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !run.join("virtiofs.sock").exists() {
+            if Instant::now() > until || matches!(children[0].try_wait(), Ok(Some(_))) {
+                bail!("virtiofsd did not start: {}", last_line(&run.join("virtiofsd.log")));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    println!("{} {}", plan.program.display(), plan.args.join(" "));
+    let err = run.join("qemu.err");
+    let mut c = Command::new(&plan.program);
+    c.args(&plan.args).current_dir(run).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&err)?);
+    ends_with_us(&mut c);
+    let mut qemu = c.spawn().with_context(|| format!("starting {}", plan.program.display()))?;
+    let started = crate::machine::now();
+    let mine = ends.get("run-qmp");
+    let mut monitor: Option<Qmp> = None;
+    let mut state = json!({"started": started, "qemu_pid": qemu.id(), "own_qemu": plan.own, "displays": plan.vnc, "status": "starting"});
+    let mut written = Value::Null;
+    let mut seen = 0u64;
+    let mut asked = Instant::now() - Duration::from_secs(5);
+    let result = loop {
+        if let Some(st) = qemu.try_wait()? {
+            // QEMU ended: asked to (a stop, the guest's own shutdown ends it with 0), or not
+            let stopping = STOP.load(Ordering::SeqCst) || run.join(STOPPING).exists();
+            break if st.success() || stopping {
+                Ok(())
+            } else {
+                let said = last_line(&err);
+                Err(anyhow::anyhow!("QEMU ended by itself ({st}){}", if said.is_empty() { String::new() } else { format!(": {said}") }))
+            };
+        }
+        if STOP.load(Ordering::SeqCst) {
+            let _ = std::fs::write(run.join(STOPPING), b"");
+            if let Some(q) = monitor.as_mut() {
+                let _ = q.cmd("quit", Value::Null);
+            }
+            end(&mut qemu, Duration::from_secs(10));
+            break Ok(());
+        }
+        if asked.elapsed() >= Duration::from_secs(1) {
+            asked = Instant::now();
+            if monitor.is_none() {
+                monitor = Qmp::connect(&mine, Duration::from_secs(2)).ok();
+            }
+            if let Some(q) = monitor.as_mut() {
+                match q.cmd("query-status", Value::Null) {
+                    Ok(v) => state["status"] = v["status"].clone(),
+                    Err(_) => monitor = None,
+                }
+            }
+            if let Some(line) = panic_line(&run.join("serial.log"), &mut seen) {
+                if state["panic"].is_null() {
+                    state["panic"] = json!({"at": crate::machine::now(), "line": line});
+                }
+            }
+            if state != written {
+                let new = run.join(format!("{STATE_FILE}.new"));
+                if std::fs::write(&new, serde_json::to_vec_pretty(&state)?).is_ok() {
+                    let _ = std::fs::rename(new, run.join(STATE_FILE));
+                }
+                written = state.clone();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let _ = qemu.wait();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tie_is_kept_by_its_letter() {
+        assert!(kept(&b"k"[..]));
+        assert!(!kept(&b""[..]));
+        assert!(!kept(&b"x"[..]));
+    }
+
+    #[test]
+    fn a_panic_is_found_once_its_line_is_whole() {
+        let d = std::env::temp_dir().join(format!("anthem-panic-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let log = d.join("serial.log");
+        let mut from = 0;
+        std::fs::write(&log, "boot\nall fine\npanic(cpu 3 caller 0xffffff80").unwrap();
+        assert_eq!(panic_line(&log, &mut from), None);
+        std::fs::write(&log, "boot\nall fine\npanic(cpu 3 caller 0xffffff800040098a): Kernel trap\nmore\n").unwrap();
+        assert_eq!(panic_line(&log, &mut from).as_deref(), Some("panic(cpu 3 caller 0xffffff800040098a): Kernel trap"));
+        assert_eq!(panic_line(&log, &mut from), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

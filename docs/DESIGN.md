@@ -1,0 +1,66 @@
+# Anthem: design
+
+Written 2026-12-14, at the first commit. It says where Anthem is going; the README says what is there.
+
+## What it is for
+
+A developer working on Anathema wants macOS 27 machines the way one has Linux machines in a virtual machine manager:
+several of them, each with its own disk and devices, made in a minute, started in the background, reachable by a
+shell, thrown away when broken. And wants to reach under them: choose the kernel extensions a machine starts with,
+add one being written, attach a device model or a real PCI or USB device, read the kernel's console, catch a panic,
+attach a debugger.
+
+Two kinds of people use it: those who already have an Anathema checkout and builds, and those who have nothing yet.
+The first point Anthem at what they have. The second are taken through it by a wizard.
+
+## Principles
+
+- **Everything is a command.** The window is one front end, `anthem` the other, on the same library. Every command
+  that reports has `--json`. A program (a script, an AI agent) can do anything a person can.
+- **One list of settings.** `settings.rs` is the only place a setting is described: its values, default, help and
+  what it needs. The command line's checks and help, `anthem settings --json` and the window's pages come from it.
+- **A machine is a folder.** Plain files, readable and movable. The image a machine was made from is not written to
+  unless asked.
+- **A started machine is its own process** (`anthem run ID`), detached from whatever started it. Whether a machine
+  runs is told by a lock that process holds, not by guessing from sockets.
+- **Say what was seen.** No claim that something works unless it was started and seen. Errors say what to do.
+- **No Apple software in the repository**, and none downloaded without the user reading and accepting Apple's
+  licence themselves.
+
+## Parts, built or planned
+
+1. **Machines** (built): create from a disk and a stick, settings, start, stop, pause, status, logs, screenshot, QMP.
+2. **Reaching the guest** (next): adb through the VirtIO console served by the run itself (scribbler's adb link and
+   adb client: shell, push, pull, a file browser), a terminal on the kernel's console, waiting for a state
+   (`anthem wait ID adb|off|panic`).
+3. **This computer** (`anthem doctor`): KVM and its permissions, the processor, memory, disk space, QEMU and whether
+   it is Anthem's own, firmware, virtiofsd, /dev/udmabuf, /dev/vhost-vsock, the IOMMU for PCI passthrough.
+4. **The window**: Qt Widgets on the library through a C interface, as scribbler's. The list of machines on the
+   left, the chosen one's pages on the right (Overview, Screen, Settings, Console, adb, Files, Logs), a window per
+   machine. The screen at first through the machine's local VNC socket (a socket file in its run folder, no
+   network) or QEMU's own window; later through QEMU's D-Bus display, which passes frames as shared memory and has
+   a channel per display.
+5. **Systems and sticks**: what a machine is made from.
+   - The *engine* is an Anathema checkout: one the user already has, or one Anthem clones. Its pipeline does the
+     work; Anthem runs it, shows its progress and keeps its results.
+   - A *library* of Apple's downloads, kept on disk once fetched and verified, so new systems are built without
+     downloading again. Fetched only after the user has read and accepted Apple's licence.
+   - A *system* is a translated macOS tree (the one-time translation of 27's userspace). Where the user's Anathema
+     already has one, Anthem uses it in place.
+   - A machine's *disk* is made from a system (desktop or headless); its *stick* is built for the machine: the
+     loader, the kernel, the kext collection with the drivers its settings need.
+6. **Drivers per machine**: the kernel extensions on a machine's stick as a list one can change (`anthem kext`):
+   Anathema's, Apple's, and a folder of one's own being developed, rebuilt into the stick at the next start.
+7. **Devices of this computer**: USB devices handed to a machine, PCI passthrough (VFIO) with the checks it needs.
+8. **Debugging**: QEMU's gdb stub, the kernel's own debugger (KDP), panic capture with the log kept, a report
+   bundle with private details taken out.
+
+## What comes from where
+
+- From scribbler (GPL-2.0-or-later, same author): the framework named in the README, and later its terminal, adb
+  client, file browser, window frame, wizard frame, downloads with resume, host checks and report bundle.
+  Dropped: everything about printers and their chips, and nearly all of its QEMU changes (they serve emulated
+  processors running in step, which KVM guests do not need).
+- From Anathema (MIT): how the guest is started and which QEMU devices macOS drives, learned there; its pipeline as
+  the engine. Code taken over keeps its notice.
+- New here: the settings catalogue, the QEMU command line for macOS guests, the system and stick management.

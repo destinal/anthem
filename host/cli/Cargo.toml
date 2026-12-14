@@ -1,0 +1,19 @@
+[package]
+name = "anthem"
+description = "Anthem from the command line; also what keeps a started machine's QEMU and helpers together"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "anthem"
+path = "src/main.rs"
+
+[dependencies]
+anthem-core = { path = "../core" }
+anyhow = "1"
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

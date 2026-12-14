@@ -1,0 +1,310 @@
+//! A machine's QEMU command line, made from its settings (`plan`), and what this computer has to
+//! have for it. Nothing is started here: `anthem qemu-args ID` prints the plan, the runner runs it.
+//!
+//! The machine is a q35 with KVM and its SATA controller off (Apple's AHCI driver waits about 45 s
+//! on q35's empty ports), UEFI firmware, an xHCI controller with the stick on its first port, and
+//! the system disk. QEMU is started in the run folder, so sockets and logs are named without a
+//! path there (a socket's path has to stay short).
+//!
+//! macOS and VirtIO: a modern VirtIO device's vendor capabilities are linked from the highest
+//! offset down by stock QEMU, and AppleVirtIOPCITransport's walk over them then goes round between
+//! two of them for ever. Anthem's own QEMU links them in ascending order. So the modern devices
+//! (disk, network, sound, input, GPU, virtio-fs, vsock) need that QEMU, and with a stock one the
+//! adb console is the legacy device without MSI-X, which works there.
+
+use crate::machine::Machine;
+use crate::paths;
+use crate::qmp::Endpoints;
+use crate::settings::{self, Need};
+use anyhow::{anyhow, bail, Result};
+use std::path::{Path, PathBuf};
+
+/// The guest's adb daemon on its network (an image made for Anthem has nocry-adbd there).
+pub const GUEST_ADB_PORT: u16 = 5555;
+
+pub struct Plan {
+    pub program: PathBuf,
+    /// It is Anthem's own QEMU (or one the machine's `qemu` setting names, taken to be as good).
+    pub own: bool,
+    pub args: Vec<String>,
+    /// virtiofsd and its arguments, for a shared folder; started before QEMU.
+    pub virtiofsd: Option<(PathBuf, Vec<String>)>,
+    /// The VNC sockets' names, one per display, in order.
+    pub vnc: Vec<String>,
+}
+
+fn rw(path: &str) -> bool {
+    std::fs::OpenOptions::new().read(true).write(true).open(path).is_ok()
+}
+
+/// Words split at spaces; single and double quotes keep a space, a backslash the next character.
+pub fn split_words(text: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut open = false;
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                open = true;
+            }
+            (None, '\\') => {
+                word.push(chars.next().ok_or_else(|| anyhow!("a backslash at the end of the words"))?);
+                open = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if open || !word.is_empty() {
+                    out.push(std::mem::take(&mut word));
+                    open = false;
+                }
+            }
+            (None, c) => word.push(c),
+        }
+    }
+    if quote.is_some() {
+        bail!("a quote is not closed in: {text}");
+    }
+    if open || !word.is_empty() {
+        out.push(word);
+    }
+    Ok(out)
+}
+
+/// The audio backends this QEMU was built with ("pipewire", "pa", "none", ...).
+fn audio_backends(program: &Path) -> Vec<String> {
+    let out = std::process::Command::new(program).args(["-audiodev", "help"]).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.ends_with(':')).map(str::to_string).collect()
+}
+
+fn audio(program: &Path, wanted: &str) -> Result<String> {
+    let have = audio_backends(program);
+    if wanted != "auto" {
+        if !have.iter().any(|b| b == wanted) {
+            bail!("audio={wanted}: this QEMU was built without it (it has: {})", have.join(", "));
+        }
+        return Ok(wanted.to_string());
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_default();
+    for (backend, socket) in [("pipewire", "pipewire-0"), ("pa", "pulse/native")] {
+        if have.iter().any(|b| b == backend) && runtime.join(socket).exists() {
+            return Ok(backend.to_string());
+        }
+    }
+    Ok("none".to_string())
+}
+
+/// QEMU's `-name`, `file=` and such take commas as separators: one in a value is written twice.
+fn commas(text: &str) -> String {
+    text.replace(',', ",,")
+}
+
+pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
+    let s = m.settings();
+    let text = |k: &str| settings::text(s, k);
+    let on = |k: &str| settings::on(s, k);
+    let sock = |ends: &mut Endpoints, name: &str| ends.get(name).qemu_server();
+
+    let chosen = text("qemu");
+    let (program, own) = if chosen.is_empty() { paths::qemu()? } else { (PathBuf::from(&chosen), true) };
+    if !Path::new("/dev/kvm").exists() {
+        bail!("this computer has no /dev/kvm: the machines need KVM (a Linux host with virtualization on in its firmware setup)");
+    }
+    if !rw("/dev/kvm") {
+        bail!("no access to /dev/kvm: add yourself to the group kvm (sudo usermod -aG kvm $USER) and log in again");
+    }
+    let blob = text("gpu") == "virtio" && on("gpu_blob");
+    let mut virtiofsd = None;
+    for (need, why) in settings::needs(s) {
+        match need {
+            Need::OwnQemu if !own => bail!(
+                "{why} needs Anthem's own QEMU, and the one found is the system's ({}): build.sh builds it. \
+                 macOS only finds a modern VirtIO device in a QEMU that links its capabilities in ascending order. \
+                 Without it: disk_bus=nvme nic=e1000e sound=off input=usb gpu=std",
+                program.display()
+            ),
+            Need::VhostVsock if !rw("/dev/vhost-vsock") => {
+                bail!("{why} needs write access to /dev/vhost-vsock (sudo modprobe vhost_vsock; the device belongs to the group kvm)")
+            }
+            Need::Virtiofsd if paths::helper("virtiofsd").is_none() => {
+                bail!("{why} needs the program virtiofsd (Debian and Arch: the package virtiofsd)")
+            }
+            _ => {}
+        }
+    }
+    if blob && !rw("/dev/udmabuf") {
+        bail!("gpu_blob=on needs read and write access to /dev/udmabuf (it belongs to the group kvm on most systems); or set gpu_blob=off");
+    }
+    let (code, vars_from) =
+        paths::firmware().ok_or_else(|| anyhow!("no UEFI firmware was found (Debian: the package ovmf; Arch: edk2-ovmf)"))?;
+    let vars = m.dir.join("vars.fd");
+    let memory = text("memory");
+    let share = text("share");
+    let memfd = blob || !share.is_empty();
+
+    let mut a: Vec<String> = Vec::new();
+    let mut add = |words: &[&str]| a.extend(words.iter().map(|w| w.to_string()));
+    add(&["-name", &commas(&format!("anthem: {}", m.name()))]);
+    add(&["-machine", &format!("q35,accel=kvm,sata=off{}", if memfd { ",memory-backend=mem" } else { "" })]);
+    add(&["-cpu", &text("cpu"), "-m", &memory, "-smp", &text("cpus")]);
+    if memfd {
+        // guest RAM in a shared memfd: vhost-user (the shared folder) maps it, and virtio-gpu blobs reach it through udmabuf
+        add(&["-object", &format!("memory-backend-memfd,id=mem,size={memory},share=on")]);
+    }
+
+    // ---- the display, and the sockets it is shown through
+    let mut vnc = Vec::new();
+    if text("gpu") == "virtio" {
+        let (w, h) = settings::resolution(&text("resolution")).unwrap_or((1920, 1080));
+        let outputs = settings::int(s, "displays").max(1);
+        add(&[
+            "-vga",
+            "none",
+            "-device",
+            &format!("virtio-vga,id=vgpu,max_outputs={outputs},xres={w},yres={h}{}", if blob { ",blob=true" } else { "" }),
+        ]);
+        for head in 0..outputs {
+            let name = if head == 0 { "vnc".to_string() } else { format!("vnc-{head}") };
+            add(&["-vnc", &format!("{},id={name},display=vgpu,head={head}", ends.get(&name).qemu_client())]);
+            vnc.push(name);
+        }
+    } else {
+        add(&["-vga", "std", "-vnc", &ends.get("vnc").qemu_client()]);
+        vnc.push("vnc".to_string());
+    }
+    add(&["-display", if on("qemu_window") { "gtk" } else { "none" }]);
+
+    // ---- control, the kernel's console, adb
+    add(&["-qmp", &sock(ends, "qmp"), "-qmp", &sock(ends, "run-qmp"), "-qmp", &sock(ends, "adb-qmp")]);
+    add(&["-chardev", &ends.get("serial").qemu_logged_server("serial", "serial.log"), "-serial", "chardev:serial"]);
+    if on("adb") {
+        // (a stock QEMU: the legacy device without MSI-X, see the top of this file)
+        let legacy = if own { "" } else { ",disable-modern=on,disable-legacy=off,vectors=0" };
+        add(&["-device", &format!("virtio-serial-pci,id=vser{legacy}")]);
+        add(&["-chardev", &ends.get("adb").qemu_chardev_server("adb"), "-device", "virtconsole,bus=vser.0,chardev=adb,name=adb"]);
+    }
+    if on("gdb") {
+        add(&["-gdb", &sock(ends, "gdb")]);
+    }
+
+    // ---- firmware, stick, disk
+    add(&["-drive", &format!("if=pflash,format=raw,readonly=on,file={}", commas(&code.to_string_lossy()))]);
+    add(&["-drive", &format!("if=pflash,format=raw,file={}", commas(&vars.to_string_lossy()))]);
+    add(&["-device", "qemu-xhci,id=xhci"]);
+    // (the stick is never written to: what the loader keeps is in the UEFI variables)
+    add(&["-drive", &format!("file={},format=raw,if=none,id=stick,snapshot=on", commas(&m.stick().to_string_lossy()))]);
+    add(&["-device", "usb-storage,bus=xhci.0,port=1,drive=stick,bootindex=0"]);
+    let discard = text("disk_writes") == "discard";
+    add(&[
+        "-drive",
+        &format!(
+            "file={},format=qcow2,if=none,id=target,snapshot={}",
+            commas(&m.disk().to_string_lossy()),
+            if discard { "on" } else { "off" }
+        ),
+    ]);
+    add(&["-device", if text("disk_bus") == "virtio" { "virtio-blk-pci,drive=target" } else { "nvme,serial=anthem,drive=target" }]);
+
+    // ---- network
+    add(&["-nic", "none"]);
+    if text("network") == "user" {
+        let mut net = "user,id=n0".to_string();
+        if let Some(p) = m.meta["adb_net_port"].as_u64() {
+            net.push_str(&format!(",hostfwd=tcp:127.0.0.1:{p}-:{GUEST_ADB_PORT}"));
+        }
+        for (proto, host, guest) in settings::forwards(&text("forward"))? {
+            net.push_str(&format!(",hostfwd={proto}:127.0.0.1:{host}-:{guest}"));
+        }
+        add(&["-netdev", &net, "-device", if text("nic") == "virtio" { "virtio-net-pci,netdev=n0" } else { "e1000e,netdev=n0" }]);
+    }
+
+    // ---- sound, input
+    if text("sound") == "virtio" {
+        add(&["-audiodev", &format!("{},id=a0", audio(&program, &text("audio"))?), "-device", "virtio-sound-pci,audiodev=a0"]);
+    }
+    match text("input").as_str() {
+        "usb" => add(&["-device", "usb-kbd,bus=xhci.0,port=3", "-device", "usb-tablet,bus=xhci.0,port=4"]),
+        "virtio" => add(&["-device", "virtio-keyboard-pci,id=vkbd", "-device", "virtio-tablet-pci,id=vtab"]),
+        // the mouse before the tablet: QEMU sends the pointer to the device added last, and the tablet needs no grab
+        "virtio-mouse" => add(&[
+            "-device",
+            "virtio-keyboard-pci,id=vkbd",
+            "-device",
+            "virtio-mouse-pci,id=vmouse",
+            "-device",
+            "virtio-tablet-pci,id=vtab",
+        ]),
+        _ => {}
+    }
+
+    // ---- kernel panics: Apple's ApplePVPanic reports one, and QEMU answers query-status with guest-panicked.
+    // events=1: the driver sends "crash loaded" instead whenever the device offers it (QEMU's default), which QEMU only logs
+    if on("pvpanic") {
+        let action = match text("on_panic").as_str() {
+            "none" => "none",
+            "shutdown" => "shutdown",
+            _ => "pause",
+        };
+        add(&["-device", "pvpanic,events=1", "-action", &format!("panic={action}")]);
+    }
+
+    // ---- sharing
+    if !share.is_empty() {
+        let program = paths::helper("virtiofsd").ok_or_else(|| anyhow!("virtiofsd was not found"))?;
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        // virtiofsd runs as the user, unprivileged. squash: it cannot take other ids, so every file the guest makes
+        // is the user's here, and the guest sees the user's files as uid 501, gid 20 (the first account, staff).
+        // The map: Linux keeps extended attributes of other names only under "user.".
+        let args = vec![
+            "--socket-path=virtiofs.sock".to_string(),
+            format!("--shared-dir={share}"),
+            "--sandbox=none".into(),
+            "--cache=auto".into(),
+            "--xattr".into(),
+            "--xattrmap=:map::user.macos.:".into(),
+            format!("--translate-uid=squash-guest:0:{uid}:4294967295"),
+            format!("--translate-gid=squash-guest:0:{gid}:4294967295"),
+            "--translate-uid=squash-host:0:501:4294967295".into(),
+            "--translate-gid=squash-host:0:20:4294967295".into(),
+        ];
+        virtiofsd = Some((program, args));
+        add(&[
+            "-chardev",
+            "socket,id=vfs,path=virtiofs.sock",
+            "-device",
+            &format!("vhost-user-fs-pci,chardev=vfs,tag={}", commas(&text("share_tag"))),
+        ]);
+    }
+    if on("vsock") {
+        add(&["-device", &format!("vhost-vsock-pci,guest-cid={}", m.meta["vsock_cid"].as_u64().unwrap_or(3))]);
+    }
+
+    a.extend(split_words(&text("qemu_args"))?);
+    // (the variables are the machine's own from its first start on)
+    if !vars.is_file() {
+        std::fs::copy(&vars_from, &vars)?;
+    }
+    Ok(Plan { program, own, args: a, virtiofsd, vnc })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words() {
+        assert_eq!(split_words("-device foo,bar=1  -x").unwrap(), ["-device", "foo,bar=1", "-x"]);
+        assert_eq!(split_words("-name 'a b' \"c d\" e\\ f ''").unwrap(), ["-name", "a b", "c d", "e f", ""]);
+        assert!(split_words("-name 'a b").is_err());
+        assert!(split_words("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_comma_in_a_value() {
+        assert_eq!(commas("anthem: a, b"), "anthem: a,, b");
+    }
+}
