@@ -8,6 +8,7 @@ pub mod machine;
 pub mod paths;
 pub mod qemu;
 pub mod qmp;
+pub mod rfb;
 pub mod runner;
 pub mod settings;
 
