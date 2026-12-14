@@ -1,0 +1,18 @@
+# QEMU for macOS 27 guests
+
+What Anthem changes in QEMU, what it learned about QEMU's own devices with macOS, and tools around both.
+
+| Here | What it is |
+| --- | --- |
+| [`patches/`](patches) | the changes to QEMU, applied to one pinned release by [`../build.sh`](../build.sh) |
+| `patches/0001-hw-net-intel-ax200-model.patch` | an emulated Intel Wi-Fi 6 AX200 with two simulated access points, for testing Wi-Fi drivers without a card: [MODEL.md](MODEL.md) |
+| `patches/0002-hw-pci-capabilities-ascending.patch` | PCI capabilities linked in ascending order. Without it macOS does not find a modern VirtIO device's capabilities, and none of its VirtIO drivers start |
+| [RECIPES.md](RECIPES.md) | devices stock QEMU has and macOS 27.3 has drivers for, each tried: a shared folder (virtio-fs), panic reporting (pvpanic), host-guest sockets (vsock), VirtIO keyboard, tablet and mouse, kernel debugging over the network (KDP) |
+| [PASSTHROUGH.md](PASSTHROUGH.md) | research notes on handing a real PCI device to a guest (VFIO). Nothing in it has been booted yet |
+| [`tools/kdp.py`](tools/kdp.py) | a small client for Apple's kernel debugging protocol: memory and registers of a kernel stopped in its debugger |
+| [`tools/pcimatch.py`](tools/pcimatch.py) | which macOS kexts would take this computer's PCI devices, from `lspci` and a folder of kexts |
+
+The patches are changes to QEMU and carry QEMU's licence (GPL-2.0-or-later). They were first published in
+[anathema-support](https://github.com/destinal/anathema-support); this is where they are kept from now on.
+
+The guest's end of QEMU's vdagent channel is in [`../guest/vdagent`](../guest/vdagent), an experiment.

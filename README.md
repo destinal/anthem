@@ -56,7 +56,8 @@ With a system disk and a stick from an Anathema build:
 | --- | --- |
 | `host/core` | the library: machines and their settings, the QEMU command line, starting and supervising, QEMU's machine protocol |
 | `host/cli` | `anthem`, the command line; its `run` is what a started machine is, a process of its own, so machines go on running when the terminal or window that started them is closed |
-| `qemu/patches`, `build.sh` | the changes to QEMU, applied to one pinned release |
+| `qemu/`, `build.sh` | the changes to QEMU, applied to one pinned release, and what was learned about QEMU's own devices with macOS: [qemu/README.md](qemu/README.md) |
+| `guest/vdagent` | an experiment: the guest's end of QEMU's vdagent channel |
 | `docs/DESIGN.md` | what Anthem is meant to become, and why it is laid out this way |
 
 A machine is a folder (`<work>/machines/<id>/`) with `machine.json`, its disk, its stick and its UEFI variables.
