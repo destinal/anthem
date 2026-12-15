@@ -239,7 +239,7 @@ struct Step {
     QString state;              // todo, done, run, user (it waits for a licence's answer), failed
     double seconds = -1;        // how long it took, where the job said
     QString error, log;         // a failed one's: what went wrong, and its log file
-    qint64 began = 0;           // when it started, in ms since 1970; 0: before this window looked
+    qint64 began = 0;           // when it started, in ms since 1970 (the event's "t"); 0: not known
 };
 
 // What a set-up job has said so far (anthem_setup_events_json), put together: the steps' states, what the
@@ -254,6 +254,7 @@ public:
     QString what;               // ... and the item it is at
     QJsonObject licence;        // the licence it waits for an answer to (empty: none)
     bool any = false;           // it has said something
+    qint64 pid = 0;             // the run's process, as its first event says (0: a run that did not say)
     bool ended = false, ok = false;
     QString error;              // an end that is not ok: why
     QStringList lines;          // what it said since they were last taken (the log's new lines)
@@ -293,6 +294,7 @@ public:
         total = 0;
         licence = QJsonObject();
         any = ended = ok = false;
+        pid = 0;
         error.clear();
         lines.clear();
         samples.clear();
@@ -302,9 +304,12 @@ public:
     void apply(const QJsonObject &e, bool live)
     {
         const QString kind = e["kind"].toString(), id = e["id"].toString();
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        // (when it was said: the event's own time; from a run that gives none, now where this window looked)
+        const qint64 now = QDateTime::currentMSecsSinceEpoch(), at = e["t"].isDouble() ? qint64(e["t"].toDouble() * 1000) : live ? now : 0;
         any = true;
-        if (kind == "step") {
+        if (kind == "begin") {
+            pid = qint64(e["pid"].toDouble());
+        } else if (kind == "step") {
             Step *s = step(id, true);
             const QString state = e["state"].toString();
             said.insert(id);
@@ -315,7 +320,7 @@ public:
                 s->state = QStringLiteral("run");
                 s->about = e["about"].toString(s->about);
                 s->minutes = e["minutes"].toInt(s->minutes);
-                s->began = live ? now : 0;
+                s->began = at;
                 s->seconds = -1;
                 s->error.clear();
                 current = id;
@@ -345,8 +350,12 @@ public:
             done = e["done"].toDouble();
             total = e["total"].toDouble();
             what = e["what"].toString();
-            if (live && (samples.isEmpty() || now - samples.last().first >= 1000))
-                samples.append({now, done});
+            // (how fast the counting goes is told from the last five minutes of it)
+            if (at && (samples.isEmpty() || at - samples.last().first >= 1000)) {
+                samples.append({at, done});
+                while (samples.size() > 2 && at - samples[1].first > 300000)
+                    samples.removeFirst();
+            }
             answered(id);
         } else if (kind == "licence") {
             licence = e;
@@ -380,10 +389,11 @@ public:
         done = -1;
     }
 
-    // Everything said before this window looked has been taken in: the rate of counted work is measured from here
+    // Everything said before this window looked has been taken in: where the events gave no times, the rate
+    // of counted work is measured from here
     void caughtUp()
     {
-        if (done >= 0)
+        if (done >= 0 && samples.isEmpty())
             samples.append({QDateTime::currentMSecsSinceEpoch(), done});
     }
 
@@ -408,7 +418,7 @@ public:
     {
         if (done < 0 || total <= 0 || samples.size() < 2)
             return -1;
-        const double ms = double(QDateTime::currentMSecsSinceEpoch() - samples.first().first), made = done - samples.first().second;
+        const double ms = double(samples.last().first - samples.first().first), made = samples.last().second - samples.first().second;
         if (ms < 5000 || made < 2)
             return -1;
         return qMax(0.0, total - done) * ms / made / 1000.0;
@@ -456,7 +466,7 @@ private:
     }
 
     QSet<QString> said;                         // the steps the job has spoken of
-    QList<QPair<qint64, double>> samples;       // (when, how much was done): the counted work as this window saw it go
+    QList<QPair<qint64, double>> samples;       // (when, how much was done): the counted work of the last minutes
 };
 
 // How far set-up is, in a line, where the launcher shows another page than set-up's: a mark and a few words,
@@ -844,6 +854,7 @@ private:
     void forget()
     {
         job.reset();
+        startedHere = false;
         readings++;
         from = 0;
         caught = false;
@@ -859,17 +870,11 @@ private:
 
     void buildWelcome()
     {
-        const shell::Look l = shell::look();
         auto *w = new QWidget;
         auto *v = new QVBoxLayout(w);
         v->setContentsMargins(46, 40, 46, 30);
         v->setSpacing(16);
         v->addWidget(heading(tr("Set up macOS 27")));
-        auto *lead = wrapped(tr("Anthem makes machines from a macOS 27 system disk. Set-up makes that disk here, from nothing: it fetches and builds "
-                                "Anathema, downloads Apple's installer for macOS 27.3, the Kernel Debug Kit and the kernel's headers, recompiles the "
-                                "system's programs to x86-64, and makes a disk and the stick it starts from."));
-        lead->setMaximumWidth(760);
-        v->addWidget(lead);
         auto *c = card();
         c->setMaximumWidth(760);
         auto *cv = new QVBoxLayout(c);
@@ -889,24 +894,19 @@ private:
         row(0, &welcomeTimeMark, &welcomeTime);
         row(1, &welcomeDiskMark, &welcomeDisk);
         row(2, &m, &welcomeLicence);
-        welcomeLicence->setText(tr("Apple's software is downloaded only after you have read Apple's licences here and accepted them yourself. Anthem contains none of it."));
-        QLabel *own = nullptr;
-        row(3, &m, &own);
-        own->setText(tr("It runs on its own: you can close this window while it works and come back to it."));
+        welcomeLicence->setText(tr("Apple's software is downloaded only after you have read and accepted Apple's licences yourself."));
         cv->addLayout(rows);
         auto *buttons = new QHBoxLayout;
         welcomeGo = mainButton(tr("Set up macOS"));
         connect(welcomeGo, &QPushButton::clicked, this, [this] { begin(); });
         buttons->addWidget(welcomeGo);
-        auto *byHand = new QPushButton(tr("I have a system disk and a stick: New machine…"));
+        auto *byHand = new QPushButton(tr("I have a disk and a stick: New machine…"));
         byHand->setProperty("shell", "plain");
         connect(byHand, &QPushButton::clicked, this, [this] { if (onNewMachine) onNewMachine(); });
         buttons->addWidget(byHand);
         buttons->addStretch(1);
         cv->addLayout(buttons);
         v->addWidget(c);
-        auto *hint = wrapped(tr("You see this page until there is a system or a machine. After that, set-up is in the File menu."), l.softer);
-        v->addWidget(hint);
         v->addStretch(1);
         outer->addWidget(scrolled(w));
     }
@@ -921,22 +921,20 @@ private:
         } else if (running) {
             welcomeTime->setText(tr("Set-up is running."));
         } else if (plan["ready"].toBool()) {
-            welcomeTime->setText(tr("A system is ready: machines can be made from it."));
+            welcomeTime->setText(tr("A system is ready."));
         } else {
             int todo = 0;
             for (const auto &s : plan["steps"].toArray())
                 todo += s.toObject()["state"].toString() != "done";
-            welcomeTime->setText(tr("About %1 from here, for the %2 that are left (as measured on a computer with 20 processor threads, a fast disk and "
-                                    "100 Mbit/s). Most of it is the recompiling, which needs nobody.")
-                                     .arg(duration(minutes * 60.0), todo == 1 ? tr("1 step") : tr("%1 steps").arg(todo)));
+            welcomeTime->setText(tr("About %1 (%2), most of it unattended.").arg(duration(minutes * 60.0), todo == 1 ? tr("1 step") : tr("%1 steps").arg(todo)));
         }
         welcomeTimeMark->setLevel(running ? QStringLiteral("run") : plan["ready"].toBool() ? QStringLiteral("ok") : QStringLiteral("info"));
         if (planKnown()) {
             const bool known = plan["free_gb"].isDouble();
             const int needs = plan["needs_gb"].toInt(), free = plan["free_gb"].toInt();
-            welcomeDisk->setText(!known ? tr("About %1 GB of disk are needed in %2.").arg(needs).arg(system)
-                                 : free < needs ? tr("About %1 GB of disk are needed, and only %2 GB are free in %3. Set-up would stop when the disk is full.").arg(needs).arg(free).arg(system)
-                                                : tr("About %1 GB of disk are needed while it works; %2 GB are free in %3. The finished system is about 40 GB.").arg(needs).arg(free).arg(system));
+            welcomeDisk->setText(!known ? tr("Needs about %1 GB in %2.").arg(needs).arg(system)
+                                 : free < needs ? tr("Needs about %1 GB; only %2 GB are free in %3.").arg(needs).arg(free).arg(system)
+                                                : tr("Needs about %1 GB; %2 GB are free in %3.").arg(needs).arg(free).arg(system));
             welcomeDiskMark->setLevel(known && free < needs ? QStringLiteral("warn") : known ? QStringLiteral("ok") : QStringLiteral("info"));
         }
         welcomeGo->setText(running || job.any ? tr("Show set-up") : plan["ready"].toBool() ? tr("Make a machine") : tr("Set up macOS"));
@@ -959,8 +957,8 @@ private:
         title->setFont(f);
         head->addWidget(title);
         head->addStretch(1);
-        auto *close = new QPushButton(tr("Close (set-up keeps what it has)"));
-        close->setToolTip(tr("What is done stays done, and a build that is running goes on"));
+        auto *close = new QPushButton(tr("Close"));
+        close->setToolTip(tr("What is done stays done; a build that is running goes on"));
         connect(close, &QPushButton::clicked, this, [this] { showWelcome(); });
         head->addWidget(close);
         v->addLayout(head);
@@ -1044,6 +1042,22 @@ private:
         }
     }
 
+    // The run is a job: one started from a window, which is stopped from a window and takes a licence's answer
+    // from one. A run started in a terminal says its events too, but asks in its terminal and is ended there.
+    // (A job writes its process number into the system folder's job.pid; the run's first event has the run's.
+    // Until the library says which it is, this is how it is told: a Stop sent to another run's old number
+    // would be sent to the wrong process.)
+    bool isJob() const
+    {
+        if (startedHere)
+            return true;
+        QFile f(plan["system"].toString() + QStringLiteral("/job.pid"));
+        if (!f.open(QIODevice::ReadOnly))
+            return false;
+        // (a run that does not say its number - an older library's - is taken for the job there was)
+        return !job.pid || QString::fromLatin1(f.readAll()).trimmed().toLongLong() == job.pid;
+    }
+
     // the last job ended with a step that failed (and nothing was started since)
     bool failed() const { return job.ended && !job.ok; }
     // a job that was started here and no longer runs, without having said its end: it was stopped
@@ -1082,9 +1096,9 @@ private:
             if (busy) {
                 back->setVisible(false);        // (what there is already is not changed under a running job)
                 next->setVisible(false);
-                if (!foreign)
+                if (!foreign && isJob())
                     extra(tr("Stop"), [this] { stop(); });
-                auto *hint = new QLabel(job.licence.isEmpty() ? tr("You can close this window: set-up goes on.") : tr("You can close this window: set-up goes on waiting."));
+                auto *hint = new QLabel(!foreign && !isJob() ? tr("Started in a terminal: it is stopped there.") : tr("You can close this window: set-up goes on."));
                 QPalette p = hint->palette();
                 p.setColor(QPalette::WindowText, shell::look().softer);
                 hint->setPalette(p);
@@ -1122,7 +1136,6 @@ private:
         v->setSpacing(12);
         hostTitle = heading(tr("Checking your computer…"));
         v->addWidget(hostTitle);
-        v->addWidget(wrapped(tr("Each check says what it found. Nothing on your computer is changed; where something has to be put right, it says what.")));
         auto *box = new QFrame;
         box->setObjectName("checks");
         box->setStyleSheet(QStringLiteral("QFrame#checks { border: 1px solid %1; border-radius: 8px; }").arg(shell::look().line.name()));
@@ -1199,10 +1212,10 @@ private:
             hostTitle->setText(stopped ? tr("Your computer can't run machines yet")
                                : warns == 1 ? tr("Your computer is ready, with one warning")
                                : warns ? tr("Your computer is ready, with %1 warnings").arg(warns) : tr("Your computer is ready"));
-            hostNote->setVisible(warns > 0);
-            hostNote->setText(stopped ? tr("What is marked with a cross keeps a machine from being made or started. Each says how it is put right; then check again.")
-                                      : tr("You can go on. A warning may slow machines down or matter in a later step, but it does not stop set-up."));
-            tint(hostNote, stopped ? "stop" : "warn");
+            // (said only where there is something to do)
+            hostNote->setVisible(stopped > 0);
+            hostNote->setText(tr("Put right what is marked with a cross, then check again."));
+            tint(hostNote, "stop");
         }
         if (at == 0)
             foot();
@@ -1253,7 +1266,7 @@ private:
         v->setContentsMargins(24, 18, 24, 18);
         v->setSpacing(12);
         v->addWidget(heading(tr("What do you have already?")));
-        v->addWidget(wrapped(tr("Someone who works on Anathema has most of what set-up would fetch. Point at it, and those steps are not done again. With nothing, leave both as they are.")));
+        v->addWidget(wrapped(tr("Point at what you have; leave the rest as it is.")));
 
         // the engine: Anathema
         auto *e = card();
@@ -1263,13 +1276,13 @@ private:
         ev->addWidget(heading(tr("Anathema"), 1.1));
         engineFetch = new QRadioButton(tr("Anthem fetches Anathema"));
         ev->addWidget(engineFetch);
-        engineFetchNote = under(tr("Cloned from its repository into Anthem's work folder, and built there."));
+        engineFetchNote = under(QString());
         ev->addWidget(engineFetchNote);
         engineOwn = new QRadioButton(tr("I have an Anathema checkout"));
         ev->addWidget(engineOwn);
         checkoutRow = picker(&checkoutEdit, tr("Anathema checkout"), true, QString(), [this] { setEngine(); });
         ev->addWidget(checkoutRow);
-        workNote = under(tr("And its pipeline's work folder, if it has one: its Kernel Debug Kit and kernel headers are used in place of a download."));
+        workNote = under(tr("Its pipeline's work folder (optional: its Kernel Debug Kit and kernel headers are used):"));
         ev->addWidget(workNote);
         workRow = picker(&workEdit, tr("The pipeline's work folder"), true, QString(), [this] { setEngine(); });
         ev->addWidget(workRow);
@@ -1290,9 +1303,8 @@ private:
         dv->setContentsMargins(18, 14, 18, 14);
         dv->setSpacing(6);
         dv->addWidget(heading(tr("Apple's installer for macOS 27.3"), 1.1));
-        dmgFetch = new QRadioButton(tr("Download it from Apple"));
+        dmgFetch = new QRadioButton(tr("Download it from Apple (18.7 GB)"));
         dv->addWidget(dmgFetch);
-        dv->addWidget(under(tr("18.7 GB from Apple's software update servers, once you have read and accepted Apple's licence. It is kept for later builds.")));
         dmgOwn = new QRadioButton(tr("I have Apple's SharedSupport.dmg for 27.3 (26C5056a)"));
         dv->addWidget(dmgOwn);
         dmgRow = picker(&dmgEdit, tr("Apple's installer image"), false, tr("Apple's installer image (SharedSupport.dmg *.dmg);;All files (*)"), [this] { useInstaller(); });
@@ -1379,8 +1391,8 @@ private:
         const bool set = engine["set"].toBool(), own = engineOwn->isChecked();
         // (the library has no way to take a named engine away again: Anthem's own folder is then not used)
         engineFetch->setEnabled(!set);
-        engineFetchNote->setText(set ? tr("An Anathema checkout is named for this work folder already; another can be named below (anthem engine set).")
-                                     : tr("Cloned from its repository into Anthem's work folder, and built there."));
+        engineFetchNote->setText(set ? tr("A checkout is named already; another can be named below.") : QString());
+        engineFetchNote->setVisible(set);
         for (QWidget *x : {checkoutRow, static_cast<QWidget *>(workNote), workRow})
             x->setVisible(own);
         QStringList found;
@@ -1407,8 +1419,7 @@ private:
         bool here = false;
         for (const auto &s : plan["steps"].toArray())
             here = here || (s.toObject()["id"].toString() == "installer" && s.toObject()["state"].toString() == "done");
-        dmgFound->setText(!dmgUsed.isEmpty() ? tr("Used in place of the download: %1 (it stays where it is).").arg(shortPath(dmgUsed))
-                          : here ? tr("The installer image is here already: it is not downloaded again.") : QString());
+        dmgFound->setText(!dmgUsed.isEmpty() ? tr("Used: %1").arg(shortPath(dmgUsed)) : here ? tr("It is here already.") : QString());
         dmgFound->setVisible(!dmgFound->text().isEmpty());
         dmgWrong->setText(dmgError);
         dmgWrong->setVisible(dmgOwn->isChecked() && !dmgError.isEmpty());
@@ -1700,31 +1711,27 @@ private:
             if (rows[i].side->text() != side)
                 rows[i].side->setText(side);
         }
-        allLeft->setText(!job.licence.isEmpty() ? tr("Set-up waits for your answer. It goes on waiting if you close this window.")
-                         : running && !foreign ? tr("About %1 left in all. You can close this window: set-up goes on.").arg(duration(job.minutesLeftInAll() * 60.0))
-                                               : QString());
+        allLeft->setText(!job.licence.isEmpty() ? tr("Set-up waits for your answer.")
+                         : running && !foreign ? tr("About %1 left in all.").arg(duration(job.minutesLeftInAll() * 60.0)) : QString());
         allLeft->setVisible(!allLeft->text().isEmpty());
         if (!job.licence.isEmpty())
             return;
         int todo = 0, minutes = 0;
-        bool asksLicence = false;
         for (const Step &st : std::as_const(job.steps))
             if (st.state != "done") {
                 todo++;
                 minutes += st.minutes;
-                asksLicence = asksLicence || st.licence;
             }
         const bool counted = running && s && job.done >= 0 && job.total > 0;
         QString title, about, times, note, level;
         if (running && foreign) {
             title = tr("Set-up is running, started elsewhere");
-            about = tr("A set-up is at work in this folder that was not started from this window (anthem setup run, in a terminal). "
-                       "What it is doing is said where it was started; the list here shows each step once it is done.");
+            about = tr("It says nothing here: see where it was started.");
         } else if (running && s) {
             title = s->title;
             about = s->about;
-            times = s->began ? tr("Running for %1; it usually takes about %2 min.").arg(duration((now - s->began) / 1000.0)).arg(s->minutes)
-                             : tr("Running (it started before this window was opened); it usually takes about %1 min.").arg(s->minutes);
+            times = s->began ? tr("%1 so far; usually about %2 min.").arg(duration((now - s->began) / 1000.0)).arg(s->minutes)
+                             : tr("Usually about %1 min.").arg(s->minutes);
         } else if (running) {
             title = tr("Set-up is starting…");
         } else if (starting) {
@@ -1738,20 +1745,17 @@ private:
             // (why: at the step in the list; here only where no step says it)
             note = bad && !bad->error.isEmpty() ? QString() : job.error;
             level = QStringLiteral("stop");
-            about = tr("Try again starts that step from its beginning; what is done stays done, and a download or the recompiling goes on where it stopped.");
         } else if (plan["ready"].toBool()) {
             title = tr("The system is made");
-            about = tr("Every step is done. Next: your first machine.");
+            about = QString();
         } else {
             title = stopped() ? tr("Set-up was stopped") : todo == job.steps.size() ? tr("Ready to build") : tr("Ready to go on");
-            about = (todo == 1 ? tr("1 step is left: about %2.") : tr("%1 steps are left, done one after the other: about %2.")).arg(todo).arg(duration(minutes * 60.0));
-            if (asksLicence)
-                about += QLatin1Char(' ') + tr("Before each of Apple's downloads you are shown Apple's licence, and nothing is downloaded unless you accept it.");
+            about = (todo == 1 ? tr("1 step left, about %2.") : tr("%1 steps left, about %2.")).arg(todo).arg(duration(minutes * 60.0));
             if (!startError.isEmpty()) {
                 note = startError;
                 level = QStringLiteral("stop");
             } else if (plan["free_gb"].isDouble() && plan["free_gb"].toInt() < plan["needs_gb"].toInt()) {
-                note = tr("About %1 GB of disk are needed from here, and %2 GB are free in %3.").arg(plan["needs_gb"].toInt()).arg(plan["free_gb"].toInt()).arg(shortPath(plan["system"].toString()));
+                note = tr("Needs about %1 GB; only %2 GB are free in %3.").arg(plan["needs_gb"].toInt()).arg(plan["free_gb"].toInt()).arg(shortPath(plan["system"].toString()));
                 level = QStringLiteral("warn");
             }
         }
@@ -1768,7 +1772,7 @@ private:
             progress->setValue(int(job.done));
             progressText->setText(job.what.isEmpty() ? tr("%1 of %2").arg(count(job.done), count(job.total)) : tr("%1 of %2 · %3").arg(count(job.done), count(job.total), job.what));
             const double left = job.secondsLeftInStep();
-            progressLeft->setText(left < 0 ? tr("Working out how long the rest takes…") : tr("About %1 left for this step, at the rate so far.").arg(duration(left)));
+            progressLeft->setText(left < 0 ? QString() : tr("About %1 left for this step.").arg(duration(left)));
         }
         const bool passing = running && !foreign && !job.status.isEmpty();
         statusLine->setVisible(passing);
@@ -1810,10 +1814,9 @@ private:
             }
         }
         licenceTitle->setText(tr("Read and accept: %1").arg(job.licence["what"].toString()));
-        const Step *s = job.stepOf(job.licence["id"].toString());
-        licenceLead->setText(tr("Set-up waits here%1. Nothing of this is downloaded unless you have read the text below and accept it yourself: Anthem does not accept it for you.")
-                                 .arg(s ? tr(", at \"%1\"").arg(s->title) : QString()));
-        licenceFile->setText(tr("The text is in %1").arg(QDir::toNativeSeparators(file)));
+        licenceLead->setText(tr("Nothing of this is downloaded unless you accept. Anthem does not accept it for you."));
+        licenceFile->hide();
+        licenceText->setToolTip(QDir::toNativeSeparators(file));
         licenceFollows();
     }
 
@@ -1821,22 +1824,27 @@ private:
     void licenceFollows()
     {
         const bool given = !answer.isEmpty() && answer == shownLicence;
-        agreeEdit->setEnabled(licenceReadable && !given);
-        agreeLabel->setEnabled(licenceReadable && !given);
+        // (a set-up started in a terminal asks there, and takes no answer from here)
+        const bool ours = isJob();
+        agreeEdit->setEnabled(ours && licenceReadable && !given);
+        agreeLabel->setEnabled(ours && licenceReadable && !given);
         // (the word itself, as it is: not a part of it, not in other letters)
-        acceptButton->setEnabled(licenceReadable && !given && agreeEdit->text() == QLatin1String("AGREE"));
-        declineButton->setEnabled(!given);
-        const QString note = !answerError.isEmpty() ? answerError : given ? tr("Your answer is with set-up; it goes on in a moment.") : licenceError;
+        acceptButton->setEnabled(ours && licenceReadable && !given && agreeEdit->text() == QLatin1String("AGREE"));
+        declineButton->setEnabled(ours && !given);
+        // (a run that asks in its terminal: nothing to type here)
+        for (QWidget *w : {static_cast<QWidget *>(agreeLabel), static_cast<QWidget *>(agreeEdit), static_cast<QWidget *>(acceptButton), static_cast<QWidget *>(declineButton)})
+            w->setVisible(ours);
+        const QString note = !answerError.isEmpty() ? answerError : given ? QString() : !ours ? tr("Started in a terminal: it asks for your answer there.") : licenceError;
         licenceNote->setText(note);
         licenceNote->setVisible(!note.isEmpty());
         if (!note.isEmpty())
-            tint(licenceNote, !answerError.isEmpty() || (!given && !licenceError.isEmpty()) ? "stop" : "info");
+            tint(licenceNote, !answerError.isEmpty() || (!given && ours && !licenceError.isEmpty()) ? "stop" : "info");
     }
 
     void answerLicence(bool agree)
     {
         const QString sha = job.licence["sha256"].toString();
-        if (sha.isEmpty() || (agree && !(licenceReadable && agreeEdit->text() == QLatin1String("AGREE"))))
+        if (sha.isEmpty() || !isJob() || (agree && !(licenceReadable && agreeEdit->text() == QLatin1String("AGREE"))))
             return;
         const QByteArray s = sha.toUtf8();
         answer = sha;
@@ -1873,6 +1881,7 @@ private:
             forget();
             caught = true;
             running = true;
+            startedHere = true;
             awaited.start();
             pollTimer->setInterval(330);
             draw();
@@ -1884,10 +1893,8 @@ private:
 
     void stop()
     {
-        const Step *s = job.stepOf(job.current.isEmpty() ? job.licence["id"].toString() : job.current);
         if (!sure(this, tr("Anthem"), tr("Stop set-up?"),
-                  (s ? tr("The step it is at, \"%1\", starts from its beginning next time. ").arg(s->title) : QString())
-                      + tr("What is done stays done, and a download and the recompiling go on where they stopped."),
+                  tr("The step it is at starts over next time; a download and the recompiling go on where they stopped."),
                   tr("Stop set-up")))
             return;
         async(this, [] { return take(anthem_setup_stop_json()); }, [this](const QJsonObject &r) {
@@ -1918,7 +1925,6 @@ private:
         fv->setContentsMargins(18, 14, 18, 14);
         fv->setSpacing(8);
         fv->addWidget(heading(tr("Make your first machine"), 1.1));
-        fv->addWidget(wrapped(tr("A machine made from the system keeps only what it changes: the system disk is never written to, and any number of machines share it."), shell::look().soft));
         auto *row = new QHBoxLayout;
         row->addWidget(new QLabel(tr("Name:")));
         nameEdit = new QLineEdit;
@@ -1951,8 +1957,8 @@ private:
     {
         const QJsonArray systems = plan["systems"].toArray();
         doneTitle->setText(systems.isEmpty() ? tr("There is no system yet") : tr("macOS is set up"));
-        doneLead->setText(systems.isEmpty() ? tr("The build has steps left: go back to it.")
-                          : systems.size() == 1 ? tr("This system disk was made; machines are made from it.") : tr("These system disks were made; machines are made from them."));
+        doneLead->setText(systems.isEmpty() ? tr("The build has steps left.") : QString());
+        doneLead->setVisible(systems.isEmpty());
         QStringList now;
         for (const auto &v : systems)
             now << v.toObject()["kind"].toString() + '|' + v.toObject()["disk"].toString();
@@ -1960,7 +1966,6 @@ private:
             shownSystems = now;
             clearLayout(systemsBox);
             fromSystem->clear();
-            const shell::Look l = shell::look();
             for (const auto &v : systems) {
                 const QJsonObject s = v.toObject();
                 auto *h = new QHBoxLayout;
@@ -1973,12 +1978,7 @@ private:
                 bf.setBold(true);
                 name->setFont(bf);
                 words->addWidget(name);
-                for (const QString &line : {tr("Disk: %1").arg(shortPath(s["disk"].toString())), tr("Stick: %1").arg(shortPath(s["stick"].toString()))}) {
-                    auto *p = new shell::OneLine(line);
-                    p->setColor(l.soft);
-                    p->setElide(Qt::ElideMiddle);
-                    words->addWidget(p);
-                }
+                name->setToolTip(tr("%1\n%2").arg(shortPath(s["disk"].toString()), shortPath(s["stick"].toString())));
                 h->addLayout(words, 1);
                 systemsBox->addLayout(h);
                 fromSystem->addItem(kindWords(s["kind"].toString()), s);
@@ -2010,7 +2010,7 @@ private:
             if (r["ok"].toBool()) {
                 madeId = r["id"].toString();
                 madeName = r["name"].toString();
-                firstNote->setText(tr("\"%1\" is made, and is in the list. Start switches it on.").arg(madeName));
+                firstNote->setText(tr("\"%1\" is made.").arg(madeName));
                 tint(firstNote, "ok");
                 nameEdit->clear();
                 if (selectMachine)
@@ -2047,6 +2047,7 @@ private:
     bool planBusy = false, pollBusy = false, starting = false, haveBusy = false, creating = false;
     bool seenEnd = true;            // the job's end was looked at (the launcher's line about it goes)
     bool advance = false;           // the job ended well while the build was in front: the last step follows, if a system is there
+    bool startedHere = false;       // the run read now was started from this window (isJob)
     QString startError;
 
     // the welcome

@@ -158,7 +158,11 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             } else {
                 &ask_in_terminal
             };
-            let ran = setup::run_steps(only, until, kinds, &say, ask);
+            let ran = setup::run_steps(only, until, kinds, &say, ask, job);
+            if job {
+                // (its number must not outlive it: a later `setup stop` would signal whoever has it then)
+                setup::job_ends();
+            }
             {
                 // (the window reads the end from the events, as everything else)
                 to_file(&serde_json::json!({"kind": "end", "ok": ran.is_ok(), "error": ran.as_ref().err().map(|e| format!("{e:#}"))}));

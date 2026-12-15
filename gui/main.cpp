@@ -75,12 +75,10 @@ public:
         scheme->setCurrentIndex(qMax(0, scheme->findData(appearance::modeName(ap->mode()))));
         looks->addRow(tr("Colours:"), scheme);
         auto *shown = note(looks, QString());
+        // (said only where this run's colours are not the kept choice)
         auto say = [shown, ap] {
-            QString t = tr("Light and Dark are Anthem's own colours. Now: %1.").arg(ap->shownNow());
-            if (!ap->oneOffSource().isEmpty())
-                t += " " + tr("For this run, as set by %1; saved setting: %2. Choosing here replaces it and is saved.")
-                                .arg(ap->oneOffSource(), appearance::modeName(ap->keptMode()));
-            shown->setText(t);
+            shown->setText(ap->oneOffSource().isEmpty() ? QString() : tr("Set by %1 for this run.").arg(ap->oneOffSource()));
+            shown->setVisible(!shown->text().isEmpty());
         };
         say();
         ap->onApplied = say;
@@ -98,10 +96,18 @@ public:
         desktopKeys->setObjectName("desktop-keys");
         desktopKeys->setChecked(ScreenView::takesDesktopKeys());
         keys->addRow(desktopKeys);
-        note(keys, tr("While a machine's screen has the keyboard (after a click on it), every key goes to the machine; the Super key is its Command key. "
-                      "With this on, the desktop is asked to pass on its own shortcuts as well (Super, Alt+Tab), which it may decline. "
-                      "%1 always gives the keyboard back.").arg(ScreenView::wayOut()));
+        desktopKeys->setToolTip(tr("Super and Alt+Tab too, where the desktop allows it"));
+        note(keys, tr("%1 gives the keyboard back.").arg(ScreenView::wayOut()));
         connect(desktopKeys, &QCheckBox::toggled, this, [](bool on) { ScreenView::setTakesDesktopKeys(on); });
+
+        // the kernel's console in a machine's window and in the launcher's tab: attached when asked, or when its tab is opened
+        auto *ports = section(l, tr("Machines' consoles"));
+        auto *autoAttach = new QCheckBox(tr("Attach the console when its tab or pane is opened"));
+        autoAttach->setObjectName("terminal-attach-on-open");
+        autoAttach->setChecked(QSettings().value("preferences/terminal-attach-on-open", false).toBool());
+        ports->addRow(autoAttach);
+        autoAttach->setToolTip(tr("The console serves one program at a time: attached, anthem console and scripts cannot have it"));
+        connect(autoAttach, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("preferences/terminal-attach-on-open", on); });
 
         // what becomes of the running machines when the launcher quits (quit.h); "Always do this" in its question sets it too
         auto *quit = section(l, tr("Quitting Anthem"));
@@ -112,10 +118,7 @@ public:
         onQuit->addItem(tr("Switch them off"), int(quitting::Choice::Stop));
         onQuit->setCurrentIndex(qMax(0, onQuit->findData(int(quitting::remembered()))));
         quit->addRow(tr("Machines still running:"), onQuit);
-        note(quit, tr("Only asked when machines are running. If Anthem has to quit without asking - the session ends, or it is told "
-                      "to stop (SIGTERM: a service restart, a kill) - this choice is followed, and with Ask the machines are left running. "
-                      "Machines left running are back in the list the next time Anthem opens; anthem stop ID switches one off. "
-                      "With Switch them off, machines started from this window are also switched off if it crashes or is killed."));
+        onQuit->setToolTip(tr("With nobody to ask (the session ends, SIGTERM), Ask leaves them running"));
         connect(onQuit, &QComboBox::currentIndexChanged, this, [onQuit] { quitting::remember(quitting::Choice(onQuit->currentData().toInt())); });
 
         l->addStretch(1);
@@ -189,7 +192,7 @@ public:
         file->addAction(newAct);
         // set-up, step by step (wizard.h): also when there are machines
         setupAct = file->addAction(tr("&Set up macOS…"));
-        setupAct->setToolTip(tr("From nothing to a system disk machines are made from: Anathema, Apple's downloads, the build"));
+        setupAct->setToolTip(tr("From nothing to a system disk"));
         connect(setupAct, &QAction::triggered, this, [this] { wiz->begin(); });
         file->addSeparator();
         auto *prefs = file->addAction(themed("preferences-system", QStyle::SP_FileDialogDetailedView), tr("&Preferences…"));
@@ -285,6 +288,7 @@ public:
 
         buildOverview();
         buildScreen();
+        buildPanes();
         buildSettings();
         buildLogs();
         // behind the header's "···": what is not asked for every day
@@ -318,6 +322,23 @@ public:
     }
 
     void selectId(const QString &id) { wanted = id; refreshList(); }
+
+    // Another start of the program asked this one to show itself: out of the taskbar if it was put there,
+    // in front as far as the desktop lets a window put itself (on Wayland it decides: the token the other
+    // start passed along is its leave), and marked as wanting attention where it does not.
+    void comeForward()
+    {
+        setWindowState((windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+        show();
+        raise();
+        activateWindow();
+        if (windowHandle())
+            windowHandle()->requestActivate();
+        QApplication::alert(this);
+        QTimer::singleShot(700, this, [this] {
+            fprintf(stderr, "anthem-gui: asked to show itself by another start: %s\n", isActiveWindow() ? "in front" : "shown; the desktop did not put it in front");
+        });
+    }
     void showTab(int i) { tabs->setCurrentIndex(i); }
     void showTab(const QString &name)       // (by its name, whatever the tabs' order)
     {
@@ -341,6 +362,40 @@ public:
             logView->findField()->setText(arg);
     }
     void playAbout() { aboutAct->trigger(); }
+    // "term type TEXT" (\r Enter, \e Escape, \cX Ctrl+X), "term size", "term scroll LINES", "term attach" / "term detach"
+    // (the Console tab), "term connect" / "term disconnect" / "term newshell" (the adb tab): the terminal of the tab in front
+    void playTerm(const QString &what, QString arg)
+    {
+        QWidget *w = shell::inner(tabs->currentWidget());
+        TerminalView *t = w == consoleTab && consolePage ? consolePage->terminal
+                          : w == adbTab && adbShells ? static_cast<AdbPage *>(adbShells->currentWidget())->terminal : nullptr;
+        if (what == "attach" && consolePage)
+            consolePage->attach();
+        else if (what == "detach" && consolePage)
+            consolePage->detach();
+        else if (what == "connect" && adbPage)
+            adbPage->connectNow();
+        else if (what == "disconnect" && adbPage)
+            adbPage->disconnect();
+        else if (what == "newshell" && adbPage)
+            addShell();
+        else if (t && what == "type") {
+            arg.replace("\\r", "\r").replace("\\e", QString(QChar(0x1b)));
+            for (qsizetype at = arg.indexOf("\\c"); at >= 0 && at + 2 < arg.size(); at = arg.indexOf("\\c", at + 1))
+                arg.replace(at, 3, QChar(arg[at + 2].unicode() & 0x1f));
+            t->typeWhenConnected(arg);
+        } else if (t && what == "size")
+            t->tellSize();
+        else if (t && what == "scroll")
+            t->scrollBy(arg.toInt());
+    }
+    // "files connect", and files.h's own: "files remote FOLDER", "files select NAME", "files upload" ...
+    void playFiles(const QString &what, const QString &arg)
+    {
+        if (!filesPage)
+            return;
+        what == "connect" ? filesPage->connectAsked() : (void)filesPage->play(what, arg);
+    }
     void playWizard(const QString &what, const QString &arg) { wiz->play(what, arg); }
     void playNew() { newAct->trigger(); }
     void playPreferences(const QString &file)
@@ -472,6 +527,7 @@ private:
         current = id;
         showSide();
         dropScreen();
+        dropPanes();
         status = QJsonObject();
         loaded.clear();
         const QListWidgetItem *it = list->currentItem();
@@ -549,14 +605,6 @@ private:
         noneText->setAlignment(Qt::AlignHCenter);
         noneText->setWordWrap(true);
         v->addWidget(noneText);
-        auto *more = new QLabel(tr("A machine is made from a system disk with macOS 27 and the stick it starts from: an Anathema build's target disk and stick.img."));
-        more->setAlignment(Qt::AlignHCenter);
-        more->setWordWrap(true);
-        more->setFixedSize(460, more->heightForWidth(460));     // (as high as its lines at that width: centred, it is not asked)
-        QPalette p = more->palette();
-        p.setColor(QPalette::WindowText, l.soft);
-        more->setPalette(p);
-        v->addWidget(more, 0, Qt::AlignHCenter);
         v->addSpacing(10);
         auto *add = new QPushButton(tr("New machine…"));
         add->setProperty("shell", "main");
@@ -601,6 +649,13 @@ private:
             side->say(current, stateWord, state);
         overview->show(s, state);
         settingsPage->setRunning(state.on);
+        if (consolePage)
+            consolePage->terminal->setRunning(state.on);
+        if (adbShells)
+            for (int i = 0; i < adbShells->count(); i++)
+                static_cast<AdbPage *>(adbShells->widget(i))->setRunning(state.on);
+        if (filesPage)
+            filesPage->setRunning(state.on);
         if (inTab) {
             inTab->setStatus(s, state);
             screenChooser->follow();
@@ -655,8 +710,106 @@ private:
     }
     void sayScreenKeys(bool here)
     {
-        screenLead->setText(here ? tr("The keys go to the machine. %1 gives the keyboard back.").arg(ScreenView::wayOut())
-                                 : tr("The pointer over the screen is the machine's. Click the screen to type into it; %1 gives the keyboard back.").arg(ScreenView::wayOut()));
+        screenLead->setText(here ? tr("%1 gives the keyboard back.").arg(ScreenView::wayOut()) : tr("Click the screen to type into it."));
+    }
+
+    // ---- Console, adb, Files
+
+    // The machine window's panes as tabs here, for the marked machine: the kernel's console, a root shell
+    // through adb (more shells as tabs under it), the guest's files beside this computer's. Each is made when
+    // its tab first comes to the front, and stays - attached, connected, with what was typed - until another
+    // machine is marked.
+    void buildPanes()
+    {
+        const auto holder = [this](const QString &title, QVBoxLayout **l) {
+            auto *w = new QWidget;
+            *l = new QVBoxLayout(w);
+            (*l)->setContentsMargins(0, 0, 0, 0);
+            tabs->addTab(w, title);
+            return w;
+        };
+        consoleTab = holder(tr("Console"), &consoleHolder);
+        adbTab = holder(tr("adb"), &adbHolder);
+        filesTab = holder(tr("Files"), &filesHolder);
+    }
+    void dropPanes()
+    {
+        for (QVBoxLayout *l : {consoleHolder, adbHolder, filesHolder})
+            while (QLayoutItem *it = l->takeAt(0)) {
+                delete it->widget();
+                delete it;
+            }
+        consolePage = nullptr;
+        adbPage = nullptr;
+        adbShells = nullptr;
+        filesPage = nullptr;
+        adbKnown = false;
+    }
+    // whether the marked machine has adb (asked once for a machine)
+    bool hasAdb()
+    {
+        if (!adbKnown) {
+            adbKnown = true;
+            adbThere = false;
+            for (const auto &v : take(anthem_terminals_json(current.toUtf8().constData()))["terminals"].toArray())
+                adbThere = adbThere || v.toObject()["id"].toString() == "adb";
+        }
+        return adbThere;
+    }
+    // One more shell, in a tab of its own under the adb tab: its own stream on the same connection
+    void addShell()
+    {
+        auto *p = new AdbPage(current, true);
+        p->openTab = [this] { addShell(); };
+        p->setRunning(state.on);
+        const int at = adbShells->addTab(p, tr("Shell %1").arg(++shellCount));
+        adbShells->setCurrentIndex(at);
+        p->terminal->setFocus();
+    }
+    void loadPanes(QWidget *w)
+    {
+        if (w == consoleTab) {
+            if (!consolePage) {
+                consolePage = new SerialPage(current, QStringLiteral("console"));
+                consolePage->terminal->setRunning(state.on);
+                consoleHolder->addWidget(consolePage);
+            }
+            consolePage->terminal->setFocus();
+        } else if (w == adbTab) {
+            if (!adbHolder->count()) {
+                if (!hasAdb()) {
+                    adbHolder->addWidget(paneNote(noAdbWords()));
+                } else {
+                    // (the first shell cannot be closed; the others are closed by their tabs)
+                    adbShells = new QTabWidget;
+                    adbShells->setDocumentMode(true);
+                    adbShells->setTabBarAutoHide(true);
+                    adbShells->setTabsClosable(true);
+                    adbPage = new AdbPage(current);
+                    adbPage->openTab = [this] { addShell(); };
+                    adbPage->setRunning(state.on);
+                    shellCount = 1;
+                    adbShells->addTab(adbPage, tr("Shell 1"));
+                    adbShells->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
+                    adbShells->tabBar()->setTabButton(0, QTabBar::LeftSide, nullptr);
+                    connect(adbShells, &QTabWidget::tabCloseRequested, this, [this](int i) {
+                        if (i > 0)
+                            delete adbShells->widget(i);
+                    });
+                    adbHolder->addWidget(adbShells);
+                }
+            }
+            if (adbShells)
+                static_cast<AdbPage *>(adbShells->currentWidget())->terminal->setFocus();
+        } else if (w == filesTab && !filesHolder->count()) {
+            if (!hasAdb()) {
+                filesHolder->addWidget(paneNote(noAdbWords()));
+            } else {
+                filesPage = new FilesPage(current);
+                filesPage->setRunning(state.on);
+                filesHolder->addWidget(filesPage);
+            }
+        }
     }
 
     // ---- Settings
@@ -699,6 +852,7 @@ private:
         } else if (w != screenPage) {
             dropScreen();
         }
+        loadPanes(w);
         if (w == logView && !loaded.contains("logs")) {
             loaded.insert("logs");
             logView->load(current);
@@ -715,17 +869,14 @@ private:
         const QJsonObject a = take(anthem_about_json());
         const QJsonObject q = a["qemu"].toObject();
         const QString qemu = !q["error"].toString().isEmpty() ? q["error"].toString().toHtmlEscaped()
-                             : tr("%1<br>(%2)").arg(QDir::toNativeSeparators(q["program"].toString()).toHtmlEscaped(),
-                                                    q["own"].toBool() ? tr("Anthem's own") : tr("not Anthem's own: no modern VirtIO devices for macOS then"));
+                             : tr("%1 (%2)").arg(QDir::toNativeSeparators(q["program"].toString()).toHtmlEscaped(),
+                                                 q["own"].toBool() ? tr("Anthem's own") : tr("not Anthem's own"));
         QMessageBox::about(this, tr("About Anthem"),
-                           tr("<h3>Anthem %1</h3><p>Virtual machines running macOS 27 on a Linux PC, on QEMU with KVM. "
-                              "The machines are started by <a href=\"https://github.com/summythq/anathema\">Anathema</a>'s loader.</p>"
-                              "<p>Machines are kept in<br>%2</p>"
-                              "<p>QEMU: %3</p>"
-                              "<p>UEFI firmware: %4</p>"
-                              "<p>GPL-2.0-or-later. Contains no Apple software and is not affiliated with Apple.</p>")
+                           tr("<h3>Anthem %1</h3><p>macOS 27 virtual machines on QEMU and KVM.</p>"
+                              "<p>Machines: %2<br>QEMU: %3<br>UEFI firmware: %4</p>"
+                              "<p>GPL-2.0-or-later. No Apple software.</p>")
                                .arg(a["version"].toString(QApplication::applicationVersion()), QDir::toNativeSeparators(a["work"].toString()).toHtmlEscaped(), qemu,
-                                    a["firmware"].toBool() ? tr("found") : tr("not found (Debian: ovmf; Arch: edk2-ovmf)")));
+                                    a["firmware"].toBool() ? tr("found") : tr("not found")));
     }
 
     void newMachine()
@@ -742,7 +893,7 @@ private:
         if (current.isEmpty())
             return;
         bool ok = false;
-        const QString to = QInputDialog::getText(this, tr("Rename the machine"), tr("Name shown in the list and on its window"), QLineEdit::Normal, currentName, &ok).trimmed();
+        const QString to = QInputDialog::getText(this, tr("Rename the machine"), tr("Name:"), QLineEdit::Normal, currentName, &ok).trimmed();
         if (!ok || to.isEmpty() || to == currentName)
             return;
         const QByteArray i = current.toUtf8(), v = QJsonDocument(QJsonObject{{"name", to}}).toJson(QJsonDocument::Compact);
@@ -777,12 +928,9 @@ private:
             return;
         // (an overlay's and a link's image is not the machine's: it stays - status's disk)
         const QJsonObject disk = status["disk"].toObject();
-        const QString from = disk["from"].toString(), base = QDir::toNativeSeparators(disk["base"].toString());
-        const QString kept = base.isEmpty() ? QString()
-                             : from == "link" ? QStringLiteral(" ") + tr("Its disk is the image %1 itself, which stays.").arg(base)
-                                              : QStringLiteral(" ") + tr("The image its disk was made from, %1, stays.").arg(base);
-        if (!sure(this, windowTitle(), tr("Delete \"%1\"?").arg(currentName),
-                  tr("The machine's folder is deleted, with its disk, its stick and its settings. This cannot be undone.") + kept, tr("Delete the machine")))
+        const QString base = disk["base"].toString();
+        const QString kept = base.isEmpty() ? QString() : QStringLiteral(" ") + tr("%1 stays.").arg(QFileInfo(base).fileName());
+        if (!sure(this, windowTitle(), tr("Delete \"%1\"?").arg(currentName), tr("Its folder goes, with its disk and stick. This cannot be undone.") + kept, tr("Delete the machine")))
             return;
         if (MachineWindow *w = windows.take(current))
             w->close();
@@ -810,6 +958,15 @@ private:
     QVBoxLayout *screenHolder;
     QHBoxLayout *screenRow;
     shell::OneLine *screenLead;
+    // the Console, adb and Files tabs: their pages, once their tabs were in front (loadPanes)
+    QWidget *consoleTab, *adbTab, *filesTab;
+    QVBoxLayout *consoleHolder, *adbHolder, *filesHolder;
+    SerialPage *consolePage = nullptr;
+    AdbPage *adbPage = nullptr;
+    QTabWidget *adbShells = nullptr;        // the adb tab's shells: the first, and those added
+    FilesPage *filesPage = nullptr;
+    int shellCount = 0;
+    bool adbKnown = false, adbThere = false;
     ScreenPane *inTab = nullptr;            // the Screen tab's content, while the tab is in front
     DisplayChooser *screenChooser = nullptr;
     SettingsPage *settingsPage;
@@ -866,6 +1023,45 @@ static void pressInFront(const QString &name)
             }
 }
 
+// Whether the process of that number is this program (another start of it): what its lock names is asked of
+// the system before anything is sent to it - a number can be another program's by now.
+static bool isLauncher(qint64 pid)
+{
+    if (pid <= 0 || pid == QCoreApplication::applicationPid())
+        return false;
+    // (the program file's name; " (deleted)" follows it where the file was replaced by a newer build)
+    const QString exe = QFile::symLinkTarget(QStringLiteral("/proc/%1/exe").arg(pid));
+    if (!exe.isEmpty())
+        return QFileInfo(exe).fileName().startsWith(QLatin1String("anthem-gui"));
+    QFile f(QStringLiteral("/proc/%1/cmdline").arg(pid));
+    return f.open(QIODevice::ReadOnly) && QFileInfo(QString::fromLocal8Bit(f.readAll().split('\0').value(0))).fileName() == QLatin1String("anthem-gui");
+}
+
+// The launcher that holds the work folder is ended, and its place taken (`only` locked): it is told to quit in
+// its orderly way (SIGTERM: its machines run on), and waited for five seconds; with `force`, one that does not
+// go is killed. False: it is not a launcher, or it is still there.
+static bool endLauncher(qint64 pid, QLockFile *only, bool force)
+{
+    if (!isLauncher(pid))
+        return false;
+    ::kill(pid_t(pid), SIGTERM);
+    QElapsedTimer waited;
+    waited.start();
+    while (waited.elapsed() < 5000)
+        if (only->tryLock(100))
+            return true;
+    if (!force || !isLauncher(pid))
+        return only->tryLock(100);
+    ::kill(pid_t(pid), SIGKILL);
+    waited.restart();
+    while (waited.elapsed() < 3000) {
+        if (only->tryLock(100))
+            return true;
+        only->removeStaleLockFile();       // (it could not take its lock away itself)
+    }
+    return false;
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -909,18 +1105,20 @@ int main(int argc, char **argv)
     only.setStaleLockTime(0);
     // Which build this is, for a second launcher to tell the open one apart from itself: the
     // open one writes it beside the lock ("launcher.info": its process and this).
-    const QString build = QStringLiteral(ANTHEM_GUI_VERSION " (built " __DATE__ " " __TIME__ ")");
+    // (ANTHEM_BUILD: another name for it, for the tests of two builds meeting)
+    const QString build = envSet("BUILD") ? envValue("BUILD") : QStringLiteral(ANTHEM_GUI_VERSION " (built " __DATE__ " " __TIME__ ")");
     const QString infoFile = work + "/launcher.info";
     const bool selftest = args.value(1).startsWith("--selftest");
-    while (!work.isEmpty() && !selftest && !only.tryLock(0)) {
+    // (until this start has the place: the lock is its own once another launcher was ended for it)
+    while (!work.isEmpty() && !selftest && !only.isLocked() && !only.tryLock(0)) {
         if (only.error() != QLockFile::LockFailedError) {
             // no other launcher: the lock file itself could not be made (the folder is missing
             // or cannot be written)
-            const QString why = QObject::tr("Can't write to the folder the machines are kept in: %1").arg(QDir::toNativeSeparators(work));
+            const QString why = QObject::tr("Can't write to %1").arg(QDir::toNativeSeparators(work));
             fprintf(stderr, "anthem-gui: %s\n", qPrintable(why));
             if (args.size() <= 1) {
                 QMessageBox box(QMessageBox::Critical, QObject::tr("Anthem"), why);
-                box.setInformativeText(QObject::tr("Create it or make it writable, then start Anthem again. You can choose another folder with the environment variable ANTHEM_WORK."));
+                box.setInformativeText(QObject::tr("ANTHEM_WORK names another folder."));
                 box.exec();
             }
             return 4;
@@ -930,13 +1128,21 @@ int main(int argc, char **argv)
         only.getLockInfo(&pid, &host, &program);
         QFile info(infoFile);
         const QJsonObject open = info.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(info.readAll()).object() : QJsonObject();
-        const bool told = open["pid"].toDouble() == double(pid);
-        const bool same = told && open["build"].toString() == build;
-        const QString other = told ? open["build"].toString() : QObject::tr("a build that does not report its version");
-        // the request: a line in a file the open launcher takes away when it has read it
+        const bool same = open["pid"].toDouble() == double(pid) && open["build"].toString() == build;
+        const bool script = args.size() > 1;       // --show / --start: from a script, which gets words and a status, no dialog
+        // Another build is open, and this one was started by a person: this one takes its place, without a
+        // question. The open one is told to quit in its orderly way (its machines run on), its place is waited
+        // for, and the start goes on as any other.
+        if (!script && !same && endLauncher(pid, &only, false))
+            continue;
+        // the request: a line in a file the open launcher takes away when it has read it (before it, the
+        // token by which the desktop lets the open one come to the front, where this start has one)
         bool taken = false;
         QFile f(requestFile);
         if (f.open(QIODevice::WriteOnly | QIODevice::Append)) {
+            const QByteArray token = qgetenv("XDG_ACTIVATION_TOKEN");
+            if (!token.isEmpty())
+                f.write("token " + token + "\n");
             f.write((args.mid(1, 2).join(' ') + "\n").toUtf8());
             f.close();
             QElapsedTimer waited;
@@ -944,35 +1150,28 @@ int main(int argc, char **argv)
             while (!(taken = !QFile::exists(requestFile)) && waited.elapsed() < 4000)
                 QThread::msleep(100);
         }
-        const bool script = args.size() > 1;       // --show / --start: from a script, which gets words and a status, no dialog
-        if (taken && (same || script)) {
-            if (!same)
-                fprintf(stderr, "anthem-gui: handed to the launcher that is open (process %lld), which is another build: %s\n", (long long)pid, qPrintable(other));
+        if (taken) {
+            // (the open one has shown itself, or done what was asked: nothing to say here)
+            if (!same && script)
+                fprintf(stderr, "anthem-gui: handed to the launcher that is open (process %lld), which is another build\n", (long long)pid);
             return 0;
         }
-        if (!taken)
-            QFile::remove(requestFile);
+        QFile::remove(requestFile);
         if (script) {
             fprintf(stderr, "anthem-gui: a launcher is open for these machines (process %lld) and does not answer; nothing was done\n", (long long)pid);
             return 3;
         }
-        QMessageBox box(QMessageBox::Information, QObject::tr("Anthem"), QString());
-        QPushButton *again = nullptr;
-        if (taken) {
-            box.setText(QObject::tr("Another launcher is already open for these machines (process %1). It has been asked to show its window.").arg(pid));
-            box.setInformativeText(QObject::tr("It is a different build from this one:\n  open: %1\n  this: %2\nTo use this one, close that launcher first - its machines can keep running - and start this one again.").arg(other, build));
-            again = box.addButton(QObject::tr("Bring it to the front"), QMessageBox::ActionRole);
-        } else {
-            box.setIcon(QMessageBox::Warning);
-            box.setText(QObject::tr("A launcher is already open for these machines (process %1), but it is not responding.").arg(pid));
-            box.setInformativeText(QObject::tr("Its window may be hidden, or it is hung (%1). If it does not recover, end that process and start Anthem again. "
-                                               "Machines it started keep running when it is ended that way (unless its Preferences are set to switch them off on quit); the new launcher lists them.").arg(other));
-            again = box.addButton(QObject::tr("Try again"), QMessageBox::ActionRole);
-        }
-        box.addButton(QMessageBox::Close);
+        // open, and it does not answer: ended and started again, or left
+        QMessageBox box(QMessageBox::Warning, QObject::tr("Anthem"), QObject::tr("Anthem is already open but does not answer."));
+        QPushButton *end = box.addButton(QObject::tr("End it and start again"), QMessageBox::AcceptRole);
+        box.addButton(QMessageBox::Cancel);
         box.exec();
-        if (box.clickedButton() != again)
-            return taken ? 0 : 3;
+        if (box.clickedButton() != end)
+            return 3;
+        if (!endLauncher(pid, &only, true)) {
+            QMessageBox::warning(nullptr, QObject::tr("Anthem"), QObject::tr("It could not be ended."));
+            return 3;
+        }
     }
     if (only.isLocked()) {
         QFile info(infoFile);
@@ -1018,9 +1217,7 @@ int main(int argc, char **argv)
             else
                 QTimer::singleShot(900, &m, [&m, id] { m.openWindow(id); });
         } else {
-            m.showNormal();
-            m.raise();
-            m.activateWindow();
+            m.comeForward();
         }
     };
     // Requests are taken by the launcher that has the lock, and by one only: the file is moved to
@@ -1051,9 +1248,17 @@ int main(int argc, char **argv)
             const QStringList lines = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
             f.close();
             QFile::remove(mine);
-            for (const QString &l : lines)
+            bool any = false;
+            for (const QString &l : lines) {
+                // (the desktop's leave for this window to come to the front, from the start that asks)
+                if (l.startsWith(QLatin1String("token "))) {
+                    qputenv("XDG_ACTIVATION_TOKEN", l.mid(6).trimmed().toUtf8());
+                    continue;
+                }
+                any = true;
                 request(l.section(' ', 0, 0), l.section(' ', 1));
-            if (lines.isEmpty())
+            }
+            if (!any)
                 request(QString(), QString());
         };
         QObject::connect(&asked, &QFileSystemWatcher::directoryChanged, &m, takeRequests);
@@ -1091,6 +1296,10 @@ int main(int argc, char **argv)
             m.playSettings(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "screen")
             m.playScreen(arg.section(' ', 0, 0), arg.section(' ', 1));
+        else if (what == "term")        // the terminal of the tab in front: "term type TEXT", "term attach", "term connect" ... (Manager::playTerm)
+            m.playTerm(arg.section(' ', 0, 0), arg.section(' ', 1));
+        else if (what == "files")       // the Files tab: "files connect", "files remote FOLDER", "files select NAME" ... (files.h)
+            m.playFiles(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "wizard")      // "wizard begin", "wizard next", "wizard start", "wizard agree TEXT" ... (wizard::Page::play)
             m.playWizard(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "new")         // the dialog for a new machine, as from the menu (it stays in front: grabmodal, press)
@@ -1155,19 +1364,22 @@ int main(int argc, char **argv)
         MachineWindow *w = m.openWindow(args[2]);
         if (size.size() == 2)
             w->resize(size[0].toInt(), size[1].toInt());
-        // ANTHEM_SCREEN_PLAY="SECONDS WHAT ARG|...": things done to its screen (ScreenView::play: move, click, key, type ...);
-        // grab FILE.png (the window), display N, zoom 0|1
-        play(envValue("SCREEN_PLAY"), w, [w](const QString &what, const QString &arg) {
-            if (what == "grab")
-                w->grab().save(arg);
-            else if (what == "display")
-                w->screenPane()->setDisplay(arg.toInt());
-            else if (what == "zoom")
-                w->screenPane()->setZoom(arg.toDouble());
-            else
-                w->screenPane()->view()->play(what, arg);
+        // ANTHEM_WINDOW_PLAY="SECONDS WHAT ARG|...": things done in the window (MachineWindow::play: page, layout, panel,
+        // type, attach, connect, files ..., and to its screen: move, click, key ...); grabmodal FILE.png, field TEXT,
+        // press BUTTON (the question in front). ANTHEM_SCREEN_PLAY: the same, by its older name.
+        QPointer<MachineWindow> win(w);
+        play(envValue("WINDOW_PLAY") + QLatin1Char('|') + envValue("SCREEN_PLAY"), &m, [win](const QString &what, const QString &arg) {
+            if (what == "grabmodal") {
+                if (QWidget *d = QApplication::activeModalWidget())
+                    d->grab().save(arg);
+            } else if (what == "field")
+                fillInFront(arg);
+            else if (what == "press")
+                pressInFront(arg);
+            else if (win)
+                win->play(what, arg);
         });
-        QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), w, [&, w] { QApplication::exit(w->grab().save(args[3]) ? 0 : 1); });
+        QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), &m, [&, win] { QApplication::exit(win && win->grab().save(args[3]) ? 0 : 1); });
     }
     const int status = app.exec();
     anthem_keep_running();

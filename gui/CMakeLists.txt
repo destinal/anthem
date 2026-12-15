@@ -20,7 +20,7 @@ add_custom_target(anthem_ffi_build
   COMMENT "cargo build anthem-ffi" VERBATIM)
 
 set(SOURCES main.cpp env.h widgets.h shell.h appearance.h actions.h quit.h overview.h settings.h logview.h
-    newmachine.h machinewindow.h wizard.h icon.h)
+    newmachine.h machinewindow.h terminal.h files.h wizard.h icon.h)
 
 qt_add_executable(anthem-gui ${SOURCES})
 add_dependencies(anthem-gui anthem_ffi_build)

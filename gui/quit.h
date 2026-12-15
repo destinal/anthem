@@ -137,11 +137,11 @@ public:
         list->setColumnWidth(0, qMax(list->columnWidth(0) + 24, 160));
         list->setMaximumHeight(qMin(60 + 26 * int(machines.size()), 260));
         l->addWidget(list);
-        auto *say = new QLabel(tr("Machines left running keep going without this window: the next time you open Anthem they are in its list, "
-                                  "with their screens and logs. Switching one off pulls its plug - what macOS has not yet written to its disk is lost."));
+        auto *say = new QLabel(tr("Switching one off pulls its plug."));
         say->setWordWrap(true);
         l->addWidget(say);
-        every = new QCheckBox(tr("Always do this (you can change it in Preferences)"));
+        every = new QCheckBox(tr("Always do this"));
+        every->setToolTip(tr("Preferences change it"));
         every->setObjectName("quit-every-time");
         l->addWidget(every);
         auto *bb = new QDialogButtonBox;

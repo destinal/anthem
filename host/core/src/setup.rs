@@ -96,7 +96,7 @@ pub struct Licence {
 }
 
 /// What `run` tells of itself: JSON, a kind each.
-///   {"kind":"begin","pid","kinds","only","until","system"}   the first of a run
+///   {"kind":"begin","pid","job","kinds","only","until","system"}   the first of a run (job: started by the window)
 ///   {"kind":"step","id","title","state":"start"|"done"|"failed"|"skipped","n","of"[,"error"][,"seconds"]}
 ///   {"kind":"line","id","text"}                       a line the step said (also in its log)
 ///   {"kind":"status","id","text"}                     a passing line: a download's progress
@@ -554,7 +554,7 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
 /// Runs the steps that are not done, in order, up to and with `until` (None: all of them);
 /// `only`: that one step, done before or not. `ask` puts a licence before the user and says
 /// whether they accepted it. `kinds`: "desktop", "headless" or "both", for the last step.
-pub fn run_steps(only: Option<&str>, until: Option<&str>, kinds: &str, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+pub fn run_steps(only: Option<&str>, until: Option<&str>, kinds: &str, say: Say, ask: &dyn Fn(&Licence) -> bool, job: bool) -> Result<()> {
     if !["desktop", "headless", "both"].contains(&kinds) {
         bail!("kinds: desktop, headless or both, not \"{kinds}\"");
     }
@@ -579,7 +579,7 @@ pub fn run_steps(only: Option<&str>, until: Option<&str>, kinds: &str, say: Say,
         bail!("a set-up is running already in {}", c.sys.display());
     }
     let of = STEPS.len();
-    say(&json!({"kind": "begin", "pid": std::process::id(), "kinds": kinds, "only": only, "until": until, "system": c.sys}));
+    say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "kinds": kinds, "only": only, "until": until, "system": c.sys}));
     for (n, step) in STEPS.iter().enumerate() {
         if only.is_some_and(|o| o != step.id) {
             continue;
@@ -695,6 +695,11 @@ pub fn job_begins() -> Result<()> {
     std::fs::create_dir_all(system_dir())?;
     std::fs::write(pid_file(), std::process::id().to_string())?;
     Ok(())
+}
+
+/// The job's end: its number taken away.
+pub fn job_ends() {
+    let _ = std::fs::remove_file(pid_file());
 }
 
 /// Ends a running job and the step it is at. The step starts again from its beginning next time

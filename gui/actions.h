@@ -69,8 +69,7 @@ inline bool sure(QWidget *parent, const QString &title, const QString &text, con
 inline bool sureToStop(QWidget *parent, const QString &name)
 {
     return sure(parent, QObject::tr("Anthem"), QObject::tr("Stop \"%1\"?").arg(name),
-                QObject::tr("This pulls the plug: QEMU is told to quit at once, and macOS is not asked to shut down. "
-                            "What the guest has not yet written to its disk is lost."),
+                QObject::tr("This pulls the plug: what macOS has not written to its disk is lost."),
                 QObject::tr("Pull the plug"));
 }
 

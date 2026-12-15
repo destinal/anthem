@@ -39,7 +39,7 @@ public:
         found->setEnabled(false);
         row->addWidget(found);
         follow = new QCheckBox(tr("Follow"));
-        follow->setToolTip(tr("Stay at the log's end and read it again every few seconds while the machine runs"));
+        follow->setToolTip(tr("Stay at the log's end while the machine runs"));
         follow->setChecked(true);
         row->addWidget(follow);
         auto *again = new QPushButton(tr("Reload"));
@@ -111,7 +111,7 @@ private:
     static bool problem(const QString &line)
     {
         // (QEMU's own arguments name a panic too - "pvpanic", "panic=pause": not trouble)
-        static const QRegularExpression bad(QStringLiteral("\\bpanic\\b(?!=)|error|fail|cannot|could not|not found|refus|timed? ?out|unable to|exception"),
+        static const QRegularExpression bad(QStringLiteral("\\bpanic\\b(?!=)|error|fail|cannot|could not|not found|refus|timed? ?out|unable to|\\bexception\\b"),
                                             QRegularExpression::CaseInsensitiveOption);
         return bad.match(line).hasMatch();
     }
@@ -194,7 +194,7 @@ private:
         const QByteArray i = machine.toUtf8(), w = w0.toUtf8();
         const bool all = !find->text().isEmpty();
         const QString asked = machine + "/" + w0;
-        async(this, [i, w, all] { return take(anthem_log_json(i.constData(), w.constData(), all ? FIND_BYTES : END_BYTES)); }, [this, asked, all, w0](const QJsonObject &r) {
+        async(this, [i, w, all] { return take(anthem_log_json(i.constData(), w.constData(), all ? FIND_BYTES : END_BYTES)); }, [this, asked, all](const QJsonObject &r) {
             busy = false;
             if (asked != machine + "/" + which->currentData().toString() || all != !find->text().isEmpty())
                 return readLog();
@@ -202,7 +202,7 @@ private:
             const QString t = r["ok"].toBool() ? r["text"].toString() : QString();
             hint->setText(!r["ok"].toBool() ? r["error"].toString()
                           : !t.isEmpty() ? QString()
-                          : w0 == "launch" ? tr("Nothing yet: this machine has not been started.") : tr("Nothing yet: this log is written while the machine runs."));
+                          : tr("Nothing yet."));
             if (t == raw)
                 return;
             raw = t;

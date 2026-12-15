@@ -46,9 +46,7 @@ public:
             fl->addWidget(whichSystem);
             fl->addStretch(1);
             form->addRow(tr("Made from:"), first);
-            QLabel *means = small(tr("The machine keeps only what it changes: the system disk is not written to, and any number of machines share it."));
-            means->setContentsMargins(style()->pixelMetric(QStyle::PM_ExclusiveIndicatorWidth) + style()->pixelMetric(QStyle::PM_RadioButtonLabelSpacing), 0, 0, 0);
-            form->addRow(QString(), means);
+            fromSetup->setToolTip(tr("It keeps only what it changes: the system disk is not written to"));
             fromFiles = new QRadioButton(tr("Image files of my own"));
             fromFiles->setObjectName("from-files");
             form->addRow(QString(), fromFiles);
@@ -62,17 +60,17 @@ public:
         disk = new QLineEdit;
         disk->setObjectName("disk");
         form->addRow(tr("System disk image:"), picker(disk, tr("System disk image"), tr("Disk images (*.qcow2 *.img *.raw);;All files (*)")));
-        form->addRow(QString(), small(tr("A disk with macOS 27 on it: an Anathema build's target disk.")));
+        disk->setPlaceholderText(tr("an Anathema build's target disk"));
         stick = new QLineEdit;
         stick->setObjectName("stick");
         form->addRow(tr("Stick image:"), picker(stick, tr("Stick image"), tr("Stick images (*.img *.raw);;All files (*)")));
-        form->addRow(QString(), small(tr("What the machine starts from: Anathema's loader, the kernel and the kext collection (stick.img). The machine gets a copy of its own.")));
+        stick->setPlaceholderText(tr("its stick.img"));
         kind = new QComboBox;
         kind->setObjectName("kind");
         kind->addItem(tr("The macOS desktop"), QStringLiteral("desktop"));
         kind->addItem(tr("No desktop (headless)"), QStringLiteral("headless"));
         kind->addItem(tr("Not known"), QString());
-        kind->setToolTip(tr("What the disk image starts into. It is only said in the list of machines; nothing is changed by it."));
+        kind->setToolTip(tr("Only said in the list of machines"));
         form->addRow(tr("Starts into:"), kind);
         v->addLayout(form);
 
@@ -80,24 +78,23 @@ public:
         how = new QGroupBox(tr("The machine's disk"));
         auto *hl = new QVBoxLayout(how);
         hl->setSpacing(4);
+        // (each said in its own line: anthem help, create)
         const struct {
             const char *key;
             QString label, means;
         } ways[] = {
-            {"overlay", tr("An overlay on the image"), tr("A new file that keeps only what differs from the image, which is never written to and has to stay where it is.")},
-            {"copy", tr("A copy of the image"), tr("A copy of its own (a reflink where the file system has them).")},
-            {"link", tr("The image itself"), tr("The image in its place, written to by the machine.")},
+            {"overlay", tr("An overlay: the image is never written to, and stays where it is"), tr("A new file that keeps only what differs from the image")},
+            {"copy", tr("A copy of the image"), tr("A reflink where the file system has them")},
+            {"link", tr("The image itself, written to"), tr("In its place: the machine writes to it")},
         };
         for (const auto &w : ways) {
             auto *b = new QRadioButton(w.label);
             b->setObjectName(QStringLiteral("from-") + QLatin1String(w.key));
             b->setProperty("from", QString::fromLatin1(w.key));
+            b->setToolTip(w.means);
             b->setChecked(from.isEmpty());
             from << b;
             hl->addWidget(b);
-            QLabel *m = small(w.means);
-            m->setContentsMargins(style()->pixelMetric(QStyle::PM_ExclusiveIndicatorWidth) + style()->pixelMetric(QStyle::PM_RadioButtonLabelSpacing), 0, 0, 6);
-            hl->addWidget(m);
         }
         v->addWidget(how);
 
@@ -164,14 +161,6 @@ public:
     }
 
 private:
-    QLabel *small(const QString &text)
-    {
-        auto *w = new QLabel(text);
-        w->setWordWrap(true);
-        w->setEnabled(false);       // (a note: in the theme's colour for one)
-        return w;
-    }
-
     // a field for a file with Browse… beside it; the folder looked in last is where the next look starts
     QWidget *picker(QLineEdit *field, const QString &title, const QString &kinds)
     {

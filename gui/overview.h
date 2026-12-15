@@ -1,7 +1,7 @@
 // The launcher's Overview page for the marked machine: a red note when its kernel panicked, and
-// boxes - what it is doing now, what it is, its disk and stick, and while it runs how to reach it
-// (adb, its sockets) and where its logs are. All of it is read from the machine's status
-// (anthem_status_json).
+// boxes - what it is doing now, what it is made of, and while it runs how to reach it (adb, its
+// sockets) and where its logs are. Few words: a file by its name, the rest in its tip. All of it
+// is read from the machine's status (anthem_status_json).
 //
 // The layout is scribbler's overview.h (same author, GPL-2.0-or-later); what the boxes say is new.
 #pragma once
@@ -43,7 +43,6 @@ public:
         auto *console = new QPushButton(tr("Kernel console"));
         console->setProperty("shell", "bad");
         console->setCursor(Qt::PointingHandCursor);
-        console->setToolTip(tr("The kernel's console in the Logs tab: the panic's whole text"));
         connect(console, &QPushButton::clicked, this, [this] { if (onLogs) onLogs(QStringLiteral("serial")); });
         nl->addWidget(console, 0, Qt::AlignVCenter);
         panic->hide();
@@ -62,18 +61,11 @@ public:
         c->addWidget(nowMore);
         c->addStretch(1);
 
-        // What it is
+        // What it is made of
         c = card(tr("About"));
         what = new QVBoxLayout;
         what->setSpacing(8);
         c->addLayout(what);
-        c->addStretch(1);
-
-        // What it starts from
-        c = card(tr("Disk and stick"));
-        disk = new QVBoxLayout;
-        disk->setSpacing(8);
-        c->addLayout(disk);
         c->addStretch(1);
 
         // Reach it
@@ -81,7 +73,7 @@ public:
         reach = new QVBoxLayout;
         reach->setSpacing(8);
         c->addLayout(reach);
-        adbNote = words(tr("adb has no authentication: whoever reaches that port is root in the guest. It listens on 127.0.0.1 only."), l.waitText);
+        adbNote = words(tr("adb has no authentication (127.0.0.1 only)."), l.waitText);
         c->addWidget(adbNote);
         reachNote = words(QString(), l.softer);
         c->addWidget(reachNote);
@@ -113,9 +105,7 @@ public:
             const QString at = p["at"].toDouble() > 0 ? QDateTime::fromSecsSinceEpoch(qint64(p["at"].toDouble())).toString(QStringLiteral("HH:mm:ss")) : QString();
             panicTitle->setText(at.isEmpty() ? tr("The kernel panicked") : tr("The kernel panicked at %1").arg(at));
             panicLine->setText(p["line"].toString());
-            const QString then = set["on_panic"].toString();
-            panicMore->setText(s["state"].toString() == "panicked" ? tr("The guest is held still for a look at it. Resume lets it go on; Stop switches the machine off.")
-                               : then == "none" ? tr("The guest goes on (the setting \"After a kernel panic\"): the kernel's own debugger may be waiting.") : QString());
+            panicMore->setText(s["state"].toString() == "panicked" ? tr("The guest is held still.") : QString());
             panicMore->setVisible(!panicMore->text().isEmpty());
         }
 
@@ -123,41 +113,25 @@ public:
         nowMore->setText(st.more);
         nowMore->setVisible(!st.more.isEmpty());
 
-        // What it is
+        // What it is made of: a file by its name, where it is in its tip
         QList<QStringList> rows;
-        if (!s.isEmpty()) {
-            const QString kind = s["kind"].toString();
-            rows << QStringList{tr("Starts into"), kind == "desktop" ? tr("the macOS desktop") : kind == "headless" ? tr("no desktop (headless)") : kind.isEmpty() ? tr("not known") : kind};
-            rows << QStringList{tr("Processors"), set["cpus"].toString()};
-            rows << QStringList{tr("Memory"), set["memory"].toString()};
-            rows << QStringList{tr("Created"), shell::whenShort(s["created"].toDouble())};
-            const QString last = shell::whenShort(s["started"].toDouble());
-            rows << QStringList{tr("Last started"), last.isEmpty() ? tr("never") : last};
-            rows << QStringList{tr("Folder"), s["folder"].toString(), QStringLiteral("path")};
-        }
-        fill(what, whatRows, rows);
-
-        // Its disk and its stick
-        rows.clear();
         if (!s.isEmpty()) {
             const QJsonObject d = s["disk"].toObject(), k = s["stick"].toObject();
             const QString from = d["from"].toString(), base = d["base"].toString();
-            rows << QStringList{tr("Disk"), d["file"].toString(), QStringLiteral("path")};
-            if (d["bytes"].isDouble())
-                rows << QStringList{tr("Its size"), tr("%1 on this computer").arg(shell::human(d["bytes"].toDouble()))};
-            if (!from.isEmpty())
-                rows << QStringList{tr("Made as"), from == "overlay" ? tr("an overlay: it keeps only what differs from its base image, which is never written to")
-                                                   : from == "copy" ? tr("a copy of its own")
-                                                   : from == "link" ? tr("a link: the image itself, in its place, written to") : from, QStringLiteral("wrap")};
-            if (!base.isEmpty())
-                rows << QStringList{from == "copy" ? tr("Copied from") : tr("Base image"), base, QStringLiteral("path")};
+            const QString size = d["bytes"].isDouble() ? QStringLiteral(" · ") + shell::human(d["bytes"].toDouble()) : QString();
+            rows << QStringList{tr("Created"), shell::whenShort(s["created"].toDouble())};
+            const QString last = shell::whenShort(s["started"].toDouble());
+            rows << QStringList{tr("Last started"), last.isEmpty() ? tr("never") : last};
+            rows << QStringList{tr("Disk"), (from == "overlay" ? tr("Overlay on %1").arg(QFileInfo(base).fileName())
+                                             : from == "link" ? tr("Link to %1").arg(QFileInfo(base).fileName())
+                                             : from == "copy" ? tr("A copy of its own") : QFileInfo(d["file"].toString()).fileName()) + size,
+                                QString(), base.isEmpty() ? d["file"].toString() : tr("%1\non %2").arg(d["file"].toString(), base)};
             if (set["disk_writes"].toString() == "discard")
-                rows << QStringList{tr("Writes"), tr("thrown away when the machine is switched off (the setting \"What the guest writes\")"), QStringLiteral("wrap")};
-            rows << QStringList{tr("Stick"), k["file"].toString(), QStringLiteral("path")};
-            if (k["bytes"].isDouble())
-                rows << QStringList{tr("Its size"), shell::human(k["bytes"].toDouble())};
+                rows << QStringList{tr("Writes"), tr("Discarded at switch-off")};
+            rows << QStringList{tr("Stick"), k["bytes"].isDouble() ? shell::human(k["bytes"].toDouble()) : QFileInfo(k["file"].toString()).fileName(), QString(), k["file"].toString()};
+            rows << QStringList{tr("Folder"), s["folder"].toString(), QStringLiteral("path")};
         }
-        fill(disk, diskRows, rows);
+        fill(what, whatRows, rows);
 
         // Reach it: adb and the run's sockets - while it runs
         rows.clear();
@@ -181,7 +155,7 @@ public:
         }
         fill(reach, reachRows, rows);
         adbNote->setVisible(hasAdb);
-        reachNote->setText(s.isEmpty() ? QString() : !st.on ? tr("Available once the machine is running.") : rows.isEmpty() ? tr("Nothing to connect to.") : QString());
+        reachNote->setText(s.isEmpty() ? QString() : !st.on ? tr("While it runs.") : QString());
         reachNote->setVisible(!reachNote->text().isEmpty());
 
         // Its logs: where the files are - while it runs
@@ -191,8 +165,7 @@ public:
             if (!lg[QLatin1String(key)].toString().isEmpty())
                 rows << QStringList{name, lg[QLatin1String(key)].toString(), QStringLiteral("copy")};
         fill(logs, logRows, rows);
-        logsNote->setText(s.isEmpty() || !rows.isEmpty() ? QString() : tr("The files' places are shown here while the machine runs."));
-        logsNote->setVisible(!logsNote->text().isEmpty());
+        logsNote->setVisible(false);
     }
 
 protected:
@@ -277,7 +250,7 @@ private:
 
     // rows of "what   value"; r[2] says how the value is shown: "path" (cut in its middle where it does not
     // fit), "wrap" (as many lines as it takes), "copy" (in fixed-width letters, with a Copy button), else one
-    // line. Made again only when they changed.
+    // line; r[3]: its tip (where a file is, said by its name). Made again only when they changed.
     void fill(QVBoxLayout *to, QList<QStringList> &had, const QList<QStringList> &rows)
     {
         if (rows == had)
@@ -307,6 +280,10 @@ private:
                     v->setElide(Qt::ElideMiddle);
                 if (how == "copy")
                     v->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+                if (!r.value(3).isEmpty()) {
+                    v->setFixed(true);
+                    v->setToolTip(r.value(3));
+                }
                 h->addWidget(v, 1);
             }
             if (how == "copy") {
@@ -328,8 +305,8 @@ private:
     QFrame *panic;
     QLabel *panicTitle, *panicLine, *panicMore, *now, *nowMore, *adbNote, *reachNote, *logsNote;
     QGridLayout *grid;
-    QVBoxLayout *what, *disk, *reach, *logs;
+    QVBoxLayout *what, *reach, *logs;
     QList<QFrame *> cards;
-    QList<QStringList> whatRows, diskRows, reachRows, logRows;
+    QList<QStringList> whatRows, reachRows, logRows;
     int columns = 0;
 };

@@ -1,10 +1,11 @@
 // The launcher's Settings page: everything that is set for one machine, made from the library's
 // catalogue (anthem_settings_json: host/core settings.rs), so a new setting appears here without a
-// change to this file. A box for each group, a row for each setting: its name, what it is set with
-// (by its kind), its help under it, what its value needs of this computer and of the stick, and
-// "Default" where it is not at its default. A change is kept at once (there is no Save); what the
-// library says of it - an error, or that a running machine has it from its next start - is shown
-// at its row, and after an error the row shows the value that is kept.
+// change to this file. A box for each group, a row for each setting: its name, the first sentence
+// of its help, what it is set with (by its kind), and "Default" where it is not at its default.
+// The rest - all of the help, what each choice means, what its value needs of this computer and
+// of the stick - is in the row's tip and behind its "?". A change is kept at once (there is no
+// Save); what the library says of it - an error, or that a running machine has it from its next
+// start - is shown at its row, and after an error the row shows the value that is kept.
 //
 // The switch and the frame of boxes and rows are scribbler's settings.h (same author,
 // GPL-2.0-or-later); the rows themselves are new.
@@ -50,8 +51,8 @@ protected:
 };
 
 
-// A box of choices whose chosen one may be longer than the box: cut with "…", not at the box's edge
-// (the list itself is as wide as its longest line)
+// A box of choices that shows the chosen one by its word alone; what each means is in the list (as wide as its
+// longest line)
 class ChoiceBox : public QComboBox
 {
 public:
@@ -65,7 +66,7 @@ protected:
         initStyleOption(&o);
         p.drawComplexControl(QStyle::CC_ComboBox, o);
         const QRect field = style()->subControlRect(QStyle::CC_ComboBox, &o, QStyle::SC_ComboBoxEditField, this);
-        o.currentText = fontMetrics().elidedText(o.currentText, Qt::ElideRight, field.width() - 4);
+        o.currentText = fontMetrics().elidedText(currentData().toString(), Qt::ElideRight, field.width() - 4);
         p.drawControl(QStyle::CE_ComboBoxLabel, o);
     }
 };
@@ -92,7 +93,7 @@ public:
         auto *v = new QVBoxLayout(column);
         v->setContentsMargins(0, 0, 0, 0);
         v->setSpacing(18);
-        lead = words(tr("A change is kept at once. A running machine has it from its next start."), l.soft);
+        lead = words(tr("Changes are kept at once."), l.soft);
         v->addWidget(lead);
         groups = new QVBoxLayout;
         groups->setSpacing(22);
@@ -156,7 +157,8 @@ protected:
 private:
     struct Item {
         QWidget *box = nullptr;
-        QLabel *name = nullptr, *help = nullptr, *needs = nullptr, *note = nullptr;
+        QLabel *name = nullptr, *help = nullptr, *note = nullptr;
+        QPushButton *more = nullptr;        // "?": all there is to say of it
         QPushButton *toDefault = nullptr;
         Switch *onOff = nullptr;
         QSpinBox *spin = nullptr;
@@ -291,17 +293,23 @@ private:
         auto *texts = new QVBoxLayout;
         texts->setSpacing(2);
         it.name = words(label, l.text, QFont::Medium);
-        it.help = words(s["help"].toString(), l.soft);
-        it.needs = words(QString(), l.softer);
+        // (its first sentence: the rest is behind "?")
+        const QString help = s["help"].toString();
+        const qsizetype stop = help.indexOf(QStringLiteral(". "));
+        it.help = words(stop < 0 ? help : help.left(stop + 1), l.soft);
         it.note = words(QString(), l.soft);
-        QFont small = it.needs->font();
-        small.setPixelSize(l.small());
-        it.needs->setFont(small);
         texts->addWidget(it.name);
         texts->addWidget(it.help);
-        texts->addWidget(it.needs);
         texts->addWidget(it.note);
         h->addLayout(texts, 1);
+        it.more = new QPushButton(QStringLiteral("?"));
+        it.more->setProperty("shell", "link");
+        it.more->setStyleSheet(QStringLiteral("QPushButton { padding: 6px 6px; }"));
+        it.more->setCursor(Qt::PointingHandCursor);
+        it.more->setAccessibleName(tr("%1: more about it").arg(label));
+        QPushButton *more = it.more;
+        connect(more, &QPushButton::clicked, more, [more] { QToolTip::showText(more->mapToGlobal(QPoint(0, more->height())), more->toolTip(), more, QRect(), 30000); });
+        h->addWidget(it.more);
         it.toDefault = new QPushButton(tr("Default"));
         it.toDefault->setProperty("shell", "link");
         it.toDefault->setStyleSheet(QStringLiteral("QPushButton { padding: 6px 4px; }"));
@@ -419,15 +427,24 @@ private:
             const QJsonObject s = setting(key);
             const QString value = s["value"].toString(), usual = s["default"].toString();
             it.toDefault->setVisible(!s["is_default"].toBool(true));
-            // what this value needs ("*": every value but the default)
+            // All there is to say of it, in its tip and behind "?": the whole help, what each choice means, and
+            // what this value needs ("*": every value but the default) - whether that is met is not known here
+            QStringList all{s["help"].toString()};
+            for (const auto &v : s["choices"].toArray())
+                all << QStringLiteral("%1: %2").arg(v.toObject()["value"].toString(), v.toObject()["means"].toString());
             QStringList needs;
             for (const auto &v : s["needs"].toArray()) {
                 const QJsonObject n = v.toObject();
                 if (n["value"].toString() == value || (n["value"].toString() == "*" && value != usual))
                     needs << n["needs"].toString();
             }
-            it.needs->setText(needs.isEmpty() ? QString() : tr("Needs %1.").arg(needs.join(tr(", and "))));
-            it.needs->setVisible(!needs.isEmpty());
+            if (!needs.isEmpty())
+                all << tr("Needs %1.").arg(needs.join(tr(", and ")));
+            const QString tip = QStringLiteral("<qt>") + all.join('\n').toHtmlEscaped().replace('\n', QStringLiteral("<br>")) + QStringLiteral("</qt>");
+            it.more->setToolTip(tip);
+            it.name->setToolTip(tip);
+            it.help->setToolTip(tip);
+            it.more->setVisible(all.size() > 1 || all[0] != it.help->text());
             // what the library said of the last change: an error (in red), or a note
             const QPair<QString, bool> note = said.value(key);
             if (it.note->text() != note.first || it.note->isHidden() == !note.first.isEmpty()) {
