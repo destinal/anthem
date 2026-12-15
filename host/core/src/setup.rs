@@ -219,7 +219,10 @@ impl Ctx {
             .env("ANATHEMA_MEDIA", self.media())
             .env("KEXTLD", self.kextld())
             .env("CARGO_TARGET_DIR", &self.target)
-            .env("M27_KEXT_LINUX", "1");
+            .env("M27_KEXT_LINUX", "1")
+            // a desktop machine goes to its desktop by itself, as it always did here. Newer pipelines stop at the login
+            // window unless this is set, with a password only the work folder has (older ones do not look at it)
+            .env("M27_AUTOLOGIN", "1");
     }
 
     /// What a step made is there (also when Anthem did not make it: a folder brought along).
