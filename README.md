@@ -154,7 +154,7 @@ Kernel Debug Kit and everything else is not. A licence accepted for one version 
 
 26C62 cannot be set up from nothing by the two commands above yet: the Anathema branch made for it (upstream's
 `claude/final-273-4458f7`) has neither the step that makes a machine's disk nor the adb daemon, and Anthem says so
-before it downloads anything. It was seen with a checkout of that branch with upstream's pull requests 124, 129 and
+before it downloads anything. It was seen with a checkout of that branch (at 91a90b9) with upstream's pull requests 124, 129 and
 130 and the `tools/m27/adbd` of destinal/anathema's `dev` merged into it, named with
 `anthem engine set checkout=...`.
 
