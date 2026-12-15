@@ -244,7 +244,7 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
         "rtl8125" => env.push(("M27_NET_RGE", "1".into())),
         "i226" => env.push(("M27_NET_IGC", "1".into())),
         "i210" | "i350" | "igb" => env.push(("M27_NET_EM", "1".into())),
-        "aqc107" => env.push(("M27_NET_AQ", "1".into())),
+        "aqc107" | "aqc113" => env.push(("M27_NET_AQ", "1".into())),
         "bcm57766" => env.push(("M27_NET_BGE", "1".into())),
         "ar8171" => env.push(("M27_NET_ALC", "1".into())),
         "rtl8126" => env.push(("M27_NET_RGE", "1".into())),
