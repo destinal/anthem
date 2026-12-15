@@ -1,8 +1,8 @@
 diff --git a/hw/net/Kconfig b/hw/net/Kconfig
-index d29f153..a4fdde0 100644
+index f13f1ca..a3845f7 100644
 --- a/hw/net/Kconfig
 +++ b/hw/net/Kconfig
-@@ -54,6 +54,11 @@ config IGB_PCI_EXPRESS
+@@ -59,6 +59,11 @@ config RTL8168_PCI_EXPRESS
      default y if PCI_DEVICES || PCIE_DEVICES
      depends on PCI_EXPRESS && MSI_NONBROKEN
  
@@ -554,10 +554,10 @@ index 0000000..86bccb1
 +type_init(igc_register_types)
 diff --git a/hw/net/igc_core.c b/hw/net/igc_core.c
 new file mode 100644
-index 0000000..be91cb7
+index 0000000..527123f
 --- /dev/null
 +++ b/hw/net/igc_core.c
-@@ -0,0 +1,3763 @@
+@@ -0,0 +1,3768 @@
 +/*
 + * Core code for QEMU Intel I225/I226 (igc) emulation
 + *
@@ -687,6 +687,7 @@ index 0000000..be91cb7
 +    IGC_PCIE_PHY_DELAY = 0x12554 >> 2,
 +};
 +
++#define IGC_EITR_NS_RES             256
 +#define IGC_CTRL_DEV_RST            BIT(29)
 +#define IGC_STATUS_SPEED_2500       BIT(22)
 +#define IGC_EECD_FLASH_DETECTED     BIT(19)
@@ -835,7 +836,11 @@ index 0000000..be91cb7
 +    for (i = 0; i < IGC_INTR_NUM; i++) {
 +        core->eitr[i].core = core;
 +        core->eitr[i].delay_reg = EITR0 + i;
-+        core->eitr[i].delay_resolution_ns = E1000_INTR_DELAY_NS_RES;
++        /*
++         * EITR holds the interval in bits 14:2, in 1.024 us steps, so the raw
++         * register value counts 256 ns (Linux igc: 648 = ~6000 ints/s).
++         */
++        core->eitr[i].delay_resolution_ns = IGC_EITR_NS_RES;
 +    }
 +
 +    if (!create) {
@@ -4477,7 +4482,7 @@ index 0000000..99479a2
 +
 +#endif
 diff --git a/hw/net/meson.build b/hw/net/meson.build
-index 1a98308..9aee843 100644
+index 3b2c871..72221b5 100644
 --- a/hw/net/meson.build
 +++ b/hw/net/meson.build
 @@ -14,6 +14,7 @@ system_ss.add(when: 'CONFIG_I219_PCI', if_true: files('net_tx_pkt.c', 'net_rx_pk
@@ -4486,13 +4491,13 @@ index 1a98308..9aee843 100644
  system_ss.add(when: 'CONFIG_IGB_PCI_EXPRESS', if_true: files('igb.c', 'igbvf.c', 'igb_core.c'))
 +system_ss.add(when: 'CONFIG_IGC_PCI_EXPRESS', if_true: files('igc.c', 'igc_core.c'))
  system_ss.add(when: 'CONFIG_RTL8139_PCI', if_true: files('rtl8139.c'))
+ system_ss.add(when: 'CONFIG_RTL8168_PCI_EXPRESS', if_true: files('rtl8168.c'))
  system_ss.add(when: 'CONFIG_TULIP', if_true: files('tulip.c'))
- system_ss.add(when: 'CONFIG_VMXNET3_PCI', if_true: files('net_tx_pkt.c', 'net_rx_pkt.c'))
 diff --git a/hw/net/trace-events b/hw/net/trace-events
-index ef260ca..f269650 100644
+index cfd98ac..408a490 100644
 --- a/hw/net/trace-events
 +++ b/hw/net/trace-events
-@@ -301,6 +301,10 @@ igb_set_vfmailbox(uint32_t vf_num, uint32_t val) "VFMailbox[%d]: 0x%x"
+@@ -317,6 +317,10 @@ igb_set_vfmailbox(uint32_t vf_num, uint32_t val) "VFMailbox[%d]: 0x%x"
  
  igb_wrn_rx_desc_modes_not_supp(int desc_type) "Not supported descriptor type: %d"
  
