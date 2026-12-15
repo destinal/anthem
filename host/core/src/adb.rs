@@ -329,11 +329,13 @@ impl Connection {
         Ok(Connection(Arc::new(Users(shared))))
     }
 
-    /// To a running machine's adb daemon: through its console, unless ANTHEM_ADB_VIA in the
-    /// environment names the other way ("network"; see `to_via`).
+    /// To a running machine's adb daemon: through its console (over the guest's network for a machine with
+    /// iommu=on), unless ANTHEM_ADB_VIA in the environment names a way ("console" or "network"; see `to_via`).
     pub fn to(m: &Machine) -> Result<Connection> {
         let via = std::env::var("ANTHEM_ADB_VIA").unwrap_or_default();
-        Connection::to_via(m, if via.is_empty() { VIA_CONSOLE } else { &via })
+        // (iommu=on: no VirtIO console in the guest, see qemu::iommu_conflicts)
+        let usual = if crate::settings::on(m.settings(), "iommu") { VIA_NETWORK } else { VIA_CONSOLE };
+        Connection::to_via(m, if via.is_empty() { usual } else { &via })
     }
 
     /// To a running machine's adb daemon by one of its two ways:

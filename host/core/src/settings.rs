@@ -327,7 +327,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "IOMMU (VT-d)",
         kind: Kind::OnOff,
         default: OFF,
-        help: "An Intel IOMMU (VT-d) in front of the PCI devices, for Apple drivers that need DMA remapping. Experimental: the stick has to be built for it (M27_VTD), and macOS must take the IOMMU on as its system mapper.",
+        help: "Experimental, for testing in QEMU only. An Intel IOMMU (VT-d) in front of the PCI devices, which macOS then uses for every device: Apple's own Aquantia and Broadcom network drivers need that (Anathema's AnathemaAQ and AnathemaBGE do not). The stick is built for it (M27_VTD). Apple's VirtIO driver panics under VT-d, so the machine must have no VirtIO device: disk_bus=nvme sound=off input=usb gpu=std, a nic other than virtio, no shared folder; adb goes over the guest's network (network=user).",
         needs: &[("on", Need::Driver("a stick built with M27_VTD=1"))],
     },
     Setting {

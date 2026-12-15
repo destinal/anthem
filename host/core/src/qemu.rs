@@ -133,6 +133,34 @@ fn commas(text: &str) -> String {
     text.replace(',', ",,")
 }
 
+/// With iommu=on: the settings that would give the guest a VirtIO device, each as the `key=value` that avoids it.
+pub fn iommu_conflicts(s: &serde_json::Value) -> Vec<&'static str> {
+    let text = |k: &str| settings::text(s, k);
+    let mut fix = Vec::new();
+    if text("disk_bus") == "virtio" {
+        fix.push("disk_bus=nvme");
+    }
+    if text("nic") == "virtio" {
+        fix.push("nic=e1000e");
+    }
+    if text("sound") == "virtio" {
+        fix.push("sound=off");
+    }
+    if text("input").starts_with("virtio") {
+        fix.push("input=usb");
+    }
+    if text("gpu") == "virtio" {
+        fix.push("gpu=std");
+    }
+    if !text("share").is_empty() {
+        fix.push("share=");
+    }
+    if settings::on(s, "vsock") {
+        fix.push("vsock=off");
+    }
+    fix
+}
+
 pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     let s = m.settings();
     let text = |k: &str| settings::text(s, k);
@@ -164,6 +192,19 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
                 bail!("{why} needs the program virtiofsd (Debian and Arch: the package virtiofsd)")
             }
             _ => {}
+        }
+    }
+    // Apple's AppleVirtIO panics in start() under a system mapper (VT-d), whatever the device: no VirtIO at all then
+    if on("iommu") {
+        let virtio = iommu_conflicts(s);
+        if !virtio.is_empty() {
+            bail!(
+                "iommu=on does not go with VirtIO devices: Apple's VirtIO driver panics under VT-d. Set {} (adb then goes over the guest's network)",
+                virtio.join(" ")
+            );
+        }
+        if on("adb") && text("network") != "user" {
+            bail!("iommu=on leaves the VirtIO adb console out, so adb needs the guest's network: set network=user, or adb=off");
         }
     }
     if blob && !rw("/dev/udmabuf") {
@@ -230,8 +271,13 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     if on("adb") {
         // (a stock QEMU: the legacy device without MSI-X, see the top of this file)
         let legacy = if own { "" } else { ",disable-modern=on,disable-legacy=off,vectors=0" };
-        add(&["-device", &format!("virtio-serial-pci,id=vser{legacy}")]);
-        add(&["-chardev", &ends.get("adb").qemu_chardev_server("adb"), "-device", "virtconsole,bus=vser.0,chardev=adb,name=adb"]);
+        add(&["-chardev", &ends.get("adb").qemu_chardev_server("adb")]);
+        // (with an IOMMU the console is left out, see iommu_conflicts: the run's end of it then just waits, and adb
+        // goes over the guest's network, adb::Connection::to)
+        if !iommu {
+            add(&["-device", &format!("virtio-serial-pci,id=vser{legacy}")]);
+            add(&["-device", "virtconsole,bus=vser.0,chardev=adb,name=adb"]);
+        }
     }
     if on("gdb") {
         add(&["-gdb", &sock(ends, "gdb")]);
@@ -346,6 +392,17 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_iommu_goes_with_no_virtio_device() {
+        use serde_json::json;
+        // a machine as created: VirtIO disk, network card and sound
+        assert_eq!(iommu_conflicts(&json!({})), ["disk_bus=nvme", "nic=e1000e", "sound=off"]);
+        let all = json!({"disk_bus": "virtio", "nic": "virtio", "sound": "virtio", "input": "virtio-mouse", "gpu": "virtio", "share": "/tmp", "vsock": "on"});
+        assert_eq!(iommu_conflicts(&all), ["disk_bus=nvme", "nic=e1000e", "sound=off", "input=usb", "gpu=std", "share=", "vsock=off"]);
+        let none = json!({"disk_bus": "nvme", "nic": "aqc107", "sound": "off", "input": "usb", "gpu": "std"});
+        assert!(iommu_conflicts(&none).is_empty());
+    }
 
     #[test]
     fn words() {

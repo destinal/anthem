@@ -176,6 +176,7 @@ pub fn describe() -> Value {
         "framebuffer": step.contains("M27_FB"),
         "virtio_gpu": e.checkout.join("tools/m27/kext/AnathemaFB/hw_virtio.cpp").is_file(),
         "extra_kexts": step.contains("M27_KC_EXTRA_ROOTS"),
+        "vtd": step.contains("M27_VTD"),
     });
     let mut missing = Vec::new();
     if step.is_empty() {
@@ -340,6 +341,10 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
     }
     if settings::text(m.settings(), "gpu") == "virtio" && d["can"]["virtio_gpu"] == false {
         bail!("gpu=virtio needs AnathemaFB's virtio-gpu backend, which this Anathema checkout ({}) does not have", e.checkout.display());
+    }
+    if settings::on(m.settings(), "iommu") && d["can"]["vtd"] == false {
+        // (its stick would boot with dart=0, and macOS would leave the IOMMU unused without a word)
+        bail!("iommu=on needs a stick built for VT-d (M27_VTD), which this Anathema checkout ({}) does not have", e.checkout.display());
     }
     if m.running() {
         bail!("switch the machine off first: its stick is read while it starts");
