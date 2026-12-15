@@ -116,7 +116,9 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
                     let _ = writeln!(f, "{v}");
                 }
             };
-            let only = args.iter().skip(2).find(|a| !a.starts_with("--") && !a.contains('=') && value(args, "--until") != Some(a) && value(args, "--progress") != Some(a)).map(String::as_str);
+            // (the step named: the word after "run" that is neither an option nor an option's value)
+            let given = |a: &&String| [value(args, "--until"), value(args, "--progress")].contains(&Some(a.as_str()));
+            let only = args.iter().filter(|a| !a.starts_with("--") && !a.contains('=') && !given(a)).nth(2).map(String::as_str);
             let until = value(args, "--until");
             let kinds = args.iter().find_map(|a| a.strip_prefix("kinds=")).unwrap_or("desktop");
             let tty = std::io::stdout().is_terminal();

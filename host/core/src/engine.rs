@@ -111,6 +111,9 @@ fn exported(config: &str, key: &str, work: &Path) -> Option<PathBuf> {
 /// engine of; without it, the one the checkout itself is for, else the usual one (versions::default).
 pub fn set(changes: &Value) -> Result<Version> {
     let Some(changes) = changes.as_object() else { bail!("the engine is set with KEY=PATH: checkout, work, kdk, sdk") };
+    if changes.keys().all(|k| k == "macos") {
+        bail!("the engine is set with checkout=, work=, kdk= or sdk=; macos= only says of which version");
+    }
     let full = |v: &Value| -> Result<PathBuf> {
         let p = path_of(v);
         std::fs::canonicalize(&p).with_context(|| format!("there is no {}", p.display()))

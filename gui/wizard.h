@@ -629,7 +629,7 @@ public:
     }
 
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
-    // "engine fetch|own", "checkout FOLDER", "work FOLDER", "installer download|own", "dmg FILE", "kinds KIND",
+    // "engine fetch|own", "checkout FOLDER", "work FOLDER", "installer download|own", "dmg FILE", "kdk FILE", "kinds KIND",
     // "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
     // "macos BUILD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
     void play(const QString &what, const QString &arg)
@@ -666,6 +666,10 @@ public:
         else if (what == "dmg") {
             dmgEdit->setText(arg);
             useInstaller();
+        } else if (what == "kdk") {
+            kdkOwn->setChecked(true);
+            kdkEdit->setText(arg);
+            useFile(QStringLiteral("kdk"), arg, &kdkUsed);
         } else if (what == "kinds")
             kinds->setCurrentIndex(qMax(0, kinds->findData(arg)));
         else if (what == "start")
@@ -737,15 +741,17 @@ private:
         macos = build;
         plan = QJsonObject();
         engine = QJsonObject();
-        for (QLineEdit *e : {checkoutEdit, workEdit, dmgEdit}) {
+        for (QLineEdit *e : {checkoutEdit, workEdit, dmgEdit, kdkEdit}) {
             e->clear();
             e->setModified(false);
         }
         engineFetch->setChecked(true);
         dmgFetch->setChecked(true);
         engineError.clear();
-        dmgError.clear();
+        fileErrors.clear();
         dmgUsed.clear();
+        kdkUsed.clear();
+        kdkOwn->setChecked(false);
         startError.clear();
         madeId.clear();
         madeName.clear();
@@ -1420,6 +1426,16 @@ private:
         dmgFound = wrapped();
         dmgFound->setContentsMargins(26, 4, 0, 0);
         dv->addWidget(dmgFound);
+        kdkOwn = new QCheckBox(tr("I have its Kernel Debug Kit"));
+        dv->addSpacing(4);
+        dv->addWidget(kdkOwn);
+        kdkRow = picker(&kdkEdit, tr("The Kernel Debug Kit's image"), false, tr("Kernel Debug Kit (*.dmg);;All files (*)"),
+                        [this] { useFile(QStringLiteral("kdk"), kdkEdit->text().trimmed(), &kdkUsed); });
+        dv->addWidget(kdkRow);
+        kdkFound = wrapped();
+        kdkFound->setContentsMargins(26, 4, 0, 0);
+        dv->addWidget(kdkFound);
+        connect(kdkOwn, &QCheckBox::clicked, this, [this] { drawHave(); });
         dmgWrong = wrapped();
         dv->addWidget(dmgWrong);
         auto *dg = new QButtonGroup(d);
@@ -1475,20 +1491,22 @@ private:
         });
     }
 
-    void useInstaller()
+    void useInstaller() { useFile(QStringLiteral("installer"), dmgEdit->text().trimmed(), &dmgUsed); }
+
+    // A file the user has, in place of the download of it: what it is, as the library names it
+    void useFile(const QString &what, const QString &file, QString *used)
     {
-        const QString file = dmgEdit->text().trimmed();
         if (file.isEmpty())
             return;
-        const QByteArray j = QJsonDocument(QJsonObject{{"installer", file}}).toJson(QJsonDocument::Compact);
+        const QByteArray j = QJsonDocument(QJsonObject{{what, file}}).toJson(QJsonDocument::Compact);
         haveBusy = true;
         foot();
         const QByteArray m = mac();
-        async(this, [j, m] { return take(anthem_setup_use_json(m.constData(), j.constData())); }, [this, file](const QJsonObject &r) {
+        async(this, [j, m] { return take(anthem_setup_use_json(m.constData(), j.constData())); }, [this, what, file, used](const QJsonObject &r) {
             haveBusy = false;
-            dmgError = r["ok"].toBool() ? QString() : r["error"].toString();
+            r["ok"].toBool() ? void(fileErrors.remove(what)) : void(fileErrors[what] = r["error"].toString());
             if (r["ok"].toBool()) {
-                dmgUsed = file;
+                *used = file;
                 plan = r;
                 job.setPlan(plan["steps"].toArray());
             }
@@ -1539,8 +1557,17 @@ private:
             here = here || (s.toObject()["id"].toString() == "installer" && s.toObject()["state"].toString() == "done");
         dmgFound->setText(!dmgUsed.isEmpty() ? tr("Used: %1").arg(shortPath(dmgUsed)) : here ? tr("It is here already.") : QString());
         dmgFound->setVisible(!dmgFound->text().isEmpty());
-        dmgWrong->setText(dmgError);
-        dmgWrong->setVisible(dmgOwn->isChecked() && !dmgError.isEmpty());
+        // (asked only while the kit is still to come)
+        bool kdkHere = false;
+        for (const auto &s : plan["steps"].toArray())
+            kdkHere = kdkHere || (s.toObject()["id"].toString() == "kdk" && s.toObject()["state"].toString() == "done");
+        kdkOwn->setText(version.isEmpty() ? tr("I have its Kernel Debug Kit") : tr("I have Apple's Kernel Debug Kit %1").arg(version["kdk"].toString()));
+        kdkOwn->setVisible(!kdkHere);
+        kdkRow->setVisible(!kdkHere && kdkOwn->isChecked());
+        kdkFound->setText(tr("Used: %1").arg(shortPath(kdkUsed)));
+        kdkFound->setVisible(!kdkHere && !kdkUsed.isEmpty());
+        dmgWrong->setText(fileErrors.values().join('\n'));
+        dmgWrong->setVisible(!fileErrors.isEmpty());
         tint(dmgWrong, "stop");
     }
 
@@ -2186,10 +2213,13 @@ private:
     bool hostAsked = false;
     // step 2
     QRadioButton *engineFetch, *engineOwn, *dmgFetch, *dmgOwn;
-    QLineEdit *checkoutEdit, *workEdit, *dmgEdit;
-    QWidget *checkoutRow, *workRow, *dmgRow;
+    QCheckBox *kdkOwn;
+    QLineEdit *checkoutEdit, *workEdit, *dmgEdit, *kdkEdit;
+    QWidget *checkoutRow, *workRow, *dmgRow, *kdkRow;
+    QLabel *kdkFound;
     QLabel *engineFetchNote, *workNote, *engineFound, *engineWrong, *dmgFound, *dmgWrong;
-    QString engineError, dmgError, dmgUsed;
+    QString engineError, dmgUsed, kdkUsed;
+    QMap<QString, QString> fileErrors;      // what was wrong with a file named, by what it was to be
     // step 3
     QLabel *buildTitle, *allLeft, *nowTitle, *nowAbout, *nowTimes, *progressLeft, *nowNote;
     QVBoxLayout *stepsLayout;
