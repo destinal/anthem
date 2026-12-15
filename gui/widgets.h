@@ -310,6 +310,14 @@ public:
             update();
         }
     }
+    // A laptop's lid: closed, the picture is in the dark (it is still the machine's, and takes the pointer and keys)
+    void setShut(bool on)
+    {
+        if (on != shut) {
+            shut = on;
+            update();
+        }
+    }
     // the point of the widget at x, y from 0 to 1 across the picture (the selftest's hand)
     QPointF pictureAt(double x, double y) const
     {
@@ -457,6 +465,11 @@ protected:
         const double f = r.width() / img.width();
         p.setRenderHint(QPainter::SmoothPixmapTransform, qAbs(f - qRound(f)) > 0.01);
         p.drawImage(r, img);
+        if (shut) {
+            p.fillRect(r, QColor(0, 0, 0, 190));
+            p.setPen(QColor(200, 200, 205));
+            p.drawText(QRectF(visibleRegion().boundingRect()) & r, Qt::AlignCenter, tr("The lid is closed"));
+        }
         if (hasFocus()) {       // the keys go to the guest: a line around the picture, where there is room for one
             p.setPen(QPen(palette().color(QPalette::Highlight), 2));
             p.setBrush(Qt::NoBrush);
@@ -695,6 +708,7 @@ private:
     int buttons = 0;                    // the buttons held in the guest (1 left, 2 middle, 4 right)
     QPoint pointerAt;                   // where the guest's pointer was put last, in its pixels
     QList<QPair<int, int>> held;        // the keys held in the guest: (evdev, keysym)
+    bool shut = false;                  // the machine's lid is closed (setShut)
     bool hidden = false;                // this computer's pointer is hidden (it is over the picture)
     bool trace = false;                 // what is sent to the guest is said on standard error
     bool desktopKeys = false;           // the window system gives us the desktop's own shortcuts too
