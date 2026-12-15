@@ -308,6 +308,15 @@ pub const CATALOGUE: &[Setting] = &[
         needs: &[],
     },
     Setting {
+        key: "iommu",
+        group: "Hardware",
+        label: "IOMMU (VT-d)",
+        kind: Kind::OnOff,
+        default: OFF,
+        help: "An Intel IOMMU (VT-d) in front of the PCI devices, for Apple drivers that need DMA remapping. Experimental: the stick has to be built for it (M27_VTD), and macOS must take the IOMMU on as its system mapper.",
+        needs: &[("on", Need::Driver("a stick built with M27_VTD=1"))],
+    },
+    Setting {
         key: "pvpanic",
         group: "Debugging",
         label: "Kernel panics reported to QEMU",

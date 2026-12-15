@@ -228,6 +228,10 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
     // the name is the pipeline's, a desktop needs them as well), Ethernet, every processor
     let mut env =
         vec![("M27_KEXT_LINUX", "1".to_string()), ("M27_HEADLESS", "1".into()), ("M27_NET", "1".into()), ("M27_CPUS", "0".into())];
+    if settings::text(set, "iommu") == "on" {
+        // VT-d instead of dart=0: the stick keeps the DMAR table visible (experimental)
+        env.push(("M27_VTD", "1".into()));
+    }
     if settings::text(set, "gpu") == "virtio" {
         // AnathemaFB takes the display over (anfb=1), which its virtio-gpu backend needs
         env.push(("M27_FB", "1".into()));

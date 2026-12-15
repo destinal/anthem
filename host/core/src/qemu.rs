@@ -174,11 +174,27 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     let mut a: Vec<String> = Vec::new();
     let mut add = |words: &[&str]| a.extend(words.iter().map(|w| w.to_string()));
     add(&["-name", &commas(&format!("anthem: {}", m.name()))]);
-    add(&["-machine", &format!("q35,accel=kvm,sata=off{}", if memfd { ",memory-backend=mem" } else { "" })]);
+    let iommu = on("iommu");
+    // an IOMMU with interrupt remapping needs the I/O APIC in QEMU, not in KVM (kernel-irqchip=split)
+    add(&[
+        "-machine",
+        &format!(
+            "q35,accel=kvm,sata=off{}{}",
+            if memfd { ",memory-backend=mem" } else { "" },
+            if iommu { ",kernel-irqchip=split" } else { "" }
+        ),
+    ]);
     add(&["-cpu", &text("cpu"), "-m", &memory, "-smp", &text("cpus")]);
     if memfd {
         // guest RAM in a shared memfd: vhost-user (the shared folder) maps it, and virtio-gpu blobs reach it through udmabuf
         add(&["-object", &format!("memory-backend-memfd,id=mem,size={memory},share=on")]);
+    }
+
+    // The IOMMU must be created before any PCI device it translates, so it comes first. Without an IOMMU, Apple
+    // drivers that map a multi-page buffer as one device range (AppleEthernetAquantiaAqtion, AppleBCM5701Ethernet)
+    // move the wrong memory; with it, AppleVTD can give them contiguous device addresses (M27_VTD sticks).
+    if iommu {
+        add(&["-device", "intel-iommu,intremap=on,device-iotlb=off"]);
     }
 
     // ---- the display, and the sockets it is shown through
