@@ -25,6 +25,9 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
   emulated Wi-Fi card, sound, a shared folder (virtio-fs), vsock, pvpanic and what happens on a kernel panic, QEMU's
   gdb stub, extra QEMU arguments. What a setting needs inside the guest is done by Anthem after each start (the
   shared folder mounted, vsock's buffer set): `status` shows it under "guest".
+- **A laptop** (`laptop=on`, seen on 2026-12-15): a battery, a power adapter, a lid, a sleep button, a screen whose
+  brightness macOS sets and a touchpad, changed while the machine runs from its Laptop page or with `anthem laptop`.
+  See "A laptop" below for what macOS does with them.
 - **Into the guest**, with no adb program and no network needed: `anthem adb ID` (a root shell, or a command with
   its exit status), `push`, `pull`, `ls`, `console` (the kernel's serial console), `wait ID adb|off|panic`. The
   stock `adb` works beside it on the machine's port. There is no authentication: the port is on 127.0.0.1 only.
@@ -53,7 +56,7 @@ simulated network failed in the one try made. The pointer reaches the first disp
 relative mouse and the pointer is grabbed.
 
 - **The window** (`gui/`, Qt 6 Widgets): the machines on the left; the chosen one's Overview, Screen (the live
-  display, with keyboard and mouse), Settings (made from the same catalogue as `anthem settings`) and Logs; a window
+  display, with keyboard and mouse), Laptop (for one with `laptop=on`), Settings (made from the same catalogue as `anthem settings`) and Logs; a window
   per machine; a New machine dialog. Seen on X11; not tried on Wayland. The wheel does not scroll in the guest yet.
   Set-up has a page of its own there: the steps with their times, a progress bar with an estimate, what the steps
   say, each licence to read with the agreement to type, stop and go on. It runs as a job that goes on when the
@@ -101,6 +104,34 @@ Two displays on a VirtIO GPU need another stick, which the engine builds:
     anthem set desktop gpu=virtio displays=2
     anthem stick desktop build
     anthem start desktop
+
+### A laptop
+
+    anthem set desktop laptop=on gpu=virtio
+    anthem stick desktop build               # Anathema's laptop drivers (M27_LAPTOP), in a checkout that has them
+    anthem start desktop
+    anthem laptop desktop                    # how it is: charge, adapter, lid, brightness (--json for a program)
+    anthem laptop desktop charge=5 ac=off    # 5 % left, unplugged
+    anthem laptop desktop lid=closed brightness=40
+    anthem laptop desktop auto=on speed=60   # drains and charges by itself, an hour in a minute
+    anthem laptop desktop brightness-up      # a key; also brightness-down, sleep, power, tap, tap2 (a right click)
+
+What it is left with is what it starts with the next time. It needs a QEMU with the laptop devices, which
+build.sh makes: any other is refused at the start, with what it lacks. `laptop_battery`, `laptop_lid`, `laptop_backlight` and `laptop_touchpad` leave a part
+out; `battery_design`, `battery_full` and `battery_cycles` say how worn the battery is.
+
+What macOS 27.3 does with it today:
+
+- The charge, the adapter and the lid show within a second or two, the time left after one to two minutes on
+  battery. It is right at any `speed`: the battery then tells macOS that it gives so many times as much power.
+- On battery macOS does not believe a charge that goes up. Anthem therefore plugs the adapter in for a quarter of a
+  second after such a change, and macOS estimates the time left anew.
+- The brightness keys work; the slider in System Settings and Control Centre does not reach the screen. The
+  brightness is 0 while the display sleeps ("display off").
+- Closing the lid is noticed and does not put macOS to sleep; the sleep and power buttons do nothing yet.
+- A battery that was taken out stays in the menu bar with its last charge.
+- The touchpad moves the pointer, clicks and scrolls as a mouse would. macOS does not see a trackpad: no gestures
+  with more fingers.
 
 `anthem help` lists every command; `anthem settings` every setting with what it needs.
 

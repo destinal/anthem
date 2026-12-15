@@ -261,6 +261,8 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     }
     // what the settings ask to be done inside the guest, each time it has started (guest.rs)
     crate::guest::watch(m, adb_stop.clone());
+    // a laptop's state written down as it changes, and its charge moving (laptop.rs)
+    crate::laptop::watch(m, ends.get(crate::laptop::MONITOR), adb_stop.clone());
     let mine = ends.get("run-qmp");
     let mut monitor: Option<Qmp> = None;
     let mut state = json!({"started": started, "qemu_pid": qemu.id(), "own_qemu": plan.own, "displays": plan.vnc, "status": "starting"});

@@ -288,6 +288,7 @@ public:
 
         buildOverview();
         buildScreen();
+        buildLaptop();
         buildPanes();
         buildSettings();
         buildLogs();
@@ -343,7 +344,7 @@ public:
     void showTab(const QString &name)       // (by its name, whatever the tabs' order)
     {
         for (int i = 0; i < tabs->count(); i++)
-            if (!tabs->tabText(i).compare(name, Qt::CaseInsensitive))
+            if (tabs->isTabVisible(i) && !tabs->tabText(i).compare(name, Qt::CaseInsensitive))
                 tabs->setCurrentIndex(i);
     }
     // the tests' hooks
@@ -395,6 +396,11 @@ public:
         if (!filesPage)
             return;
         what == "connect" ? filesPage->connectAsked() : (void)filesPage->play(what, arg);
+    }
+    void playLaptop(const QString &what, const QString &arg)     // (laptop.h)
+    {
+        if (laptopPane)
+            laptopPane->play(what, arg);
     }
     void playWizard(const QString &what, const QString &arg) { wiz->play(what, arg); }
     void playNew() { newAct->trigger(); }
@@ -658,6 +664,8 @@ private:
                 static_cast<AdbPage *>(adbShells->widget(i))->setRunning(state.on);
         if (filesPage)
             filesPage->setRunning(state.on);
+        if (!s.isEmpty() || current.isEmpty())
+            tabs->setTabVisible(tabs->indexOf(laptopTab), s["laptop"].isObject());
         if (inTab) {
             inTab->setStatus(s, state);
             screenChooser->follow();
@@ -715,6 +723,19 @@ private:
         screenLead->setText(here ? tr("%1 gives the keyboard back.").arg(ScreenView::wayOut()) : tr("Click the screen to type into it."));
     }
 
+    // ---- Laptop
+
+    // A laptop's battery, lid and the rest (laptop.h): a tab that is there only for a machine with laptop mode,
+    // made when it first comes to the front
+    void buildLaptop()
+    {
+        laptopTab = new QWidget;
+        laptopHolder = new QVBoxLayout(laptopTab);
+        laptopHolder->setContentsMargins(0, 0, 0, 0);
+        tabs->addTab(laptopTab, tr("Laptop"));
+        tabs->setTabVisible(tabs->indexOf(laptopTab), false);
+    }
+
     // ---- Console, adb, Files
 
     // The machine window's panes as tabs here, for the marked machine: the kernel's console, a root shell
@@ -736,7 +757,7 @@ private:
     }
     void dropPanes()
     {
-        for (QVBoxLayout *l : {consoleHolder, adbHolder, filesHolder})
+        for (QVBoxLayout *l : {consoleHolder, adbHolder, filesHolder, laptopHolder})
             while (QLayoutItem *it = l->takeAt(0)) {
                 delete it->widget();
                 delete it;
@@ -745,6 +766,7 @@ private:
         adbPage = nullptr;
         adbShells = nullptr;
         filesPage = nullptr;
+        laptopPane = nullptr;
         adbKnown = false;
     }
     // whether the marked machine has adb (asked once for a machine)
@@ -770,7 +792,10 @@ private:
     }
     void loadPanes(QWidget *w)
     {
-        if (w == consoleTab) {
+        if (w == laptopTab) {
+            if (!laptopPane)
+                laptopHolder->addWidget(laptopPane = new LaptopPane(current));
+        } else if (w == consoleTab) {
             if (!consolePage) {
                 consolePage = new SerialPage(current, QStringLiteral("console"));
                 consolePage->terminal->setRunning(state.on);
@@ -967,6 +992,9 @@ private:
     AdbPage *adbPage = nullptr;
     QTabWidget *adbShells = nullptr;        // the adb tab's shells: the first, and those added
     FilesPage *filesPage = nullptr;
+    QWidget *laptopTab;
+    QVBoxLayout *laptopHolder;
+    LaptopPane *laptopPane = nullptr;       // (as the pages above: once its tab was in front)
     int shellCount = 0;
     bool adbKnown = false, adbThere = false;
     ScreenPane *inTab = nullptr;            // the Screen tab's content, while the tab is in front
@@ -1302,6 +1330,8 @@ int main(int argc, char **argv)
             m.playTerm(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "files")       // the Files tab: "files connect", "files remote FOLDER", "files select NAME" ... (files.h)
             m.playFiles(arg.section(' ', 0, 0), arg.section(' ', 1));
+        else if (what == "laptop")      // the Laptop tab: "laptop drag charge 80 20", "laptop lid", "laptop press Sleep" ... (laptop.h)
+            m.playLaptop(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "wizard")      // "wizard begin", "wizard next", "wizard start", "wizard agree TEXT" ... (wizard::Page::play)
             m.playWizard(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "new")         // the dialog for a new machine, as from the menu (it stays in front: grabmodal, press)

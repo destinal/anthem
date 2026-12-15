@@ -33,6 +33,8 @@ The first point Anthem at what they have. The second are taken through it by a w
 2. **Reaching the guest** (built): adb through the VirtIO console served by the run itself (scribbler's adb link
    and adb client: shell, push, pull, ls), a terminal on the kernel's console, waiting for a state
    (`anthem wait ID adb|off|panic`), and what settings need done inside the guest after each start (guest.rs).
+   Devices whose state changes while the guest runs (a laptop's battery, lid ...: laptop.rs): QEMU holds the state,
+   every program changes it there, and the machine's run writes down what it is, for the windows and the next start.
 3. **This computer** (built, `anthem doctor`): KVM and its permissions, the processor, memory, disk space, QEMU and
    whether it is Anthem's own, firmware, virtiofsd, /dev/udmabuf, /dev/vhost-vsock, the IOMMU for PCI passthrough.
 4. **The window**: Qt Widgets on the library through a C interface, as scribbler's. The list of machines on the

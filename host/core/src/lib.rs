@@ -10,6 +10,7 @@ pub mod engine;
 pub mod glob;
 pub mod guest;
 pub mod jsonfmt;
+pub mod laptop;
 pub mod machine;
 pub mod paths;
 pub mod qemu;

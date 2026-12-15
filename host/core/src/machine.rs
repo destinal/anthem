@@ -8,6 +8,7 @@
 //! - `macos.json`: which build of macOS its guest said it is when it last ran (versions.rs);
 //! - `run.lock`, `run.owner`: held by its run while it is switched on (runner.rs);
 //! - `console.hold`, `console.holder`: which program has the kernel's console in a terminal (term.rs);
+//! - `laptop.json`: the battery's charge, the lid and the rest a laptop was left with (laptop.rs);
 //! - `run/`: the sockets and logs of a run (qmp.sock, vnc.sock, serial.sock and serial.log,
 //!   adb.sock, qemu.err; adb-link.json and adb-link.log, how its adb line is: adblink.rs), made
 //!   anew at each start. Elsewhere when its path would be too long for a socket (`run_dir`).
@@ -539,6 +540,9 @@ impl Machine {
         }
         if settings::on(set, "vsock") {
             v["vsock_cid"] = self.meta["vsock_cid"].clone();
+        }
+        if let Some(l) = crate::laptop::seen(self) {
+            v["laptop"] = l;
         }
         if state != "off" {
             let ends = self.endpoints();

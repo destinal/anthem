@@ -1,7 +1,8 @@
 // A machine's screen as a part of a window (ScreenPane: the live picture, the choice among its
 // displays, what is said while there is no picture), and the machine's own window (MachineWindow):
 // the screen in its middle and panes around it - the kernel's console, a root shell through adb,
-// the guest's files beside this computer's, the logs, the machine's state - each of which can be
+// the guest's files beside this computer's, the logs, the machine's state, a laptop's battery and lid
+// (laptop.h) - each of which can be
 // shown, hidden, put elsewhere, made a tab of another or a window of its own. Three arrangements
 // come with the program, any other can be saved under a name, and each machine's window comes
 // back as it was left (window-layout.json in the machine's folder). A small toolbar: Start, Pause,
@@ -18,6 +19,7 @@
 #include "terminal.h"
 #include "files.h"
 #include "logview.h"
+#include "laptop.h"
 
 // The screen of one machine: one of its displays at a time (ScreenView), in a frame that scrolls
 // where the picture is shown larger than there is room for.
@@ -46,6 +48,12 @@ public:
         screen->setZoom(z);
     }
     double zoomNow() const { return zoom; }
+    // the machine's lid is closed
+    void setShut(bool on)
+    {
+        shut = on;
+        screen->setShut(on);
+    }
 
     // the display of that number (its place in the status's run.displays) in front
     void setDisplay(int n)
@@ -63,6 +71,7 @@ public:
     {
         on = st.on;
         say();
+        setShut(st.on && status["laptop"].toObject()["lid"] == "closed");
         QStringList now;
         for (const auto &v : status["run"].toObject()["displays"].toArray())
             now << v.toString();
@@ -86,6 +95,7 @@ private:
         delete takeWidget();
         screen = new ScreenView(id, n);
         screen->setZoom(zoom);
+        screen->setShut(shut);
         screen->onKeyboard = [this](bool here) {
             if (onKeyboard)
                 onKeyboard(here);
@@ -102,7 +112,7 @@ private:
     QStringList names;          // the run's displays, as its status names them
     int shownDisplay = 0;
     double zoom = 0;
-    bool on = false;
+    bool on = false, shut = false;
 };
 
 // A box to choose among a machine's displays, kept in step with a ScreenPane; hidden while there is one only
@@ -418,6 +428,8 @@ public:
         custom = QByteArray::fromBase64(kept["custom"].toString().toLatin1());
         if (!kept["geometry"].toString().isEmpty())
             restoreGeometry(QByteArray::fromBase64(kept["geometry"].toString().toLatin1()));
+        isLaptop = first["laptop"].isObject();
+        laptopNew = !kept["laptop"].toBool();
         // (a window not seen before: with everything around the screen - what there is to find is in view)
         chooseLayout(kept["layout"].toString(QStringLiteral("developer")));
 
@@ -429,7 +441,7 @@ public:
 
     ScreenPane *screenPane() const { return pane; }
 
-    // The pane of that name in front: "console", "adb", "files", "logs", "machine", "adb2" ...
+    // The pane of that name in front: "console", "adb", "files", "logs", "machine", "laptop", "adb2" ...
     void showPage(const QString &page)
     {
         QDockWidget *d = byName.value(page);
@@ -448,7 +460,7 @@ public:
     // Of the terminal last in front: "type TEXT" (\r Enter, \e Escape, \cX Ctrl+X), "size" (tell the far end
     // the window's size), "scroll LINES", "attach" / "detach" (the console's buttons), "connect" / "disconnect"
     // (adb's), "newshell" (another shell tab). Of the Files pane: "files WHAT ARG" (files.h; "files connect").
-    // Anything else is done to the screen (ScreenView::play).
+    // "laptop WHAT ARG": the Laptop pane (laptop.h). Anything else is done to the screen (ScreenView::play).
     void play(const QString &what, QString arg)
     {
         TerminalView *t = termOf.value(front);
@@ -513,6 +525,8 @@ public:
                 filesPage->connectAsked();
             else if (filesPage)
                 filesPage->play(arg.section(' ', 0, 0), arg.section(' ', 1));
+        } else if (what == "laptop") {
+            laptopPane->play(arg.section(' ', 0, 0), arg.section(' ', 1));
         } else if (what == "log") {
             if (arg.section(' ', 0, 0) == "choose")
                 logView->choose(arg.section(' ', 1));
@@ -607,6 +621,40 @@ private:
         addPane("logs", tr("Logs"), shell::framed(logView), tr("The kernel's console, QEMU, the last start"));
         machinePane = new MachinePane;
         addPane("machine", tr("Machine"), machinePane, tr("State, adb, sockets"));
+        // a laptop's battery, lid and the rest: there only for a machine with laptop mode (showLaptop)
+        laptopPane = new LaptopPane(id);
+        laptopPane->onLid = [this](bool closed) { pane->setShut(closed && state.on); };
+        addPane("laptop", tr("Laptop"), laptopPane, tr("Battery, power adapter, lid, brightness, touchpad"));
+    }
+
+    // Beside the machine's state, in front of it; or not there at all, for a machine that is no laptop
+    void placeLaptop()
+    {
+        QDockWidget *d = byName["laptop"], *machine = byName["machine"];
+        d->setFloating(false);
+        if (!isLaptop)
+            return d->hide();
+        addDockWidget(Qt::RightDockWidgetArea, d);
+        if (dockWidgetArea(machine) == Qt::RightDockWidgetArea && !machine->isFloating() && !machine->isHidden())
+            tabifyDockWidget(machine, d);
+        d->show();
+        QTimer::singleShot(0, d, [this, d] {
+            resizeDocks({d}, {qBound(300, width() * 26 / 100, 400)}, Qt::Horizontal);
+            d->raise();
+        });
+    }
+    // laptop mode was switched on or off, as the machine's status has it
+    void showLaptop(bool on)
+    {
+        byName["laptop"]->toggleViewAction()->setVisible(on);
+        if (on == isLaptop)
+            return;
+        isLaptop = on;
+        if (layout == "screen")
+            return;
+        const bool was = std::exchange(settled, false);
+        placeLaptop();
+        QTimer::singleShot(400, this, [this, was] { settled = settled || was; });
     }
 
     // One more shell through the adb daemon, in a pane of its own ("adb 2", "adb 3", ...) that can be closed:
@@ -695,6 +743,10 @@ private:
         }
         if (ours(key))
             applyLayout(key);
+        // (an arrangement kept without the Laptop pane, or of a machine that is another kind than this one)
+        else if (!isLaptop || laptopNew)
+            placeLaptop();
+        laptopNew = false;
         layout = key;
         fillLayouts();
         tidySoon();
@@ -726,7 +778,7 @@ private:
             d->setFloating(false);
             removeDockWidget(d);
         }
-        QDockWidget *console = byName["console"], *adb = byName["adb"], *logs = byName["logs"], *files = byName["files"], *machine = byName["machine"];
+        QDockWidget *console = byName["console"], *adb = byName["adb"], *logs = byName["logs"], *files = byName["files"], *machine = byName["machine"], *laptop = byName["laptop"];
         addDockWidget(Qt::BottomDockWidgetArea, console);
         addDockWidget(Qt::BottomDockWidgetArea, adb);
         tabifyDockWidget(console, adb);
@@ -744,7 +796,9 @@ private:
         tabifyDockWidget(files, logs);
         addDockWidget(Qt::RightDockWidgetArea, machine);
         for (QDockWidget *d : std::as_const(panes))
-            d->setVisible(all || (some && d == console));
+            d->setVisible(d != laptop && (all || (some && d == console)));
+        if (all)
+            placeLaptop();
         // (the sizes, and the tab in front, once the panes are in their places)
         QTimer::singleShot(0, this, [this, all, some, console, machine] {
             const int w = width(), h = height();
@@ -831,6 +885,8 @@ private:
         QMenu m(this);
         m.setToolTipsVisible(true);
         for (QDockWidget *d : std::as_const(panes)) {
+            if (!d->toggleViewAction()->isVisible())
+                continue;
             QAction *a = m.addAction(d->windowTitle());
             a->setCheckable(true);
             a->setChecked(d->toggleViewAction()->isChecked());
@@ -914,7 +970,7 @@ private:
         QSaveFile f(layoutFile);
         if (!f.open(QIODevice::WriteOnly))
             return;
-        f.write(QJsonDocument(QJsonObject{{"layout", layout}, {"custom", QString::fromLatin1(custom.toBase64())},
+        f.write(QJsonDocument(QJsonObject{{"layout", layout}, {"laptop", isLaptop}, {"custom", QString::fromLatin1(custom.toBase64())},
                                           {"geometry", QString::fromLatin1(saveGeometry().toBase64())}}).toJson());
         f.commit();
     }
@@ -971,8 +1027,10 @@ private:
             p->setRunning(state.on);
         if (filesPage)
             filesPage->setRunning(state.on);
-        if (known)
+        if (known) {
             machinePane->show(s, state);
+            showLaptop(s["laptop"].isObject());
+        }
         // the state, and a panic's first line beside it
         const QString panic = s["run"].toObject()["panic"].toObject()["line"].toString();
         stateLine->setText(panic.isEmpty() || !state.on ? state.pill : QStringLiteral("%1: %2").arg(state.pill, panic));
@@ -1042,6 +1100,9 @@ private:
     FilesPage *filesPage = nullptr;
     LogView *logView = nullptr;
     MachinePane *machinePane = nullptr;
+    LaptopPane *laptopPane = nullptr;
+    bool isLaptop = false;                      // the machine has laptop mode: that pane is there
+    bool laptopNew = false;                     // ... which the arrangement kept for this machine does not know
     int shellTabs = 0;
     QString front;                              // the pane last come to the front
 

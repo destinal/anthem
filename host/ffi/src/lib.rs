@@ -5,7 +5,7 @@
 //! What changes by itself (the screen) is asked for by a generation counter and copied when it moved.
 
 use anthem_core::machine::{Create, DiskFrom, Machine, Tie};
-use anthem_core::{paths, rfb, settings};
+use anthem_core::{laptop, paths, rfb, settings};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -259,6 +259,41 @@ pub unsafe extern "C" fn anthem_qmp_json(id: *const c_char, command: *const c_ch
         let args = if args.trim().is_empty() { Value::Null } else { serde_json::from_str(&args)? };
         Ok(json!({"value": Machine::open(&id)?.qmp(&command, args)?}))
     })
+}
+
+/// A laptop's state (laptop.rs), {"laptop": {...}}, or null for a machine without laptop mode: as it was last
+/// written down, which is cheap to ask often.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_laptop_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Ok(json!({"laptop": laptop::seen(&Machine::open(&id)?)})))
+}
+
+/// changes_json: {"charge": 42, "ac": "off", "battery": "in", "lid": "closed", "brightness": 70, "auto": "on",
+/// "speed": 10, "press": "sleep"}, any of them. {"laptop": the state after it}.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_laptop_set_json(id: *const c_char, changes_json: *const c_char) -> *mut c_char {
+    let (id, changes) = (text(id), text(changes_json));
+    guarded(move || Ok(json!({"laptop": laptop::set(&Machine::open(&id)?, &parsed(&changes)?)?})))
+}
+
+/// Fingers on the touchpad at one moment: [{"slot": 0, "what": "begin"|"move"|"end", "x": 0.5, "y": 0.5}].
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_laptop_touch_json(id: *const c_char, fingers_json: *const c_char) -> *mut c_char {
+    let (id, fingers) = (text(id), text(fingers_json));
+    guarded(move || laptop::touch(&Machine::open(&id)?, &parsed(&fingers)?).map(|_| json!({})))
 }
 
 // ---- the screen

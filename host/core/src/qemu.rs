@@ -12,6 +12,7 @@
 //! (disk, network, sound, input, GPU, virtio-fs, vsock) need that QEMU, and with a stock one the
 //! adb console is the legacy device without MSI-X, which works there.
 
+use crate::laptop;
 use crate::machine::Machine;
 use crate::paths;
 use crate::qmp::Endpoints;
@@ -128,6 +129,12 @@ pub fn nic_device(nic: &str) -> &'static str {
     }
 }
 
+/// What a QEMU says of its devices (`-device help`).
+fn device_help(program: &Path) -> String {
+    let out = std::process::Command::new(program).args(["-device", "help"]).output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+}
+
 /// QEMU's `-name`, `file=` and such take commas as separators: one in a value is written twice.
 fn commas(text: &str) -> String {
     text.replace(',', ",,")
@@ -165,7 +172,6 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     let s = m.settings();
     let text = |k: &str| settings::text(s, k);
     let on = |k: &str| settings::on(s, k);
-    let sock = |ends: &mut Endpoints, name: &str| ends.get(name).qemu_server();
 
     let chosen = text("qemu");
     let (program, own) = if chosen.is_empty() { paths::qemu()? } else { (PathBuf::from(&chosen), true) };
@@ -176,7 +182,6 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
         bail!("no access to /dev/kvm: add yourself to the group kvm (sudo usermod -aG kvm $USER) and log in again");
     }
     let blob = text("gpu") == "virtio" && on("gpu_blob");
-    let mut virtiofsd = None;
     for (need, why) in settings::needs(s) {
         match need {
             Need::OwnQemu if !own => bail!(
@@ -187,6 +192,17 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
             ),
             Need::VhostVsock if !rw("/dev/vhost-vsock") => {
                 bail!("{why} needs write access to /dev/vhost-vsock (sudo modprobe vhost_vsock; the device belongs to the group kvm)")
+            }
+            Need::LaptopDevices => {
+                let without = laptop::missing(&device_help(&program), &laptop::devices(s));
+                if !without.is_empty() {
+                    bail!(
+                        "{why} needs a QEMU with Anthem's laptop devices, and {} has no {}. Name one that has them with the machine's \
+                         qemu setting or ANTHEM_QEMU, or build Anthem's (build.sh). Without them: laptop=off",
+                        program.display(),
+                        without.join(", ")
+                    );
+                }
             }
             Need::Virtiofsd if paths::helper("virtiofsd").is_none() => {
                 bail!("{why} needs the program virtiofsd (Debian and Arch: the package virtiofsd)")
@@ -213,6 +229,30 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     let (code, vars_from) =
         paths::firmware().ok_or_else(|| anyhow!("no UEFI firmware was found (Debian: the package ovmf; Arch: edk2-ovmf)"))?;
     let vars = m.dir.join("vars.fd");
+    let (args, virtiofsd, vnc) = arguments(m, ends, &program, own, &code, &vars)?;
+    // (the variables are the machine's own from its first start on)
+    if !vars.is_file() {
+        std::fs::copy(&vars_from, &vars)?;
+    }
+    Ok(Plan { program, own, args, virtiofsd, vnc })
+}
+
+/// The command line alone: QEMU's arguments, virtiofsd and its arguments, the VNC sockets' names.
+#[allow(clippy::type_complexity)]
+fn arguments(
+    m: &Machine,
+    ends: &mut Endpoints,
+    program: &Path,
+    own: bool,
+    code: &Path,
+    vars: &Path,
+) -> Result<(Vec<String>, Option<(PathBuf, Vec<String>)>, Vec<String>)> {
+    let s = m.settings();
+    let text = |k: &str| settings::text(s, k);
+    let on = |k: &str| settings::on(s, k);
+    let sock = |ends: &mut Endpoints, name: &str| ends.get(name).qemu_server();
+    let blob = text("gpu") == "virtio" && on("gpu_blob");
+    let mut virtiofsd = None;
     let memory = text("memory");
     let share = text("share");
     let memfd = blob || !share.is_empty();
@@ -267,6 +307,9 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
 
     // ---- control, the kernel's console, adb
     add(&["-qmp", &sock(ends, "qmp"), "-qmp", &sock(ends, "run-qmp"), "-qmp", &sock(ends, "adb-qmp")]);
+    if on("laptop") {
+        add(&["-qmp", &sock(ends, laptop::MONITOR)]);
+    }
     add(&["-chardev", &ends.get("serial").qemu_logged_server("serial", "serial.log"), "-serial", "chardev:serial"]);
     if on("adb") {
         // (a stock QEMU: the legacy device without MSI-X, see the top of this file)
@@ -322,7 +365,7 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
 
     // ---- sound, input
     if text("sound") == "virtio" {
-        add(&["-audiodev", &format!("{},id=a0", audio(&program, &text("audio"))?), "-device", "virtio-sound-pci,audiodev=a0"]);
+        add(&["-audiodev", &format!("{},id=a0", audio(program, &text("audio"))?), "-device", "virtio-sound-pci,audiodev=a0"]);
     }
     match text("input").as_str() {
         "usb" => add(&["-device", "usb-kbd,bus=xhci.0,port=3", "-device", "usb-tablet,bus=xhci.0,port=4"]),
@@ -381,12 +424,11 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
         add(&["-device", &format!("vhost-vsock-pci,guest-cid={}", m.meta["vsock_cid"].as_u64().unwrap_or(3))]);
     }
 
+    // ---- a laptop's battery, lid, touchpad ..., as they were left
+    a.extend(laptop::arguments(s, &laptop::kept(m)));
+
     a.extend(split_words(&text("qemu_args"))?);
-    // (the variables are the machine's own from its first start on)
-    if !vars.is_file() {
-        std::fs::copy(&vars_from, &vars)?;
-    }
-    Ok(Plan { program, own, args: a, virtiofsd, vnc })
+    Ok((a, virtiofsd, vnc))
 }
 
 #[cfg(test)]
@@ -402,6 +444,41 @@ mod tests {
         assert_eq!(iommu_conflicts(&all), ["disk_bus=nvme", "nic=e1000e", "sound=off", "input=usb", "gpu=std", "share=", "vsock=off"]);
         let none = json!({"disk_bus": "nvme", "nic": "aqc107", "sound": "off", "input": "usb", "gpu": "std"});
         assert!(iommu_conflicts(&none).is_empty());
+    }
+
+    /// The command line of a machine as created, word for word as it was before laptop mode: with laptop mode off
+    /// nothing is different, whatever its other settings say.
+    #[test]
+    fn a_machine_that_is_no_laptop() {
+        use serde_json::json;
+        let line = |settings: serde_json::Value| {
+            let dir = PathBuf::from("/w/machines/plain");
+            let m = Machine {
+                id: "plain".into(),
+                dir: dir.clone(),
+                meta: json!({"name": "plain", "adb_net_port": 6567, "settings": settings}),
+            };
+            let mut ends = Endpoints::new(&dir.join("run"));
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd")).unwrap().0
+        };
+        let before = "-name|anthem: plain|-machine|q35,accel=kvm,sata=off|-cpu|Haswell-noTSX,stepping=3|-m|6G|-smp|4|-vga|std|-vnc|unix:vnc.sock|\
+            -display|none|-qmp|unix:qmp.sock,server=on,wait=off|-qmp|unix:run-qmp.sock,server=on,wait=off|-qmp|unix:adb-qmp.sock,server=on,wait=off|\
+            -chardev|socket,id=serial,path=serial.sock,server=on,wait=off,logfile=serial.log|-serial|chardev:serial|\
+            -chardev|socket,id=adb,path=adb.sock,server=on,wait=off|-device|virtio-serial-pci,id=vser|-device|virtconsole,bus=vser.0,chardev=adb,name=adb|\
+            -drive|if=pflash,format=raw,readonly=on,file=/fw/CODE.fd|-drive|if=pflash,format=raw,file=/w/machines/plain/vars.fd|\
+            -device|qemu-xhci,id=xhci|-drive|file=/w/machines/plain/stick.img,format=raw,if=none,id=stick,snapshot=on|\
+            -device|usb-storage,bus=xhci.0,port=1,drive=stick,bootindex=0|\
+            -drive|file=/w/machines/plain/disk.qcow2,format=qcow2,if=none,id=target,snapshot=off|-device|virtio-blk-pci,drive=target|\
+            -nic|none|-netdev|user,id=n0,hostfwd=tcp:127.0.0.1:6567-:5555|-device|virtio-net-pci,netdev=n0|\
+            -audiodev|none,id=a0|-device|virtio-sound-pci,audiodev=a0|-device|usb-kbd,bus=xhci.0,port=3|-device|usb-tablet,bus=xhci.0,port=4|\
+            -device|pvpanic,events=1|-action|panic=pause";
+        assert_eq!(line(json!({})), before.split('|').collect::<Vec<_>>());
+        assert_eq!(line(json!({"laptop": "off", "laptop_lid": "off", "battery_full": 40000, "battery_cycles": 3})), line(json!({})));
+        let laptop = line(json!({"laptop": "on"}));
+        assert!(
+            laptop.contains(&"unix:laptop-qmp.sock,server=on,wait=off".to_string())
+                && laptop.iter().any(|a| a.starts_with("acpi-battery,"))
+        );
     }
 
     #[test]
