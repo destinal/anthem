@@ -62,7 +62,7 @@ pub const KNOWN: &[Known] = &[
         build: FIRST,
         kdk: FIRST,
         released: false,
-        about: "The beta of 27.3, the one Anthem is tested with.",
+        about: "The beta of 27.3 Anthem was made with.",
         tested: true,
         repository: "https://github.com/destinal/anathema",
         revision: "dev",
@@ -234,7 +234,8 @@ impl Version {
             "version": self.known.map(|k| k.version), "installer_gb": self.fill("{gb}"),
             "released": self.known.is_some_and(|k| k.released), "tested": self.tested(), "state": self.state(),
             "repository": self.known.map(|k| k.repository), "revision": self.known.map(|k| k.revision),
-            "unfinished": self.known.map(|k| k.unfinished).filter(|u| !u.is_empty()),
+            // (not where a checkout is named that can do it all)
+            "unfinished": self.known.map(|k| k.unfinished).filter(|u| !u.is_empty() && !engine::load(self).is_some_and(|e| setup::can_all(&e.checkout))),
             "begun": self.begun(), "ready": systems.as_array().is_some_and(|s| !s.is_empty()), "systems": systems,
             "running": setup::running(self), "folder": self.home(),
         })

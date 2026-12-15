@@ -757,6 +757,11 @@ fn lacks(checkout: &Path, steps: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Whether a checkout has what every step needs.
+pub(crate) fn can_all(checkout: &Path) -> bool {
+    lacks(checkout, &STEPS.iter().map(|s| s.id).collect::<Vec<_>>()).is_empty()
+}
+
 /// Runs the steps that are not done, in order, up to and with `until` (None: all of them);
 /// `only`: that one step, done before or not. `ask` puts a licence before the user and says
 /// whether they accepted it. `kinds`: "desktop", "headless" or "both", for the last step. `anyway`: also
