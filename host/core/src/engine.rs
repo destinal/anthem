@@ -242,6 +242,9 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
         "i210" => env.push(("M27_NET_EM", "1".into())),
         "aqc107" => env.push(("M27_NET_AQ", "1".into())),
         "bcm57766" => env.push(("M27_NET_BGE", "1".into())),
+        "ar8171" => env.push(("M27_NET_ALC", "1".into())),
+        "rtl8126" => env.push(("M27_NET_RGE", "1".into())),
+        "x550" => env.push(("M27_NET_IX", "1".into())),
         _ => {}
     }
     if settings::text(set, "wifi") == "ax200" {
