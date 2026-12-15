@@ -111,8 +111,8 @@ Two displays on a VirtIO GPU need another stick, which the engine builds:
     anthem laptop desktop auto=on speed=60   # drains and charges by itself, an hour in a minute
     anthem laptop desktop brightness-up      # a key; also brightness-down, sleep, power, tap, tap2 (a right click)
 
-What it is left with is what it starts with the next time. It needs a QEMU with the laptop devices (the fork's branch
-`wip/laptop`; not yet in the commit build.sh builds): any other is refused at the start, with what it lacks. `laptop_battery`, `laptop_lid`, `laptop_backlight` and `laptop_touchpad` leave a part
+What it is left with is what it starts with the next time. It needs a QEMU with the laptop devices, which
+build.sh makes: any other is refused at the start, with what it lacks. `laptop_battery`, `laptop_lid`, `laptop_backlight` and `laptop_touchpad` leave a part
 out; `battery_design`, `battery_full` and `battery_cycles` say how worn the battery is.
 
 What macOS 27.3 does with it today:
