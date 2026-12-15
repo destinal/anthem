@@ -33,8 +33,12 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
   gpu=virtio, the Wi-Fi driver for wifi=ax200) in under a minute and puts it in the machine. The checkout is read,
   never written to. It needs Anathema's work of December 2026, which is on the branch `dev` of
   [destinal/anathema](https://github.com/destinal/anathema/tree/dev) until it is upstream.
+- **More than one macOS.** `anthem versions` lists the builds there are to choose from, and what is known of each:
+  26C5056a, the beta of 27.3 everything here was tested with, and 26C62, the final 27.3 ("Which macOS", below).
+  Each is set up for itself beside the others, a machine knows the build of its disk and of its stick, and a pair
+  that differs is said before it is built or started.
 - **From nothing to a system** (`anthem setup`): 14 steps, each resumable - Anathema fetched and built, Apple's
-  macOS 27.3 installer, Kernel Debug Kit and kernel headers downloaded (each only after you have read Apple's
+  macOS installer, Kernel Debug Kit and kernel headers downloaded (each only after you have read Apple's
   licence and typed your agreement yourself), the system unpacked, about 1,000 programs recompiled to x86-64,
   installed into a folder, a system disk made. Built from macOS 27 alone: nothing from an older macOS is read or
   put in. Seen in one clean pass on 2026-12-14: 69 minutes on 20 threads, 1,008 programs recompiled and none stood
@@ -71,7 +75,7 @@ libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where -
 
 ## A first machine
 
-From nothing (about 150 GB free and an hour and a half, most of it unattended):
+From nothing (about 140 GB free and an hour and a half, most of it unattended):
 
     anthem doctor
     anthem setup                             # the steps, and how far they are
@@ -98,6 +102,30 @@ Two displays on a VirtIO GPU need another stick, which the engine builds:
     anthem start desktop
 
 `anthem help` lists every command; `anthem settings` every setting with what it needs.
+
+## Which macOS
+
+Anathema's loader patches one kernel at fixed addresses, so one Anathema checkout is for one build of macOS. Anthem
+names a version by that build, the system's (`sw_vers -buildVersion`):
+
+    anthem versions                                      # what there is, what is tested, what is set up here
+    anthem setup macos=26C62                             # its steps, the disk space it needs
+    anthem setup use macos=26C62 installer=SharedSupport.dmg kdk=Kernel_Debug_Kit.dmg     # files you have already
+    anthem setup run macos=26C62                         # beside what is set up; Apple's licences are asked anew
+    anthem create "Final" system=desktop macos=26C62
+    anthem set final macos=26C5056a                      # its stick from another build than its disk: said to be a risk
+    anthem stick final build
+
+Without `macos=` the tested one that is set up is meant. 26C5056a is in the places it always was (`<work>/engine`,
+`<work>/system`); every other build is in `<work>/macos/<build>`. The kernel headers (Apple's SDK) are shared, the
+Kernel Debug Kit and everything else is not. A licence accepted for one version is asked again for another.
+
+A new release is one more entry in `KNOWN` in `host/core/src/versions.rs`: its version and build, the build of the
+Kernel Debug Kit with its kernel (Apple does not publish a kit for every build), the Anathema repository and branch
+made for it, sizes, checksums and the kernel's UUID, and a sentence for whoever has to choose. `tested` is set only
+when a machine of it was seen at the desktop. Where a checkout says its builds itself
+(`tools/m27/r273/pipeline/builds.conf`), it is believed over the entry; a checkout of a build Anthem has never heard
+of can be named as well (`anthem engine set checkout=...`).
 
 ## How it is built
 

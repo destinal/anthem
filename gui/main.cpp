@@ -642,6 +642,8 @@ private:
         QStringList what;
         if (!kind.isEmpty())
             what << kind;
+        if (const QString mac = s["macos"].toObject()["label"].toString(); !mac.isEmpty())
+            what << mac;
         if (!set.isEmpty())
             what << (set["cpus"].toString() == "1" ? tr("1 processor") : tr("%1 processors").arg(set["cpus"].toString())) << tr("%1 memory").arg(set["memory"].toString());
         header->show(currentName, state, what.join(QStringLiteral(" · ")), current);

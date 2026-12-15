@@ -6,6 +6,7 @@
 //! else as text ("on"/"off" for a switch). A setting says what it needs of this computer and of
 //! the guest (`needs`), and `qemu::plan` refuses a start where a need is not met, with the reason.
 
+use crate::versions;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 
@@ -30,6 +31,8 @@ pub enum Kind {
     File,
     /// Ports of this computer passed to the guest: "tcp:8080:80", several with commas.
     Forwards,
+    /// A build of macOS Anthem can make sticks for (versions.rs), or "disk": the one on the machine's disk.
+    Macos,
 }
 
 /// What a value other than the default needs to work.
@@ -88,6 +91,15 @@ pub const CATALOGUE: &[Setting] = &[
         kind: Kind::Text,
         default: "Haswell-noTSX,stepping=3",
         help: "QEMU's -cpu: the processor the guest is shown. The default is one macOS 27's kernel and Anathema's loader are known to start on; \"host\" passes this computer's own through.",
+        needs: &[],
+    },
+    Setting {
+        key: "macos",
+        group: "System",
+        label: "Stick made from",
+        kind: Kind::Macos,
+        default: "disk",
+        help: "The build of macOS the machine's stick is made from: its kernel and Apple's kernel extensions (anthem stick ID build makes it). \"disk\" is the build of the system on the machine's disk, which is the pair Apple ships. Another build does not change the system on the disk, and may not start.",
         needs: &[],
     },
     Setting {
@@ -483,6 +495,8 @@ pub fn check(key: &str, value: &Value) -> Result<Option<Value>> {
             json!(text)
         }
         Kind::Text => json!(text),
+        Kind::Macos if text == "disk" => json!(text),
+        Kind::Macos => json!(versions::Version::named(&text)?.build),
     };
     Ok((as_text(&v) != s.default).then_some(v))
 }
@@ -518,6 +532,15 @@ pub fn needs(settings: &Value) -> Vec<(Need, String)> {
     out
 }
 
+/// What `macos` can be, each with what it means.
+fn macos_choices() -> Vec<(String, String)> {
+    let mut out = vec![("disk".to_string(), "the same as the system on its disk".to_string())];
+    out.extend(
+        versions::list().iter().map(|v| (v.build.clone(), format!("{}{}", v.label(), if v.tested() { "" } else { ", not booted yet" }))),
+    );
+    out
+}
+
 fn kind_json(k: &Kind) -> Value {
     match k {
         Kind::Int { min, max } => json!({"kind": "int", "min": min, "max": max}),
@@ -529,6 +552,10 @@ fn kind_json(k: &Kind) -> Value {
         Kind::Folder => json!({"kind": "folder"}),
         Kind::File => json!({"kind": "file"}),
         Kind::Forwards => json!({"kind": "forwards"}),
+        // (a choice like the others for a window: which there are is only known now)
+        Kind::Macos => {
+            json!({"kind": "choice", "choices": macos_choices().iter().map(|(v, w)| json!({"value": v, "means": w})).collect::<Vec<_>>()})
+        }
     }
 }
 
@@ -584,6 +611,7 @@ pub fn help_text() -> String {
             Kind::Folder => "FOLDER".into(),
             Kind::File => "FILE".into(),
             Kind::Forwards => "tcp:HOST:GUEST,...".into(),
+            Kind::Macos => macos_choices().iter().map(|(v, _)| v.clone()).collect::<Vec<_>>().join("|"),
         };
         let default = if s.default.is_empty() { "none".to_string() } else { s.default.to_string() };
         out.push_str(&format!("  {}={values}   (default: {default})\n      {}: {}\n", s.key, s.label, s.help));

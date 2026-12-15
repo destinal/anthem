@@ -19,5 +19,6 @@ pub mod runner;
 pub mod settings;
 pub mod setup;
 pub mod term;
+pub mod versions;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

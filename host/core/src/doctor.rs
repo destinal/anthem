@@ -81,6 +81,18 @@ pub struct Facts {
     pub virtiofsd: Option<PathBuf>,
     /// the kernel has an IOMMU switched on (PCI devices can be passed to a machine)
     pub iommu: bool,
+    pub versions: Vec<VersionFact>,
+}
+
+/// A version of macOS Anthem can set up, as far as it is here.
+#[derive(Clone, Debug)]
+pub struct VersionFact {
+    /// "macOS 27.3 (26C62)"
+    pub label: String,
+    pub ready: bool,
+    pub begun: bool,
+    /// what the rest of its set-up needs of the disk, in GB
+    pub needs_gb: u64,
 }
 
 const GIB: u64 = 1 << 30;
@@ -97,6 +109,40 @@ pub fn qemu_version(said: &str) -> Option<String> {
 
 fn gib(bytes: u64) -> String {
     format!("{:.0} GB", bytes as f64 / GIB as f64)
+}
+
+/// The versions of macOS: which are set up, and whether the others would fit on the disk.
+fn versions(f: &Facts) -> Check {
+    let free = f.disk_free.map(|n| n / GIB);
+    let fits = |v: &VersionFact| free.is_none_or(|free| free >= v.needs_gb);
+    let says: Vec<String> = f
+        .versions
+        .iter()
+        .map(|v| match (v.ready, v.begun) {
+            (true, _) => format!("{} is set up", v.label),
+            (_, begun) => format!(
+                "{}{} needs about {} GB{}",
+                v.label,
+                if begun { " is begun and" } else { "" },
+                v.needs_gb,
+                if fits(v) { "" } else { ", more than is free" }
+            ),
+        })
+        .collect();
+    let level = if f.versions.iter().any(|v| v.begun && !v.ready && !fits(v)) {
+        Level::Warn
+    } else if f.versions.iter().any(|v| v.ready) {
+        Level::Ok
+    } else {
+        Level::Info
+    };
+    Check::new(
+        "macos",
+        "macOS",
+        level,
+        says.join("; "),
+        "anthem versions says what each is; anthem setup macos=BUILD sets one up beside the others.",
+    )
 }
 
 pub fn judge(f: &Facts) -> Vec<Check> {
@@ -171,11 +217,12 @@ pub fn judge(f: &Facts) -> Vec<Check> {
             "Disk space",
             Level::Warn,
             format!("{} free in {}", gib(n), f.work.display()),
-            "Enough for machines made from a system kept elsewhere; building a system here takes about 170 GB at its peak (ANTHEM_WORK puts the work folder elsewhere).",
+            "Enough for machines made from a system kept elsewhere; how much building one here needs is said under \"macOS\" (ANTHEM_WORK puts the work folder elsewhere).",
         ),
         Some(n) => Check::new("disk", "Disk space", Level::Stop, format!("{} free in {}", gib(n), f.work.display()), "Too little for a machine's disk (ANTHEM_WORK puts the work folder elsewhere)."),
         None => Check::new("disk", "Disk space", Level::Info, format!("could not be asked for {}", f.work.display()), ""),
     });
+    out.push(versions(f));
     out.push(match &f.qemu {
         Some((p, true, said)) => match qemu_version(said) {
             Some(v) if v == QEMU_VERSION => Check::new("qemu", "QEMU", Level::Ok, format!("Anthem's own, {v} ({})", p.display()), "It has the changes macOS needs for modern VirtIO devices."),
@@ -371,6 +418,13 @@ pub fn gather() -> Facts {
         qemu_img: beside.or_else(|| paths::on_path("qemu-img")),
         virtiofsd: paths::helper("virtiofsd"),
         iommu: std::fs::read_dir("/sys/class/iommu").map(|d| d.count() > 0).unwrap_or(false),
+        versions: crate::versions::list()
+            .iter()
+            .map(|v| {
+                let (ready, needs_gb) = crate::setup::need(v);
+                VersionFact { label: v.label(), ready, begun: v.begun(), needs_gb }
+            })
+            .collect(),
     }
 }
 
@@ -404,7 +458,23 @@ mod tests {
             qemu_img: Some(PathBuf::from("/usr/bin/qemu-img")),
             virtiofsd: Some(PathBuf::from("/usr/lib/virtiofsd")),
             iommu: true,
+            versions: vec![
+                VersionFact { label: "macOS 1".into(), ready: true, begun: true, needs_gb: 60 },
+                VersionFact { label: "macOS 2".into(), ready: false, begun: false, needs_gb: 140 },
+            ],
         }
+    }
+
+    #[test]
+    fn a_version_that_would_not_fit() {
+        let says = |f: &Facts| judge(f).into_iter().find(|c| c.id == "macos").unwrap();
+        let mut f = good();
+        assert_eq!((says(&f).level, says(&f).says.as_str()), (Level::Ok, "macOS 1 is set up; macOS 2 needs about 140 GB"));
+        f.disk_free = Some(100 * GIB);
+        assert!(says(&f).level == Level::Ok && says(&f).says.ends_with("more than is free"));
+        // (one that is begun cannot go on)
+        f.versions[1].begun = true;
+        assert_eq!(says(&f).level, Level::Warn);
     }
 
     fn level(checks: &[Check], id: &str) -> Level {

@@ -3,17 +3,21 @@
 //! switches a machine's settings ask for, in a build folder of Anthem's own, and puts the result
 //! into the machine. The checkout and the user's pipeline folders are read, never written to.
 //!
-//! What the stick build needs, kept in the work folder's `work.json` under "engine":
+//! There is an engine for each build of macOS (versions.rs): a checkout's loader fits one kernel. What
+//! the stick build needs is kept in the work folder's `work.json`, under "engine" for 26C5056a (as
+//! before there was a choice) and under "engines" by build for the others:
 //! - `checkout`: the Anathema repository;
 //! - `kdk`: the folder with Apple's Kernel Debug Kit as Anathema's pipeline extracts it
 //!   (its KDK_DIR: k_26C5056a/kdk_files/System/Library/...), for the kernel and Apple's kexts;
 //! - `sdk`: a MacOSX.sdk with Kernel.framework's headers (Anathema's fetch_kernel_headers.py),
-//!   for building Anathema's own kexts.
+//!   for building Anathema's own kexts. It is not of a build: that tool takes Apple's newest
+//!   public SDK whatever the checkout is for, so an engine without one uses another engine's.
 //!
 //! Both of Apple's come from Apple under Apple's licences, through Anathema's tools, which ask the
 //! user to read and accept them; nothing here downloads either.
 
 use crate::machine::Machine;
+use crate::versions::{self, Version};
 use crate::{paths, settings};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -22,8 +26,6 @@ use std::process::{Command, Stdio};
 
 pub(crate) const PIPELINE: &str = "tools/m27/r273/pipeline";
 const STICK_STEP: &str = "70-stick-portable.sh";
-/// The build the pipeline is for: the KDK's folder is named after it.
-const BUILD: &str = "26C5056a";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Engine {
@@ -44,14 +46,43 @@ fn path_of(v: &Value) -> PathBuf {
     PathBuf::from(v.as_str().unwrap_or(""))
 }
 
-/// What is written down, whether or not it is all there (`describe` says).
-pub fn load() -> Option<Engine> {
-    let e = &work_json()["engine"];
-    e.is_object().then(|| Engine { checkout: path_of(&e["checkout"]), kdk: path_of(&e["kdk"]), sdk: path_of(&e["sdk"]) })
+/// A version's entry in work.json.
+fn entry<'a>(w: &'a Value, v: &Version) -> &'a Value {
+    if v.build == versions::FIRST {
+        &w["engine"]
+    } else {
+        &w["engines"][&v.build]
+    }
 }
 
-pub(crate) fn kernel_of(kdk: &Path) -> PathBuf {
-    kdk.join(format!("k_{BUILD}/kdk_files/System/Library/Kernels/kernel"))
+/// The builds work.json has an engine for.
+pub(crate) fn builds_named() -> Vec<String> {
+    let w = work_json();
+    let others = w["engines"].as_object().into_iter().flatten().filter(|(_, e)| e.is_object()).map(|(b, _)| b.clone());
+    w["engine"].is_object().then(|| versions::FIRST.to_string()).into_iter().chain(others).collect()
+}
+
+/// What is written down for a version, whether or not it is all there (`describe` says).
+pub fn load(v: &Version) -> Option<Engine> {
+    let w = work_json();
+    let e = entry(&w, v);
+    let read = |e: &Value| Engine { checkout: path_of(&e["checkout"]), kdk: path_of(&e["kdk"]), sdk: path_of(&e["sdk"]) };
+    let mut mine = e.is_object().then(|| read(e))?;
+    if !headers_of(&mine.sdk).is_dir() {
+        mine.sdk = shared_sdk().unwrap_or(mine.sdk);
+    }
+    Some(mine)
+}
+
+/// The kernel headers some engine here has: they serve every version.
+pub(crate) fn shared_sdk() -> Option<PathBuf> {
+    let w = work_json();
+    builds_named().iter().map(|b| path_of(&entry(&w, &Version::of(b))["sdk"])).find(|s| headers_of(s).is_dir())
+}
+
+/// The kernel in a folder of Kernel Debug Kits, for the kit of this build.
+pub(crate) fn kernel_of(kdk: &Path, build: &str) -> PathBuf {
+    kdk.join(format!("k_{build}/kdk_files/System/Library/Kernels/kernel"))
 }
 
 pub(crate) fn headers_of(sdk: &Path) -> PathBuf {
@@ -76,16 +107,35 @@ fn exported(config: &str, key: &str, work: &Path) -> Option<PathBuf> {
 
 /// Changes what is written down. `changes`: {"checkout": PATH, "kdk": PATH, "sdk": PATH}, and
 /// "work": a folder Anathema's pipeline has worked in, from which the KDK and the SDK are taken
-/// where they are there. Each is checked before anything is written.
-pub fn set(changes: &Value) -> Result<Engine> {
+/// where they are there. Each is checked before anything is written. "macos": the version it is the
+/// engine of; without it, the one the checkout itself is for, else the usual one (versions::default).
+pub fn set(changes: &Value) -> Result<Version> {
     let Some(changes) = changes.as_object() else { bail!("the engine is set with KEY=PATH: checkout, work, kdk, sdk") };
-    let mut e = load().unwrap_or(Engine { checkout: PathBuf::new(), kdk: PathBuf::new(), sdk: PathBuf::new() });
     let full = |v: &Value| -> Result<PathBuf> {
         let p = path_of(v);
         std::fs::canonicalize(&p).with_context(|| format!("there is no {}", p.display()))
     };
+    let named = changes.get("macos").and_then(Value::as_str).filter(|b| !b.is_empty());
+    // the version first: a Kernel Debug Kit is looked for under its build
+    let checkout = changes.get("checkout").map(full).transpose()?;
+    let version = match (&checkout, named) {
+        (Some(c), named) => {
+            let (build, _) = versions::builds_of(c);
+            if let Some(n) = named.filter(|n| *n != build) {
+                bail!("{} is an Anathema for macOS {build}, not for {n}: its loader fits that build's kernel only", c.display());
+            }
+            Version::of(&build)
+        }
+        (None, named) => Version::named_or_default(named)?,
+    };
+    let mut e = load(&version).unwrap_or(Engine { checkout: PathBuf::new(), kdk: PathBuf::new(), sdk: PathBuf::new() });
+    let kit = match &checkout {
+        Some(c) => versions::builds_of(c).1,
+        None => version.kdk(),
+    };
     for (k, v) in changes {
         match k.as_str() {
+            "macos" => {}
             "checkout" => {
                 let p = full(v)?;
                 if !p.join(PIPELINE).join(STICK_STEP).is_file() {
@@ -98,12 +148,12 @@ pub fn set(changes: &Value) -> Result<Engine> {
                 let config = std::fs::read_to_string(w.join("config.local.sh")).unwrap_or_default();
                 let kdk = exported(&config, "KDK_DIR", &w).unwrap_or_else(|| w.join("kdk"));
                 let sdk = w.join("sdk/MacOSX.sdk");
-                let (has_kdk, has_sdk) = (kernel_of(&kdk).is_file(), headers_of(&sdk).is_dir());
+                let (has_kdk, has_sdk) = (kernel_of(&kdk, &kit).is_file(), headers_of(&sdk).is_dir());
                 if !has_kdk && !has_sdk {
                     bail!(
                         "{} has neither an extracted KDK ({}) nor the SDK's kernel headers ({})",
                         w.display(),
-                        kernel_of(&kdk).display(),
+                        kernel_of(&kdk, &kit).display(),
                         headers_of(&sdk).display()
                     );
                 }
@@ -116,11 +166,11 @@ pub fn set(changes: &Value) -> Result<Engine> {
             }
             "kdk" => {
                 let p = full(v)?;
-                if !kernel_of(&p).is_file() {
+                if !kernel_of(&p, &kit).is_file() {
                     bail!(
                         "{} is not a KDK folder as Anathema's pipeline extracts it: there is no {}",
                         p.display(),
-                        kernel_of(&p).display()
+                        kernel_of(&p, &kit).display()
                     );
                 }
                 e.kdk = p;
@@ -132,14 +182,19 @@ pub fn set(changes: &Value) -> Result<Engine> {
                 }
                 e.sdk = p;
             }
-            other => bail!("the engine has checkout, work, kdk and sdk, not \"{other}\""),
+            other => bail!("the engine has macos, checkout, work, kdk and sdk, not \"{other}\""),
         }
     }
     let mut w = work_json();
-    w["engine"] = json!({"checkout": e.checkout, "kdk": e.kdk, "sdk": e.sdk});
+    let written = json!({"checkout": e.checkout, "kdk": e.kdk, "sdk": e.sdk});
+    if version.build == versions::FIRST {
+        w["engine"] = written;
+    } else {
+        w["engines"][&version.build] = written;
+    }
     std::fs::create_dir_all(paths::work())?;
     std::fs::write(paths::work_file(), crate::jsonfmt::to_string(&w))?;
-    Ok(e)
+    Ok(version)
 }
 
 pub(crate) fn git(checkout: &Path, args: &[&str]) -> Option<String> {
@@ -162,11 +217,18 @@ pub(crate) fn tool(name: &str) -> Option<PathBuf> {
     paths::on_path(name).or_else(|| ["/usr/sbin", "/sbin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file()))
 }
 
-/// What is set, what the checkout can do, and what is missing, in words.
-pub fn describe() -> Value {
-    let Some(e) = load() else {
-        return json!({"set": false, "missing": ["No engine is set: anthem engine set checkout=<an Anathema checkout> work=<its pipeline's work folder>"]});
+/// What is set for a version, what its checkout can do, and what is missing, in words.
+pub fn describe(v: &Version) -> Value {
+    let macos = json!({"build": v.build, "kdk": v.kdk(), "name": v.name(), "label": v.label(), "state": v.state()});
+    let Some(e) = load(v) else {
+        let missing = format!(
+            "No engine is set for {}: anthem engine set checkout=<an Anathema checkout for {}> work=<its pipeline's work folder>",
+            v.label(),
+            v.build
+        );
+        return json!({"set": false, "macos": macos, "missing": [missing]});
     };
+    let (build, kit) = versions::builds_of(&e.checkout);
     let pipeline = e.checkout.join(PIPELINE);
     let step = std::fs::read_to_string(pipeline.join(STICK_STEP)).unwrap_or_default();
     let can = json!({
@@ -186,8 +248,18 @@ pub fn describe() -> Value {
             "this checkout's stick build has no M27_HEADLESS: it is older than the serial and VirtIO kexts a machine needs".to_string(),
         );
     }
-    if !kernel_of(&e.kdk).is_file() {
-        missing.push(format!("no extracted Kernel Debug Kit {BUILD} (kdk=FOLDER; Anathema: anathema-media kdk fetch and extract)"));
+    if !step.is_empty() && build != v.build {
+        // (it was one for this build when it was named, and has moved on since)
+        missing.push(format!(
+            "{} is for macOS {build} now, not for {}: name another checkout for {} (anthem engine set checkout=...); \
+             naming this one again makes it the engine of {build}",
+            e.checkout.display(),
+            v.build,
+            v.build
+        ));
+    }
+    if !kernel_of(&e.kdk, &kit).is_file() {
+        missing.push(format!("no extracted Kernel Debug Kit {kit} (kdk=FOLDER; Anathema: anathema-media kdk fetch and extract)"));
     }
     if !headers_of(&e.sdk).is_dir() {
         missing.push("no MacOSX.sdk with the kernel's headers (sdk=FOLDER; Anathema: tools/m27/kext/fetch_kernel_headers.py)".to_string());
@@ -199,7 +271,7 @@ pub fn describe() -> Value {
         }
     }
     json!({
-        "set": true, "checkout": e.checkout, "kdk": e.kdk, "sdk": e.sdk,
+        "set": true, "macos": macos, "checkout": e.checkout, "kdk": e.kdk, "sdk": e.sdk,
         "commit": git(&e.checkout, &["rev-parse", "--short", "HEAD"]), "branch": git(&e.checkout, &["rev-parse", "--abbrev-ref", "HEAD"]),
         "changed": git(&e.checkout, &["status", "--porcelain", "--untracked-files=no"]).map(|s| s.lines().count()).unwrap_or(0),
         "can": can, "tools": tools, "missing": missing,
@@ -332,12 +404,19 @@ fn run_logged(cmd: &mut Command, log: &Path, say: &dyn Fn(&str)) -> Result<()> {
 }
 
 /// Builds the machine's stick anew for its settings and puts it in the machine's folder (the one
-/// before is kept as stick.prev.img). The machine has to be off.
+/// before is kept as stick.prev.img). The machine has to be off. It is made from the build the machine's
+/// setting `macos` says, by default the one of the system on its disk.
 pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
-    let e = load().ok_or_else(|| anyhow!("no engine is set (anthem engine set checkout=... work=...)"))?;
-    let d = describe();
+    let about = m.macos();
+    let v = Version::named(&about.wanted)?;
+    say(&format!("From {}{}", v.label(), if about.disk.is_none() { " (which build is on the disk is not known)" } else { "" }));
+    if let Some(note) = about.note_before_build() {
+        say(&note);
+    }
+    let d = describe(&v);
+    let e = load(&v).ok_or_else(|| anyhow!("{}", d["missing"][0].as_str().unwrap_or("no engine is set")))?;
     if let Some(first) = d["missing"].as_array().and_then(|a| a.first()).and_then(Value::as_str) {
-        bail!("the engine cannot build a stick yet: {first} (anthem engine)");
+        bail!("the engine cannot build a stick yet: {first} (anthem engine macos={})", v.build);
     }
     if settings::text(m.settings(), "gpu") == "virtio" && d["can"]["virtio_gpu"] == false {
         bail!("gpu=virtio needs AnathemaFB's virtio-gpu backend, which this Anathema checkout ({}) does not have", e.checkout.display());
@@ -350,7 +429,7 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
         bail!("switch the machine off first: its stick is read while it starts");
     }
     let uuid = boot_uuid(&m.stick())?;
-    let home = paths::work().join("engine");
+    let home = v.engine_home();
     let (build, target) = (home.join("build"), home.join("target"));
     std::fs::create_dir_all(&build)?;
     // one build at a time in the build folder
@@ -409,7 +488,7 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
     std::fs::copy(&made, &new)?;
     let _ = std::fs::rename(m.stick(), m.dir.join("stick.prev.img"));
     std::fs::rename(&new, m.stick())?;
-    let about = json!({"built": crate::machine::now(), "engine": d["commit"], "boot_uuid": uuid,
+    let about = json!({"built": crate::machine::now(), "macos": v.build, "engine": d["commit"], "boot_uuid": uuid,
                        "switches": switches.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<_, _>>()});
     m.meta["stick"] = about.clone();
     m.save()?;

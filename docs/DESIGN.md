@@ -44,6 +44,8 @@ The first point Anthem at what they have. The second are taken through it by a w
    set-up clones; a machine's stick built for its settings (`anthem stick ID build`); and set-up itself
    (`anthem setup`, setup.rs), which runs Anathema's tools and pipeline steps in `<work>/system` with licences,
    progress and tidying, and makes the system disk machines are overlays on.
+   - Each *version* of macOS has its own of all this, side by side (versions.rs, README "Which macOS"): a checkout's
+     loader fits one kernel.
    - The *engine* is an Anathema checkout: one the user already has, or one Anthem clones. Its pipeline does the
      work; Anthem runs it, shows its progress and keeps its results.
    - A *library* of Apple's downloads, kept on disk once fetched and verified, so new systems are built without

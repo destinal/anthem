@@ -33,14 +33,16 @@ char *anthem_qmp_json(const char *id, const char *command, const char *args_json
 
 /* this computer, the engine, set-up (a job of its own, followed by its events) */
 char *anthem_doctor_json(void);
-char *anthem_engine_json(void);
-char *anthem_engine_set_json(const char *changes_json);
-char *anthem_setup_plan_json(void);
-char *anthem_setup_use_json(const char *what_json);
-char *anthem_setup_start_json(const char *kinds, const char *only); /* only NULL or "": every step not done */
-char *anthem_setup_stop_json(void);
-char *anthem_setup_events_json(uint64_t from);
-char *anthem_setup_answer_json(const char *sha256, int agree);
+/* macos: the build of macOS a call is about ("26C62"; anthem_versions_json says which there are), or NULL or "": the usual one */
+char *anthem_versions_json(void);
+char *anthem_engine_json(const char *macos);
+char *anthem_engine_set_json(const char *changes_json); /* "macos" among them, or the checkout's own */
+char *anthem_setup_plan_json(const char *macos);
+char *anthem_setup_use_json(const char *macos, const char *what_json);
+char *anthem_setup_start_json(const char *macos, const char *kinds, const char *only); /* only NULL or "": every step not done */
+char *anthem_setup_stop_json(const char *macos);
+char *anthem_setup_events_json(const char *macos, uint64_t from);
+char *anthem_setup_answer_json(const char *macos, const char *sha256, int agree);
 
 typedef struct anthem_screen anthem_screen;
 anthem_screen *anthem_screen_open(const char *id, int display);

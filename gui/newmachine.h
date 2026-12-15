@@ -25,9 +25,12 @@ public:
         name->setObjectName("name");
         name->setPlaceholderText(tr("Desktop"));
         form->addRow(tr("Name:"), name);
-        // a system set-up made, where there is one: the usual way to a machine
-        systems = take(anthem_setup_plan_json())["systems"].toArray();
-        if (!systems.isEmpty()) {
+        // a system set-up made, where there is one: the usual way to a machine. Of which macOS is asked only
+        // where there is more than one; else it is said.
+        for (const auto &x : take(anthem_versions_json())["versions"].toArray())
+            if (const QJsonObject o = x.toObject(); !o["systems"].toArray().isEmpty())
+                versions.append(o);
+        if (!versions.isEmpty()) {
             // (each in a row of the form: a note of several lines gets its height there)
             auto *first = new QWidget;
             auto *fl = new QHBoxLayout(first);
@@ -36,17 +39,30 @@ public:
             fromSetup->setObjectName("from-setup");
             fromSetup->setChecked(true);
             fl->addWidget(fromSetup);
+            if (versions.size() == 1)
+                fromSetup->setText(tr("The system set-up made: %1").arg(versions[0].toObject()["label"].toString()));
             whichSystem = new QComboBox;
             whichSystem->setObjectName("system");
-            for (const auto &v : std::as_const(systems)) {
-                const QString k = v.toObject()["kind"].toString();
-                whichSystem->addItem(k == "desktop" ? tr("with the macOS desktop") : k == "headless" ? tr("without a desktop (headless)") : k);
-            }
-            whichSystem->setVisible(systems.size() > 1);
             fl->addWidget(whichSystem);
             fl->addStretch(1);
             form->addRow(tr("Made from:"), first);
             fromSetup->setToolTip(tr("It keeps only what it changes: the system disk is not written to"));
+            whichMacos = new QComboBox;
+            whichMacos->setObjectName("macos");
+            for (const auto &x : std::as_const(versions)) {
+                const QJsonObject o = x.toObject();
+                whichMacos->addItem(o["label"].toString(), o);
+                if (o["default"].toBool())
+                    whichMacos->setCurrentIndex(whichMacos->count() - 1);
+            }
+            macosRow = form->rowCount();
+            form->addRow(tr("macOS:"), whichMacos);
+            macosNote = new QLabel;
+            macosNote->setWordWrap(true);
+            macosNote->setTextFormat(Qt::PlainText);
+            form->addRow(QString(), macosNote);
+            connect(whichMacos, &QComboBox::currentIndexChanged, this, [this] { followMacos(); });
+            followMacos();
             fromFiles = new QRadioButton(tr("Image files of my own"));
             fromFiles->setObjectName("from-files");
             form->addRow(QString(), fromFiles);
@@ -138,7 +154,7 @@ public:
             QDialog::reject();
     }
 
-    // For pictures and tests: "name TEXT", "source setup|files", "disk FILE", "stick FILE", "kind desktop|headless|",
+    // For pictures and tests: "name TEXT", "source setup|files", "macos BUILD", "disk FILE", "stick FILE", "kind desktop|headless|",
     // "from overlay|copy|link", "make"
     void play(const QString &what, const QString &arg)
     {
@@ -146,7 +162,11 @@ public:
             name->setText(arg);
         else if (what == "source" && fromSetup)
             (arg == "files" ? fromFiles : fromSetup)->setChecked(true);
-        else if (what == "disk")
+        else if (what == "macos" && whichMacos) {
+            for (int n = 0; n < whichMacos->count(); n++)
+                if (whichMacos->itemData(n).toJsonObject()["build"].toString() == arg)
+                    whichMacos->setCurrentIndex(n);
+        } else if (what == "disk")
             disk->setText(arg);
         else if (what == "stick")
             stick->setText(arg);
@@ -185,14 +205,39 @@ private:
     // made from the system set-up made (not from files of the user's)
     bool ofSetup() const { return fromSetup && fromSetup->isChecked(); }
 
+    // the systems there are of the macOS chosen, and a sentence about it
+    void followMacos()
+    {
+        const shell::Look l = shell::look();
+        const QJsonObject v = whichMacos->currentData().toJsonObject();
+        systems = v["systems"].toArray();
+        whichSystem->clear();
+        for (const auto &s : std::as_const(systems)) {
+            const QString k = s.toObject()["kind"].toString();
+            whichSystem->addItem(k == "desktop" ? tr("with the macOS desktop") : k == "headless" ? tr("without a desktop (headless)") : k);
+        }
+        whichSystem->setVisible(systems.size() > 1);
+        const bool tested = v["tested"].toBool();
+        macosNote->setText(tested ? v["about"].toString() : v["about"].toString() + ' ' + tr("Nobody has started it with Anthem yet: it may not work."));
+        QPalette p = macosNote->palette();
+        p.setColor(QPalette::WindowText, tested ? l.soft : l.waitText);
+        macosNote->setPalette(p);
+        if (create)
+            fit();
+    }
+
     void follow()
     {
         // (the files, and what is done with them, only where the machine is made from files)
         for (int row = ownFrom; row < form->rowCount(); row++)
             form->setRowVisible(row, !ofSetup());
         how->setVisible(!ofSetup());
-        if (whichSystem)
+        if (whichSystem) {
             whichSystem->setEnabled(ofSetup());
+            // (one version: said with the choice above it; its sentence only where it warns)
+            form->setRowVisible(macosRow, ofSetup() && versions.size() > 1);
+            form->setRowVisible(macosRow + 1, ofSetup() && (versions.size() > 1 || !whichMacos->currentData().toJsonObject()["tested"].toBool()));
+        }
         create->setEnabled(!making && !name->text().trimmed().isEmpty() && (ofSetup() || (!disk->text().trimmed().isEmpty() && !stick->text().trimmed().isEmpty())));
         // (as high as what it shows now: the rows for image files come and go)
         if (shownOfSetup != int(ofSetup())) {
@@ -266,7 +311,11 @@ private:
     }
 
     QFormLayout *form;
-    QJsonArray systems;                     // the system disks set-up made (the plan's "systems")
+    QJsonArray versions;                    // the versions of macOS set-up has made a system of
+    QJsonArray systems;                     // ... and the system disks of the one chosen
+    QComboBox *whichMacos = nullptr;
+    QLabel *macosNote = nullptr;
+    int macosRow = 0;
     QRadioButton *fromSetup = nullptr, *fromFiles = nullptr;
     QComboBox *whichSystem = nullptr;
     int ownFrom = 0;                        // the form's first row that is about image files of the user's
@@ -277,6 +326,6 @@ private:
     QList<QRadioButton *> from;
     QPlainTextEdit *said;
     QLabel *wrong;
-    QPushButton *create, *cancel;
+    QPushButton *create = nullptr, *cancel = nullptr;
     bool making = false;
 };

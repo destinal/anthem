@@ -5,6 +5,7 @@
 //! - `stick.img`: what it starts from - Anathema's loader, the kernel and the kext collection;
 //! - `vars.fd`: its UEFI variables;
 //! - `launch.log`: what its last start said;
+//! - `macos.json`: which build of macOS its guest said it is when it last ran (versions.rs);
 //! - `run.lock`, `run.owner`: held by its run while it is switched on (runner.rs);
 //! - `console.hold`, `console.holder`: which program has the kernel's console in a terminal (term.rs);
 //! - `run/`: the sockets and logs of a run (qmp.sock, vnc.sock, serial.sock and serial.log,
@@ -267,7 +268,7 @@ impl Machine {
         let made = (|| -> Result<Machine> {
             let disk = dir.join("disk.qcow2");
             let base = std::fs::canonicalize(&c.disk)?;
-            let how = match c.disk_from {
+            let mut how = match c.disk_from {
                 DiskFrom::Overlay => {
                     say(&format!(
                         "The disk: a new file that keeps what differs from {} (which is not written to and has to stay there)",
@@ -300,16 +301,21 @@ impl Machine {
                     json!({"from": "link", "base": base})
                 }
             };
+            if let Some(build) = crate::versions::of_disk_image(&base) {
+                how["macos"] = json!(build);
+            }
             say("The stick: a copy");
             copy_file(&c.stick, &dir.join("stick.img"))?;
             let meta = json!({"name": name, "kind": c.kind, "created": now(), "disk": how, "settings": Value::Object(checked)});
             let mut m = Machine { id: id.clone(), dir: dir.clone(), meta };
             // a stick that set-up made is one for default settings: written down, so that a start says when the
             // machine's settings ask for another (gpu=virtio, wifi=ax200)
-            if c.stick.starts_with(crate::setup::system_dir()) {
+            if let Some(v) = crate::versions::list().iter().find(|v| c.stick.starts_with(v.system_dir())) {
                 let switches: serde_json::Map<String, Value> =
                     crate::engine::stick_switches(&json!({})).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-                m.meta["stick"] = json!({"from": "setup", "switches": switches});
+                m.meta["stick"] = json!({"from": "setup", "macos": v.build, "switches": switches});
+            } else if let Some(build) = crate::versions::of_stick(&c.stick) {
+                m.meta["stick"] = json!({"from": "image", "macos": build});
             }
             m.allocate_ports()?;
             m.save()?;
@@ -418,6 +424,7 @@ impl Machine {
         let built = &self.meta["stick"]["switches"];
         let wanted: serde_json::Map<String, Value> =
             crate::engine::stick_switches(self.settings()).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
+        notes.extend(self.macos().note_before_start(&self.id));
         if built.is_object() && *built != Value::Object(wanted) {
             notes.push(format!(
                 "The stick was built for other settings than the machine has now: anthem stick {} build makes it anew.",
@@ -500,9 +507,15 @@ impl Machine {
 
     // ---- looking in
 
+    /// The builds of macOS its disk and its stick are of, and the one its stick is to be made from.
+    pub fn macos(&self) -> crate::versions::Macos {
+        crate::versions::Macos::of(self, true)
+    }
+
     pub fn summary(&self) -> Value {
         json!({"id": self.id, "name": self.name(), "kind": self.meta["kind"], "created": self.meta["created"],
-               "started": self.meta["started"], "state": self.state()})
+               "started": self.meta["started"], "state": self.state(),
+               "macos": crate::versions::Macos::of(self, false).json()})
     }
 
     /// What it is and what it is doing.
@@ -513,7 +526,7 @@ impl Machine {
         let size = |p: &Path| std::fs::metadata(p).map(|m| json!(m.len())).unwrap_or(Value::Null);
         let mut v = json!({
             "id": self.id, "name": self.name(), "kind": self.meta["kind"], "state": state,
-            "created": self.meta["created"], "started": self.meta["started"],
+            "created": self.meta["created"], "started": self.meta["started"], "macos": self.macos().json(),
             "folder": self.dir, "run_folder": run,
             "disk": {"file": self.disk(), "bytes": size(&self.disk()), "from": self.meta["disk"]["from"], "base": self.meta["disk"]["base"]},
             "stick": {"file": self.stick(), "bytes": size(&self.stick())},

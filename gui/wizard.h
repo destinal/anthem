@@ -1,7 +1,7 @@
 // Set-up, step by step: from nothing to a system disk machines are made from (`anthem setup`, here
 // with a window). The launcher's right side while there is no machine and no system yet, and
-// File > "Set up macOS…" later. Four steps: this computer (the library's doctor), what the user
-// has already (an Anathema checkout, Apple's installer image), the build - the library's fourteen
+// File > "Set up macOS…" later. Four steps: this computer (the library's doctor), which macOS and what
+// the user has already (an Anathema checkout, Apple's installer image), the build - the library's fourteen
 // steps, run as a job of its own that goes on when this window is closed - and the first machine.
 // A page, not a dialog: the list of machines stays usable beside it.
 //
@@ -526,7 +526,7 @@ public:
 
     Page()
     {
-        names = {tr("Your computer"), tr("What you have"), tr("Build"), tr("Done")};
+        names = {tr("Your computer"), tr("macOS"), tr("Build"), tr("Done")};
         auto *v = new QVBoxLayout(this);
         v->setContentsMargins(0, 0, 0, 0);
         outer = new QStackedWidget;
@@ -559,7 +559,13 @@ public:
     bool planKnown() const { return plan.contains("steps"); }
     QJsonObject planNow() const { return plan; }
     // nothing to make machines from yet, and nothing under way: what a launcher without machines shows the welcome for
-    bool nothingYet() const { return planKnown() && !plan["ready"].toBool() && plan["systems"].toArray().isEmpty(); }
+    bool nothingYet() const
+    {
+        for (const auto &v : plan["versions"].toArray())
+            if (v.toObject()["ready"].toBool())
+                return false;
+        return planKnown() && !plan["ready"].toBool() && plan["systems"].toArray().isEmpty();
+    }
     bool jobRunning() const { return running; }
 
     // The welcome page, the steps left as they are behind it
@@ -625,7 +631,7 @@ public:
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
     // "engine fetch|own", "checkout FOLDER", "work FOLDER", "installer download|own", "dmg FILE", "kinds KIND",
     // "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
-    // "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
+    // "macos BUILD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
     void play(const QString &what, const QString &arg)
     {
         if (what == "begin")
@@ -642,6 +648,11 @@ public:
             back->click();
         else if (what == "check")
             checkHost();
+        else if (what == "macos") {
+            for (QRadioButton *b : std::as_const(versionButtons))
+                if (b->property("build").toString() == arg)
+                    b->click();
+        }
         else if (what == "engine")
             (arg == "own" ? engineOwn : engineFetch)->click();
         else if (what == "checkout") {
@@ -713,6 +724,73 @@ private:
         return b;
     }
 
+    // ---- which macOS
+
+    QByteArray mac() const { return macos.toUtf8(); }
+
+    // Set-up of another version from now on: everything shown is that one's. Not while a job runs here: its
+    // steps are what there is to see then.
+    void choose(const QString &build)
+    {
+        if (build == macos || running || starting)
+            return;
+        macos = build;
+        plan = QJsonObject();
+        engine = QJsonObject();
+        for (QLineEdit *e : {checkoutEdit, workEdit, dmgEdit}) {
+            e->clear();
+            e->setModified(false);
+        }
+        engineFetch->setChecked(true);
+        dmgFetch->setChecked(true);
+        engineError.clear();
+        dmgError.clear();
+        dmgUsed.clear();
+        startError.clear();
+        madeId.clear();
+        madeName.clear();
+        firstNote->hide();
+        nameEdit->clear();
+        forget();
+        job = Job();
+        askPlan();
+        askEngine();
+        poll();
+        draw();
+    }
+
+    // The versions there are, each with a sentence for whoever has to choose; made again when they are others
+    void drawVersions()
+    {
+        const shell::Look l = shell::look();
+        const QJsonArray all = plan["versions"].toArray();
+        // (not while the plan is asked anew: a button just clicked stays until the click is over)
+        if (!plan.isEmpty() && all != shownVersions) {
+            shownVersions = all;
+            clearLayout(versionsBox);
+            versionButtons.clear();
+            for (const auto &x : all) {
+                const QJsonObject v = x.toObject();
+                const QString build = v["build"].toString();
+                auto *b = new QRadioButton(v["label"].toString());
+                b->setProperty("build", build);
+                connect(b, &QRadioButton::clicked, this, [this, build] { choose(build); });
+                versionsBox->addWidget(b);
+                versionsBox->addWidget(under(v["about"].toString() + (v["ready"].toBool() ? tr(" Set up already.") : v["begun"].toBool() ? tr(" Its set-up is begun.") : QString())));
+                if (!v["tested"].toBool()) {
+                    QLabel *w = wrapped(tr("Nobody has started it with Anthem yet: it may not work."), l.waitText);
+                    w->setContentsMargins(26, 0, 0, 0);
+                    versionsBox->addWidget(w);
+                }
+                versionButtons << b;
+            }
+        }
+        for (QRadioButton *b : std::as_const(versionButtons)) {
+            b->setChecked(b->property("build").toString() == macos);
+            b->setEnabled(!running && !starting);
+        }
+    }
+
     // ---- what the library knows: the plan, the job's events
 
     void askPlan()
@@ -721,10 +799,20 @@ private:
         if (planBusy)
             return;
         planBusy = true;
-        async(this, [] { return take(anthem_setup_plan_json()); }, [this](const QJsonObject &r) {
+        const QByteArray m = mac();
+        async(this, [m] { return take(anthem_setup_plan_json(m.constData())); }, [this, m](const QJsonObject &r) {
             planBusy = false;
+            if (m != mac())
+                return askPlan();       // (another version was chosen since)
             if (!r["ok"].toBool())
                 return;
+            if (macos.isEmpty()) {
+                // the first look: the version whose set-up runs, else the usual one
+                const QString runs = r["running_macos"].toString();
+                macos = r["macos"].toObject()["build"].toString();
+                if (!runs.isEmpty() && runs != macos)
+                    return choose(runs);
+            }
             const bool other = r != plan;
             plan = r;
             job.setPlan(plan["steps"].toArray());
@@ -748,7 +836,8 @@ private:
             return;
         pollBusy = true;
         const quint64 asked = from, reading = readings;
-        async(this, [asked] { return take(anthem_setup_events_json(asked)); }, [this, asked, reading](const QJsonObject &r) {
+        const QByteArray m = mac();
+        async(this, [asked, m] { return take(anthem_setup_events_json(m.constData(), asked)); }, [this, asked, reading](const QJsonObject &r) {
             pollBusy = false;
             // (asked of a job that is read anew since: its answer is of what is forgotten)
             if (!r["ok"].toBool() || reading != readings)
@@ -926,7 +1015,7 @@ private:
             int todo = 0;
             for (const auto &s : plan["steps"].toArray())
                 todo += s.toObject()["state"].toString() != "done";
-            welcomeTime->setText(tr("About %1 (%2), most of it unattended.").arg(duration(minutes * 60.0), todo == 1 ? tr("1 step") : tr("%1 steps").arg(todo)));
+            welcomeTime->setText(tr("%1: about %2 (%3), most of it unattended.").arg(plan["macos"].toObject()["label"].toString(), duration(minutes * 60.0), todo == 1 ? tr("1 step") : tr("%1 steps").arg(todo)));
         }
         welcomeTimeMark->setLevel(running ? QStringLiteral("run") : plan["ready"].toBool() ? QStringLiteral("ok") : QStringLiteral("info"));
         if (planKnown()) {
@@ -951,6 +1040,7 @@ private:
         auto *head = new QHBoxLayout;
         head->setContentsMargins(16, 12, 16, 8);
         auto *title = new QLabel(tr("Set up macOS"));
+        stepsTitle = title;
         QFont f = title->font();
         f.setPointSizeF(f.pointSizeF() * 1.3);
         f.setBold(true);
@@ -1066,6 +1156,9 @@ private:
     // everything the page in front shows, and the footer
     void draw()
     {
+        // (which one, once it is known: said in every step)
+        const QString label = plan["macos"].toObject()["label"].toString();
+        stepsTitle->setText(label.isEmpty() ? tr("Set up macOS") : tr("Set up %1").arg(label));
         if (outer->currentIndex() == 0)
             drawWelcome();
         else if (at == 1)
@@ -1123,6 +1216,8 @@ private:
                     if (selectMachine)
                         selectMachine(madeId);
                 });
+            if (plan["versions"].toArray().size() > 1)
+                extra(tr("Another macOS…"), [this] { goTo(1); });
         }
     }
 
@@ -1265,6 +1360,18 @@ private:
         auto *v = new QVBoxLayout(w);
         v->setContentsMargins(24, 18, 24, 18);
         v->setSpacing(12);
+        // which macOS: every version is set up for itself, beside the others
+        v->addWidget(heading(tr("Which macOS?")));
+        auto *m = card();
+        auto *mv = new QVBoxLayout(m);
+        mv->setContentsMargins(18, 14, 18, 14);
+        mv->setSpacing(6);
+        versionsBox = new QVBoxLayout;
+        versionsBox->setSpacing(6);
+        mv->addLayout(versionsBox);
+        v->addWidget(m);
+
+        v->addSpacing(6);
         v->addWidget(heading(tr("What do you have already?")));
         v->addWidget(wrapped(tr("Point at what you have; leave the rest as it is.")));
 
@@ -1302,10 +1409,11 @@ private:
         auto *dv = new QVBoxLayout(d);
         dv->setContentsMargins(18, 14, 18, 14);
         dv->setSpacing(6);
-        dv->addWidget(heading(tr("Apple's installer for macOS 27.3"), 1.1));
-        dmgFetch = new QRadioButton(tr("Download it from Apple (18.7 GB)"));
+        dmgTitle = heading(tr("Apple's installer"), 1.1);
+        dv->addWidget(dmgTitle);
+        dmgFetch = new QRadioButton(tr("Download it from Apple"));
         dv->addWidget(dmgFetch);
-        dmgOwn = new QRadioButton(tr("I have Apple's SharedSupport.dmg for 27.3 (26C5056a)"));
+        dmgOwn = new QRadioButton(tr("I have Apple's SharedSupport.dmg for it"));
         dv->addWidget(dmgOwn);
         dmgRow = picker(&dmgEdit, tr("Apple's installer image"), false, tr("Apple's installer image (SharedSupport.dmg *.dmg);;All files (*)"), [this] { useInstaller(); });
         dv->addWidget(dmgRow);
@@ -1326,8 +1434,9 @@ private:
 
     void askEngine()
     {
-        async(this, [] { return take(anthem_engine_json()); }, [this](const QJsonObject &r) {
-            if (!r["ok"].toBool())
+        const QByteArray m = mac();
+        async(this, [m] { return take(anthem_engine_json(m.constData())); }, [this, m](const QJsonObject &r) {
+            if (!r["ok"].toBool() || m != mac())
                 return;
             const bool first = engine.isEmpty();
             engine = r;
@@ -1351,6 +1460,7 @@ private:
             changes["work"] = workEdit->text().trimmed();
         if (changes.isEmpty())
             return;
+        changes["macos"] = macos;
         const QByteArray j = QJsonDocument(changes).toJson(QJsonDocument::Compact);
         haveBusy = true;
         foot();
@@ -1373,7 +1483,8 @@ private:
         const QByteArray j = QJsonDocument(QJsonObject{{"installer", file}}).toJson(QJsonDocument::Compact);
         haveBusy = true;
         foot();
-        async(this, [j] { return take(anthem_setup_use_json(j.constData())); }, [this, file](const QJsonObject &r) {
+        const QByteArray m = mac();
+        async(this, [j, m] { return take(anthem_setup_use_json(m.constData(), j.constData())); }, [this, file](const QJsonObject &r) {
             haveBusy = false;
             dmgError = r["ok"].toBool() ? QString() : r["error"].toString();
             if (r["ok"].toBool()) {
@@ -1388,6 +1499,13 @@ private:
 
     void drawHave()
     {
+        drawVersions();
+        const QJsonObject version = plan["macos"].toObject();
+        if (!version.isEmpty()) {
+            dmgTitle->setText(tr("Apple's installer for %1").arg(version["name"].toString()));
+            dmgFetch->setText(tr("Download it from Apple (%1 GB)").arg(version["installer_gb"].toString()));
+            dmgOwn->setText(tr("I have Apple's SharedSupport.dmg for %1 (%2)").arg(version["version"].toString(), macos));
+        }
         const bool set = engine["set"].toBool(), own = engineOwn->isChecked();
         // (the library has no way to take a named engine away again: Anthem's own folder is then not used)
         engineFetch->setEnabled(!set);
@@ -1850,7 +1968,8 @@ private:
         answer = sha;
         answerError.clear();
         licenceFollows();
-        async(this, [s, agree] { return take(anthem_setup_answer_json(s.constData(), agree ? 1 : 0)); }, [this](const QJsonObject &r) {
+        const QByteArray m = mac();
+        async(this, [m, s, agree] { return take(anthem_setup_answer_json(m.constData(), s.constData(), agree ? 1 : 0)); }, [this](const QJsonObject &r) {
             if (!r["ok"].toBool()) {
                 answer.clear();
                 answerError = r["error"].toString();
@@ -1870,7 +1989,8 @@ private:
         startError.clear();
         draw();
         const QByteArray k = kinds->currentData().toString().toUtf8();
-        async(this, [k] { return take(anthem_setup_start_json(k.constData(), "")); }, [this](const QJsonObject &r) {
+        const QByteArray m = mac();
+        async(this, [m, k] { return take(anthem_setup_start_json(m.constData(), k.constData(), "")); }, [this](const QJsonObject &r) {
             starting = false;
             if (!r["ok"].toBool()) {
                 startError = r["error"].toString(tr("Set-up could not be started."));
@@ -1897,7 +2017,8 @@ private:
                   tr("The step it is at starts over next time; a download and the recompiling go on where they stopped."),
                   tr("Stop set-up")))
             return;
-        async(this, [] { return take(anthem_setup_stop_json()); }, [this](const QJsonObject &r) {
+        const QByteArray m = mac();
+        async(this, [m] { return take(anthem_setup_stop_json(m.constData())); }, [this](const QJsonObject &r) {
             complain(this, r);
             askPlan();
             poll();
@@ -1973,7 +2094,7 @@ private:
                 h->addWidget(new Mark(QStringLiteral("ok")), 0, Qt::AlignTop);
                 auto *words = new QVBoxLayout;
                 words->setSpacing(2);
-                auto *name = new QLabel(tr("A system %1").arg(kindWords(s["kind"].toString())));
+                auto *name = new QLabel(tr("%1, %2").arg(s["label"].toString(), kindWords(s["kind"].toString())));
                 QFont bf = name->font();
                 bf.setBold(true);
                 name->setFont(bf);
@@ -2024,6 +2145,11 @@ private:
         });
     }
 
+    QString macos;                  // the build whose set-up this is; empty: not known yet (the library's usual one)
+    QVBoxLayout *versionsBox;
+    QList<QRadioButton *> versionButtons;
+    QJsonArray shownVersions;
+    QLabel *stepsTitle, *dmgTitle;
     QStringList names;
     QStackedWidget *outer, *pages;
     StepBar *bar;

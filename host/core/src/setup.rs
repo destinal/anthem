@@ -4,11 +4,13 @@
 //! licences, the progress, and tidying up. Nothing is downloaded from Apple before the user has
 //! read its licence and typed the agreement themselves.
 //!
-//! Everything is in `<work>/system`, which is the pipeline's work folder:
-//!   dl27/SharedSupport.dmg   Apple's macOS 27.3 installer image (kept: a system can be built again without it)
+//! Each build of macOS is set up for itself (versions.rs), beside the others: everything is in the
+//! version's `system` folder (`<work>/system` for 26C5056a, else `<work>/macos/<build>/system`), which
+//! is the pipeline's work folder:
+//!   dl27/SharedSupport.dmg   Apple's macOS installer image (kept: a system can be built again without downloading)
 //!   kdk/, sdk/               Apple's Kernel Debug Kit and the SDK's kernel headers (where the engine names none)
 //!   prebuilt/                the recompiler's runtime, built here
-//!   root27/                  the system as the installer has it (39 GB)
+//!   root27/                  the system as the installer has it (39 GB; removed on the way where the disk is short)
 //!   aot/                     its programs recompiled to x86-64 (the one-time translation)
 //!   tree273 (+ .meta.json)   the installed system as a folder: what disks are made from
 //!   deb/anthem-<kind>.target.qcow2, .stick.img    a system disk and its stick, for `create ... system=<kind>`
@@ -21,18 +23,15 @@
 
 use crate::engine::{self, Engine};
 use crate::paths;
+use crate::versions::{self, Version};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The Anathema that has what Anthem needs, until it is all upstream: where a new engine is cloned from.
-pub const ENGINE_URL: &str = "https://github.com/destinal/anathema";
-pub const ENGINE_BRANCH: &str = "dev";
-/// The build of macOS the pipeline is for.
-pub const BUILD: &str = "26C5056a";
 const NAME: &str = "anthem";
 
+/// A step; {version}, {name}, {build}, {kdk} and {gb} in its texts are the version's (Version::fill).
 pub struct Step {
     pub id: &'static str,
     pub title: &'static str,
@@ -49,17 +48,17 @@ pub const STEPS: &[Step] = &[
     Step { id: "programs", title: "Anathema's programs", about: "Built from the engine: the recompiler (m27aot), the image tools (anathema-media) and the kext linker.", minutes: 4, licence: None },
     Step {
         id: "installer",
-        title: "macOS 27.3 from Apple",
-        about: "Apple's installer image for macOS 27.3 (26C5056a), 18.7 GB, from Apple's software update servers. It is kept, so a system can be built again without downloading.",
+        title: "macOS {version} from Apple",
+        about: "Apple's installer image for {name} ({build}), {gb} GB, from Apple's software update servers. It is kept, so a system can be built again without downloading.",
         minutes: 30,
-        licence: Some("Apple's software licence agreement for macOS 27.3 (pre-release)"),
+        licence: Some("Apple's software licence agreement for {name} ({build})"),
     },
     Step {
         id: "kdk",
         title: "Kernel Debug Kit",
-        about: "Apple's Kernel Debug Kit for 27.3: the kernel and Apple's x86-64 kernel extensions the stick is made of (1.1 GB, 8 GB unpacked).",
+        about: "Apple's Kernel Debug Kit {kdk}: the kernel and Apple's x86-64 kernel extensions the stick is made of (1.3 GB, and 1 GB unpacked).",
         minutes: 4,
-        licence: Some("Apple's terms for the Kernel Debug Kit"),
+        licence: Some("Apple's terms for the Kernel Debug Kit {kdk}"),
     },
     Step {
         id: "sdk",
@@ -69,12 +68,12 @@ pub const STEPS: &[Step] = &[
         licence: Some("Apple's macOS SDK and Xcode agreement"),
     },
     Step { id: "runtime", title: "The recompiler's runtime", about: "Built here with clang and LLVM's libc++ headers (fetched from the LLVM project), without Apple's SDK.", minutes: 2, licence: None },
-    Step { id: "extract", title: "Unpack the system", about: "The macOS 27.3 system out of the installer image, laid out as on a Mac (39 GB).", minutes: 4, licence: None },
+    Step { id: "extract", title: "Unpack the system", about: "The {name} system out of the installer image, laid out as on a Mac (39 GB).", minutes: 4, licence: None },
     Step { id: "exports", title: "List what the system exports", about: "Every symbol the x86-64 system libraries have, so that what a program asks for can be checked.", minutes: 1, licence: None },
-    Step { id: "root", title: "Assemble the x86-64 system", about: "Apple's own x86-64 code where 27.3 has it; nothing from an older macOS is put in.", minutes: 2, licence: None },
+    Step { id: "root", title: "Assemble the x86-64 system", about: "Apple's own x86-64 code where {version} has it; nothing from an older macOS is put in.", minutes: 2, licence: None },
     Step {
         id: "translate",
-        title: "Recompile 27.3's programs",
+        title: "Recompile {version}'s programs",
         about: "The one-time translation: about 1,000 programs that Apple ships for arm64 only are recompiled to x86-64. The long step.",
         minutes: 55,
         licence: None,
@@ -96,7 +95,7 @@ pub struct Licence {
 }
 
 /// What `run` tells of itself: JSON, a kind each.
-///   {"kind":"begin","pid","job","kinds","only","until","system"}   the first of a run (job: started by the window)
+///   {"kind":"begin","pid","job","kinds","only","until","system","macos"}   the first of a run (job: started by the window)
 ///   {"kind":"step","id","title","state":"start"|"done"|"failed"|"skipped","n","of"[,"error"][,"seconds"]}
 ///   {"kind":"line","id","text"}                       a line the step said (also in its log)
 ///   {"kind":"status","id","text"}                     a passing line: a download's progress
@@ -106,7 +105,10 @@ pub struct Licence {
 pub type Say<'a> = &'a dyn Fn(&Value);
 
 struct Ctx {
-    /// <work>/system
+    version: Version,
+    /// the Kernel Debug Kit's build
+    kit: String,
+    /// the version's system folder
     sys: PathBuf,
     /// cargo's target folder for the engine's programs
     target: PathBuf,
@@ -114,12 +116,19 @@ struct Ctx {
 }
 
 impl Ctx {
-    fn new() -> Ctx {
+    fn new(v: &Version) -> Ctx {
         Ctx {
-            sys: system_dir(),
-            target: paths::work().join("engine").join("target"),
-            engine: engine::load().filter(|e| e.checkout.join(engine::PIPELINE).is_dir()),
+            version: v.clone(),
+            kit: v.kdk(),
+            sys: v.system_dir(),
+            target: v.engine_home().join("target"),
+            // (a checkout that has moved on to another build since it was named is not this version's any more)
+            engine: engine::load(v).filter(|e| e.checkout.join(engine::PIPELINE).is_dir() && versions::builds_of(&e.checkout).0 == v.build),
         }
+    }
+    /// work.json says something else now
+    fn engine_changed(&mut self) {
+        *self = Ctx::new(&self.version);
     }
     fn checkout(&self) -> Result<&Path> {
         self.engine.as_ref().map(|e| e.checkout.as_path()).ok_or_else(|| anyhow!("there is no engine yet (anthem setup run engine)"))
@@ -129,17 +138,26 @@ impl Ctx {
     }
     /// The engine's own where it names a good one (a user who has Anathema), else the system folder's.
     fn kdk(&self) -> PathBuf {
-        self.engine.as_ref().map(|e| e.kdk.clone()).filter(|k| engine::kernel_of(k).is_file()).unwrap_or_else(|| self.sys.join("kdk"))
+        self.engine
+            .as_ref()
+            .map(|e| e.kdk.clone())
+            .filter(|k| engine::kernel_of(k, &self.kit).is_file())
+            .unwrap_or_else(|| self.sys.join("kdk"))
     }
     fn sdk(&self) -> PathBuf {
         self.engine
             .as_ref()
             .map(|e| e.sdk.clone())
             .filter(|s| engine::headers_of(s).is_dir())
+            .or_else(engine::shared_sdk)
             .unwrap_or_else(|| self.sys.join("sdk/MacOSX.sdk"))
     }
     fn dmg(&self) -> PathBuf {
         self.sys.join("dl27/SharedSupport.dmg")
+    }
+    /// A Kernel Debug Kit the user brought along (`use_own`), in place of the download.
+    fn own_kdk(&self) -> PathBuf {
+        self.sys.join("kdk").join("brought.dmg")
     }
     fn deb(&self) -> PathBuf {
         self.sys.join("deb")
@@ -211,7 +229,7 @@ impl Ctx {
             "engine" => self.engine.is_some(),
             "programs" => self.media().is_file() && self.m27aot().is_file() && self.kextld().is_file(),
             "installer" => self.dmg().is_file() && s.join("dl27/SharedSupport.dmg.ok").is_file(),
-            "kdk" => engine::kernel_of(&self.kdk()).is_file(),
+            "kdk" => engine::kernel_of(&self.kdk(), &self.kit).is_file(),
             "sdk" => engine::headers_of(&self.sdk()).is_dir(),
             "runtime" => ["rt.stamp", "aot_rt.c.o", "aot_cxx.cpp.o"].iter().all(|f| s.join("prebuilt/rt").join(f).is_file()),
             "extract" => s.join("root27/.done").is_file(),
@@ -226,16 +244,17 @@ impl Ctx {
         }
     }
 
+    /// The user brought along what this step would download: it asks for no licence.
+    fn brought(&self, id: &str) -> bool {
+        id == "kdk" && self.own_kdk().is_file()
+    }
+
     /// Done: it ran to its end here (its marker), or what it makes is there.
     fn done(&self, id: &str) -> bool {
         self.made(id)
             || (self.marker(id).is_file()
                 && !["engine", "programs", "installer", "kdk", "sdk", "runtime", "install", "adbd", "images"].contains(&id))
     }
-}
-
-pub fn system_dir() -> PathBuf {
-    paths::work().join("system")
 }
 
 /// A system disk of a kind ("desktop", "headless") that set-up made: (the disk, its stick).
@@ -245,48 +264,119 @@ pub fn image(sys: &Path, kind: &str) -> Option<(PathBuf, PathBuf)> {
     (disk.is_file() && stick.is_file()).then_some((disk, stick))
 }
 
-/// The system disks there are: [{"kind", "disk", "stick"}].
-pub fn systems() -> Value {
-    let sys = system_dir();
+/// The system disks there are of a version: [{"kind", "disk", "stick", "macos", "label"}].
+pub fn systems(v: &Version) -> Value {
+    let sys = v.system_dir();
     json!(["desktop", "headless"]
         .iter()
-        .filter_map(|k| image(&sys, k).map(|(d, s)| json!({"kind": k, "disk": d, "stick": s})))
+        .filter_map(|k| image(&sys, k).map(|(d, s)| json!({"kind": k, "disk": d, "stick": s, "macos": v.build, "label": v.label()})))
         .collect::<Vec<_>>())
 }
 
+/// The nearest folder that is there, from `dir` up.
+fn existing(dir: &Path) -> PathBuf {
+    dir.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/")).to_path_buf()
+}
+
 fn free_gb(dir: &Path) -> Option<u64> {
-    let mut p = dir.to_path_buf();
-    while !p.exists() {
-        if !p.pop() {
-            return None;
-        }
-    }
-    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok()?;
+    let c = std::ffi::CString::new(existing(dir).as_os_str().as_encoded_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| st.f_bavail * st.f_frsize / (1 << 30))
 }
 
-/// The steps and how far they are: {"system", "free_gb", "steps": [{"id", "title", "about",
-/// "state": "done"|"todo", "minutes", "licence"}], "next", "minutes_left", "ready", "systems"}.
-pub fn plan() -> Value {
-    let c = Ctx::new();
+/// What a step takes of the disk while it runs and what of that is left when it has ended, in GB of
+/// files (a file system that compresses takes less). Measured with 26C5056a on 2026-12-14.
+fn room_of(step: &str, v: &Version, kinds: i64, reflinks: bool) -> (i64, i64) {
+    match step {
+        "engine" | "programs" | "sdk" | "runtime" | "exports" => (1, 1),
+        "installer" => {
+            let b = v.known.map(|k| k.installer_bytes).filter(|b| *b > 0).unwrap_or(19 << 30);
+            (b.div_ceil(1 << 30) as i64, b.div_ceil(1 << 30) as i64)
+        }
+        "kdk" => (3, 3),
+        "extract" => (ROOT27_GB, ROOT27_GB),
+        "root" => (29, 29),
+        "translate" => (3, 3),
+        "payload" => (19, 19),
+        // the folder and an image of it; then the root's and the payload's tars go, and the image
+        "install" => (60, 30 - 29 - 9),
+        // the disk as a container, then as qcow2, and the copy of the folder it is made from; a kind at a time
+        "images" => (30 * (kinds - 1) + if reflinks { 60 } else { 90 }, 30 * kinds),
+        _ => (0, 0),
+    }
+}
+
+/// The system as the installer has it (root27): needed until the payload is collected.
+const ROOT27_GB: i64 = 39;
+
+/// Whether copies in this folder share their blocks (btrfs, XFS, bcachefs): a copy of the system then takes nothing.
+fn reflinks(dir: &Path) -> bool {
+    let Ok(c) = std::ffi::CString::new(existing(dir).as_os_str().as_encoded_bytes()) else { return false };
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0) && [0x9123_683E, 0x5846_5342, 0xCA45_1A4E].contains(&(st.f_type & 0xffff_ffff))
+}
+
+/// The disk space these steps need at their fullest, in GB: (with everything kept, with root27 removed when
+/// it has served).
+fn room(steps: &[&str], v: &Version, kinds: i64, reflinks: bool, has_root27: bool) -> (i64, i64) {
+    let peak = |slim: bool| {
+        let (mut now, mut most) = (0, 0);
+        let mut root27 = has_root27;
+        for s in steps {
+            root27 |= *s == "extract";
+            if slim && root27 && ["install", "adbd", "images"].contains(s) {
+                now -= ROOT27_GB;
+                root27 = false;
+            }
+            let (takes, leaves) = room_of(s, v, kinds, reflinks);
+            most = most.max(now + takes);
+            now += leaves;
+        }
+        most
+    };
+    (peak(false), peak(true))
+}
+
+impl Ctx {
+    /// What the steps that are still to do need of the disk (`room`).
+    fn room_for(&self, steps: &[&str], kinds: i64) -> (i64, i64) {
+        room(steps, &self.version, kinds, reflinks(&self.sys), self.made("extract"))
+    }
+}
+
+/// Whether a version has a system disk, and what the rest of its set-up needs of the disk, in GB.
+pub fn need(v: &Version) -> (bool, u64) {
+    let c = Ctx::new(v);
+    let todo: Vec<&str> = STEPS.iter().map(|s| s.id).filter(|id| !c.done(id)).collect();
+    (c.done("images"), c.room_for(&todo, 1).1.max(0) as u64)
+}
+
+/// The steps of a version and how far they are: {"macos": the version, "versions": all there are (versions::describe),
+/// "system", "free_gb", "needs_gb", "steps": [{"id", "title", "about", "state": "done"|"todo", "minutes", "licence"}],
+/// "next", "minutes_left", "ready", "systems", "running", "running_macos": the build whose set-up runs now}.
+pub fn plan(v: &Version) -> Value {
+    let c = Ctx::new(v);
     let steps: Vec<Value> = STEPS
         .iter()
-        .map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": s.minutes, "licence": s.licence, "state": if c.done(s.id) { "done" } else { "todo" }}))
+        .map(|s| {
+            json!({"id": s.id, "title": v.fill(s.title), "about": v.fill(s.about), "minutes": s.minutes,
+                   "licence": s.licence.filter(|_| !c.brought(s.id)).map(|l| v.fill(l)), "state": if c.done(s.id) { "done" } else { "todo" }})
+        })
         .collect();
     let todo: Vec<&Step> = STEPS.iter().filter(|s| !c.done(s.id)).collect();
+    let ids: Vec<&str> = todo.iter().map(|s| s.id).collect();
     json!({
+        "macos": v.json(), "versions": versions::describe(),
         "system": c.sys, "free_gb": free_gb(&c.sys), "steps": steps,
         "next": todo.first().map(|s| s.id), "minutes_left": todo.iter().map(|s| s.minutes).sum::<u32>(),
-        "ready": c.done("images"), "systems": systems(), "running": running(),
-        // (a clean run's peak, with what is only needed for a while removed as it goes)
-        "needs_gb": if c.done("install") { 40 } else if c.done("extract") { 110 } else { 150 },
+        "ready": c.done("images"), "systems": systems(v), "running": running(v), "running_macos": running_any().map(|v| v.build),
+        "needs_gb": c.room_for(&ids, 1).1,
     })
 }
 
 pub fn plan_text(p: &Value) -> String {
-    let mut s = format!("Set-up, in {}", p["system"].as_str().unwrap_or(""));
-    if let Some(g) = p["free_gb"].as_u64() {
+    let mut s = format!("Set-up of {}, in {}", p["macos"]["label"].as_str().unwrap_or(""), p["system"].as_str().unwrap_or(""));
+    if let Some(g) = p["free_gb"].as_u64().filter(|_| !p["next"].is_null()) {
         s.push_str(&format!(" ({g} GB free; about {} GB needed from here)", p["needs_gb"]));
     }
     s.push('\n');
@@ -295,10 +385,28 @@ pub fn plan_text(p: &Value) -> String {
         let licence = if st["licence"].is_null() || st["state"] == "done" { "" } else { "  [asks you to accept a licence]" };
         s.push_str(&format!("  {mark}  {:<10} {}{licence}\n", st["id"].as_str().unwrap_or(""), st["title"].as_str().unwrap_or("")));
     }
+    // (the version is said in a command only where it is not the usual one)
+    let all = p["versions"].as_array().cloned().unwrap_or_default();
+    let build = p["macos"]["build"].as_str().unwrap_or("");
+    let usual = all.iter().any(|v| v["default"] == true && v["build"] == build);
+    let macos = if usual { String::new() } else { format!(" macos={build}") };
     s.push_str(&match p["next"].as_str() {
-        None => "Ready: anthem create NAME system=desktop\n".to_string(),
-        Some(next) => format!("Next: {next} (anthem setup run); about {} minutes for what is left\n", p["minutes_left"]),
+        None => format!("Ready: anthem create NAME system=desktop{macos}\n"),
+        Some(next) => format!("Next: {next} (anthem setup run{macos}); about {} minutes for what is left\n", p["minutes_left"]),
     });
+    if p["macos"]["tested"] == false && !build.is_empty() {
+        s.push_str(&format!("{} was not seen starting with Anthem yet: it may not.\n", p["macos"]["label"].as_str().unwrap_or("")));
+    }
+    for o in all.iter().filter(|o| o["build"] != build) {
+        let how = if o["ready"] == true {
+            "is set up"
+        } else if o["begun"] == true {
+            "is begun"
+        } else {
+            "can be set up beside it"
+        };
+        s.push_str(&format!("{} {how}: anthem setup macos={}\n", o["label"].as_str().unwrap_or(""), o["build"].as_str().unwrap_or("")));
+    }
     s
 }
 
@@ -317,30 +425,50 @@ fn licences_file() -> PathBuf {
     paths::work().join("library").join("licences.json")
 }
 
-/// When this text was accepted here before, if it was.
-pub fn accepted(sha256: &str) -> Option<String> {
-    let v: Value = serde_json::from_slice(&std::fs::read(licences_file()).ok()?).ok()?;
-    v[sha256]["accepted"].as_str().map(str::to_string)
+/// When this text was accepted here before for this version, if it was. (An acceptance is for the version it was
+/// given for: what was agreed to for a beta says nothing of the final release, whose text may even be the same.
+/// One written down without a version is from before there was a choice.)
+pub fn accepted(sha256: &str, v: &Version) -> Option<String> {
+    let all: Value = serde_json::from_slice(&std::fs::read(licences_file()).ok()?).ok()?;
+    accepted_in(&all[sha256], &v.build)
 }
 
-fn record(l: &Licence) -> Result<()> {
+fn accepted_in(entry: &Value, build: &str) -> Option<String> {
+    let when = if entry["macos"].is_object() {
+        &entry["macos"][build]
+    } else if build == versions::FIRST {
+        &entry["accepted"]
+    } else {
+        return None;
+    };
+    when.as_str().map(str::to_string)
+}
+
+fn record(l: &Licence, v: &Version) -> Result<()> {
     let f = licences_file();
     std::fs::create_dir_all(f.parent().unwrap())?;
-    let mut v: Value =
+    let mut all: Value =
         std::fs::read(&f).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     let now = Command::new("date")
         .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    v[&l.sha256] = json!({"what": l.what, "accepted": now, "text": l.file});
-    std::fs::write(f, crate::jsonfmt::to_string(&v))?;
+    let mut per = json!({});
+    for b in versions::list() {
+        if let Some(when) = accepted_in(&all[&l.sha256], &b.build) {
+            per[&b.build] = json!(when);
+        }
+    }
+    per[&v.build] = json!(now);
+    all[&l.sha256] = json!({"what": l.what, "accepted": now, "text": l.file, "macos": per});
+    std::fs::write(f, crate::jsonfmt::to_string(&all))?;
     Ok(())
 }
 
-/// The user's yes to a licence, asked unless this very text was accepted here before. Err: not accepted.
-fn agree(id: &str, l: &Licence, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
-    if let Some(when) = accepted(&l.sha256) {
+/// The user's yes to a licence, asked unless this very text was accepted here for this version before. Err: not accepted.
+fn agree(c: &Ctx, id: &str, l: &Licence, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+    if let Some(when) = accepted(&l.sha256, &c.version) {
         say(
             &json!({"kind": "line", "id": id, "text": format!("{}: accepted here on {when} (this text, sha256 {})", l.what, &l.sha256[..16])}),
         );
@@ -350,10 +478,32 @@ fn agree(id: &str, l: &Licence, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Res
     if !ask(l) {
         bail!("{} was not accepted: nothing was downloaded", l.what);
     }
-    record(l)
+    record(l, &c.version)
 }
 
-const KDK_NOTICE: &str = "Apple's Kernel Debug Kit for macOS 27.3 (build 26C5056a)
+/// What a licence step calls the licence, for this version.
+fn licence_of(c: &Ctx, id: &str) -> String {
+    c.version.fill(STEPS.iter().find(|s| s.id == id).and_then(|s| s.licence).unwrap_or_default())
+}
+
+/// The notice before the Kernel Debug Kit is fetched. For 26C5056a word for word what it always was: an
+/// acceptance given before still counts.
+fn kdk_notice(v: &Version, kit: &str) -> String {
+    let mut s = KDK_NOTICE.replace("{kdk}", kit).replace("{version}", v.known.map(|k| k.version).unwrap_or("27"));
+    if v.build != versions::FIRST {
+        s = s.replace("(github.com/dortania/KdkSupportPkg, 1.1 GB)", "(github.com/dortania/KdkSupportPkg, 1.3 GB)");
+    }
+    if kit != v.build {
+        s = s.replacen(
+            "\n\n",
+            &format!("\nIt is used for macOS {}, for which Apple published no kit of its own: the kernel is the same.\n\n", v.build),
+            1,
+        );
+    }
+    s
+}
+
+const KDK_NOTICE: &str = "Apple's Kernel Debug Kit for macOS {version} (build {kdk})
 
 The Kernel Debug Kit is Apple's software: the macOS kernel and Apple's kernel extensions with their
 debugging information. Apple publishes it for developers on developer.apple.com, under the terms that
@@ -393,14 +543,27 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
     let sys = c.sys.clone();
     match id {
         "engine" => {
-            let at = paths::work().join("engine").join("anathema");
+            let Some(k) = c.version.known else {
+                bail!("Anthem knows no Anathema for macOS {}: name a checkout (anthem engine set checkout=...)", c.version.build);
+            };
+            let at = c.version.engine_home().join("anathema");
             if !at.join(".git").is_dir() {
-                let mut cmd = Command::new("git");
-                cmd.args(["clone", "--branch", ENGINE_BRANCH, ENGINE_URL]).arg(&at);
-                run(c, id, &mut cmd, say)?;
+                run(c, id, Command::new("git").args(["clone", "--no-checkout", k.repository]).arg(&at), say)?;
             }
-            engine::set(&json!({ "checkout": at }))?;
-            c.engine = engine::load();
+            if !at.join(engine::PIPELINE).is_dir() {
+                run(c, id, Command::new("git").arg("-C").arg(&at).args(["-c", "advice.detachedHead=false", "checkout", k.revision]), say)?;
+            }
+            let (build, _) = versions::builds_of(&at);
+            if build != c.version.build {
+                bail!(
+                    "{} of {} is for macOS {build} now, not for {}: name a checkout for it (anthem engine set checkout=...)",
+                    k.revision,
+                    k.repository,
+                    c.version.build
+                );
+            }
+            engine::set(&json!({ "macos": c.version.build, "checkout": at }))?;
+            c.engine_changed();
             Ok(())
         }
         "programs" => {
@@ -418,43 +581,51 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
         "installer" => {
             let dest = sys.join("dl27");
             let tool = c.pipeline()?.join("fetch_apple.py");
-            let out = Command::new("python3").arg("-I").arg(&tool).args([BUILD, "--dest"]).arg(&dest).arg("--license-only").output()?;
+            let out = Command::new("python3")
+                .arg("-I")
+                .arg(&tool)
+                .args([c.version.build.as_str(), "--dest"])
+                .arg(&dest)
+                .arg("--license-only")
+                .output()?;
             if !out.status.success() {
                 bail!("Apple's licence could not be fetched: {}", String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or(""));
             }
             let file = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-            let l =
-                Licence { what: STEPS[2].licence.unwrap().into(), text: std::fs::read_to_string(&file)?, sha256: sha256_hex(&file)?, file };
-            agree(id, &l, say, ask)?;
+            let l = Licence { what: licence_of(c, id), text: std::fs::read_to_string(&file)?, sha256: sha256_hex(&file)?, file };
+            agree(c, id, &l, say, ask)?;
             let mut cmd = Command::new("python3");
-            cmd.arg("-I").arg(&tool).args([BUILD, "--dest"]).arg(&dest).arg("--accept-license");
+            cmd.arg("-I").arg(&tool).args([c.version.build.as_str(), "--dest"]).arg(&dest).arg("--accept-license");
             run(c, id, &mut cmd, say)?;
             std::fs::write(sys.join("dl27/SharedSupport.dmg.ok"), b"")?;
             Ok(())
         }
         "kdk" => {
-            let file = sys.join("kdk-notice.txt");
-            std::fs::create_dir_all(&sys)?;
-            std::fs::write(&file, KDK_NOTICE)?;
-            let l = Licence { what: STEPS[3].licence.unwrap().into(), text: KDK_NOTICE.into(), sha256: sha256_hex(&file)?, file };
-            agree(id, &l, say, ask)?;
             let kdk = sys.join("kdk");
-            let out = {
-                say(&json!({"kind": "line", "id": id, "text": "Downloading the Kernel Debug Kit (1.1 GB)"}));
-                Command::new(c.media()).args(["kdk", "fetch", BUILD, "--out"]).arg(&kdk).output()?
+            let dmg = if c.own_kdk().is_file() {
+                c.own_kdk().to_string_lossy().to_string()
+            } else {
+                let file = sys.join("kdk-notice.txt");
+                std::fs::create_dir_all(&sys)?;
+                let text = kdk_notice(&c.version, &c.kit);
+                std::fs::write(&file, &text)?;
+                let l = Licence { what: licence_of(c, id), text, sha256: sha256_hex(&file)?, file };
+                agree(c, id, &l, say, ask)?;
+                say(&json!({"kind": "line", "id": id, "text": format!("Downloading the Kernel Debug Kit {} (1.3 GB)", c.kit)}));
+                let out = Command::new(c.media()).args(["kdk", "fetch", &c.kit, "--out"]).arg(&kdk).output()?;
+                if !out.status.success() {
+                    bail!(
+                        "the Kernel Debug Kit could not be fetched: {}",
+                        String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("")
+                    );
+                }
+                String::from_utf8_lossy(&out.stdout).trim().lines().last().unwrap_or("").to_string()
             };
-            if !out.status.success() {
-                bail!(
-                    "the Kernel Debug Kit could not be fetched: {}",
-                    String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("")
-                );
-            }
-            let dmg = String::from_utf8_lossy(&out.stdout).trim().lines().last().unwrap_or("").to_string();
             let mut cmd = Command::new(c.media());
-            cmd.args(["kdk", "extract", &dmg]).arg(kdk.join(format!("k_{BUILD}/kdk_files")));
+            cmd.args(["kdk", "extract", &dmg]).arg(kdk.join(format!("k_{}/kdk_files", c.kit)));
             run(c, id, &mut cmd, say)?;
-            engine::set(&json!({ "kdk": kdk }))?;
-            c.engine = engine::load();
+            engine::set(&json!({ "macos": c.version.build, "kdk": kdk }))?;
+            c.engine_changed();
             Ok(())
         }
         "sdk" => {
@@ -468,14 +639,13 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
                 );
             }
             let file = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().lines().last().unwrap_or(""));
-            let l =
-                Licence { what: STEPS[4].licence.unwrap().into(), text: std::fs::read_to_string(&file)?, sha256: sha256_hex(&file)?, file };
-            agree(id, &l, say, ask)?;
+            let l = Licence { what: licence_of(c, id), text: std::fs::read_to_string(&file)?, sha256: sha256_hex(&file)?, file };
+            agree(c, id, &l, say, ask)?;
             let mut cmd = Command::new("python3");
             cmd.arg("-I").arg(&tool).arg("--dest").arg(&dest).arg("--accept-license");
             run(c, id, &mut cmd, say)?;
-            engine::set(&json!({ "sdk": dest.join("MacOSX.sdk") }))?;
-            c.engine = engine::load();
+            engine::set(&json!({ "macos": c.version.build, "sdk": dest.join("MacOSX.sdk") }))?;
+            c.engine_changed();
             Ok(())
         }
         "runtime" => {
@@ -551,10 +721,50 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
     }
 }
 
+/// What a step needs of the checkout: a file, and a word that has to be in it ("": the file alone).
+const PARTS: &[(&str, &str, &str)] = &[
+    ("programs", "crates/anathema-media/Cargo.toml", ""),
+    ("programs", "tools/m27/aot/Cargo.toml", ""),
+    ("installer", "tools/m27/r273/pipeline/fetch_apple.py", "--license-only"),
+    ("sdk", "tools/m27/kext/fetch_kernel_headers.py", "--license-only"),
+    ("runtime", "tools/m27/aot/rt/sdkfree/fetch-libcxx.sh", ""),
+    ("extract", "tools/m27/r273/pipeline/05-src-portable.sh", ""),
+    ("exports", "tools/m27/r273/pipeline/10-tahoe-portable.sh", "none"),
+    ("root", "tools/m27/r273/pipeline/30-root-portable.sh", ""),
+    ("translate", "tools/m27/r273/pipeline/40-aot-portable.sh", ""),
+    ("payload", "tools/m27/r273/pipeline/50-payload-portable.sh", ""),
+    ("install", "tools/m27/r273/pipeline/81-install-host.sh", "KEEP_TREE"),
+    ("adbd", "tools/m27/adbd/build.sh", ""),
+    ("images", "tools/m27/r273/pipeline/92-vm-images.sh", ""),
+    ("images", "tools/m27/r273/pipeline/70-stick-portable.sh", "M27_HEADLESS"),
+];
+
+/// What these steps need and the checkout does not have: ["images: tools/m27/r273/pipeline/92-vm-images.sh"].
+fn lacks(checkout: &Path, steps: &[&str]) -> Vec<String> {
+    PARTS
+        .iter()
+        .filter(|(step, file, word)| {
+            steps.contains(step) && !std::fs::read_to_string(checkout.join(file)).is_ok_and(|text| text.contains(word))
+        })
+        .map(|(step, file, word)| format!("{step}: {file}{}", if word.is_empty() { String::new() } else { format!(" with {word}") }))
+        .collect()
+}
+
 /// Runs the steps that are not done, in order, up to and with `until` (None: all of them);
 /// `only`: that one step, done before or not. `ask` puts a licence before the user and says
-/// whether they accepted it. `kinds`: "desktop", "headless" or "both", for the last step.
-pub fn run_steps(only: Option<&str>, until: Option<&str>, kinds: &str, say: Say, ask: &dyn Fn(&Licence) -> bool, job: bool) -> Result<()> {
+/// whether they accepted it. `kinds`: "desktop", "headless" or "both", for the last step. `anyway`: also
+/// where the disk is too small for it.
+#[allow(clippy::too_many_arguments)]
+pub fn run_steps(
+    v: &Version,
+    anyway: bool,
+    only: Option<&str>,
+    until: Option<&str>,
+    kinds: &str,
+    say: Say,
+    ask: &dyn Fn(&Licence) -> bool,
+    job: bool,
+) -> Result<()> {
     if !["desktop", "headless", "both"].contains(&kinds) {
         bail!("kinds: desktop, headless or both, not \"{kinds}\"");
     }
@@ -571,7 +781,15 @@ pub fn run_steps(only: Option<&str>, until: Option<&str>, kinds: &str, say: Say,
         outer(&v);
     };
     let say: Say = &timed;
-    let mut c = Ctx::new();
+    let mut c = Ctx::new(v);
+    if let Some(other) = running_any().filter(|o| o != v) {
+        bail!("a set-up of {} is running: one at a time", other.label());
+    }
+    let last = until.and_then(|u| STEPS.iter().position(|s| s.id == u)).unwrap_or(STEPS.len() - 1);
+    let todo: Vec<&str> = STEPS[..=last].iter().map(|s| s.id).filter(|id| only.map_or(!c.done(id), |o| o == *id)).collect();
+    if !anyway {
+        enough_room(&c, &todo, kinds)?;
+    }
     std::fs::create_dir_all(c.sys.join("done"))?;
     // one set-up at a time in the system folder
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(c.sys.join("setup.lock"))?;
@@ -579,12 +797,15 @@ pub fn run_steps(only: Option<&str>, until: Option<&str>, kinds: &str, say: Say,
         bail!("a set-up is running already in {}", c.sys.display());
     }
     let of = STEPS.len();
-    say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "kinds": kinds, "only": only, "until": until, "system": c.sys}));
+    say(
+        &json!({"kind": "begin", "pid": std::process::id(), "job": job, "kinds": kinds, "only": only, "until": until, "system": c.sys, "macos": v.build}),
+    );
     for (n, step) in STEPS.iter().enumerate() {
         if only.is_some_and(|o| o != step.id) {
             continue;
         }
-        let about = json!({"kind": "step", "id": step.id, "title": step.title, "n": n + 1, "of": of});
+        let title = v.fill(step.title);
+        let about = json!({"kind": "step", "id": step.id, "title": title, "n": n + 1, "of": of});
         let with = |state: &str, more: Value| {
             let mut v = about.clone();
             v["state"] = json!(state);
@@ -596,18 +817,21 @@ pub fn run_steps(only: Option<&str>, until: Option<&str>, kinds: &str, say: Say,
         if only.is_none() && c.done(step.id) {
             say(&with("skipped", json!({})));
         } else {
-            say(&with("start", json!({"about": step.about, "minutes": step.minutes})));
+            say(&with("start", json!({"about": v.fill(step.about), "minutes": step.minutes})));
             let t0 = std::time::Instant::now();
             let _ = std::fs::remove_file(c.log(step.id));
             let _ = std::fs::remove_file(c.marker(step.id));
-            match do_step(&mut c, step.id, kinds, say, ask) {
+            let done = complete(&c, &todo[todo.iter().position(|t| *t == step.id).unwrap_or(0)..])
+                .and_then(|_| make_room(&c, step.id, &todo, kinds, say))
+                .and_then(|_| do_step(&mut c, step.id, kinds, say, ask));
+            match done {
                 Ok(()) => {
                     std::fs::write(c.marker(step.id), b"")?;
                     say(&with("done", json!({"seconds": t0.elapsed().as_secs()})));
                 }
                 Err(e) => {
                     say(&with("failed", json!({"error": format!("{e:#}"), "log": c.log(step.id), "seconds": t0.elapsed().as_secs()})));
-                    return Err(e.context(format!("the step \"{}\" ({})", step.id, step.title)));
+                    return Err(e.context(format!("the step \"{}\" ({title})", step.id)));
                 }
             }
         }
@@ -618,23 +842,103 @@ pub fn run_steps(only: Option<&str>, until: Option<&str>, kinds: &str, say: Say,
     Ok(())
 }
 
+/// Err where the checkout cannot do what is left to do, before anything is asked of the user or downloaded for it.
+fn complete(c: &Ctx, left: &[&str]) -> Result<()> {
+    let Some(e) = &c.engine else { return Ok(()) };
+    let lacks = lacks(&e.checkout, left);
+    if !lacks.is_empty() {
+        let can = left.iter().take_while(|s| !lacks.iter().any(|l| l.split(':').next() == Some(**s))).last();
+        bail!(
+            "this Anathema ({}) cannot do all of what is left for {}; it has no\n  {}\nName another checkout for it (anthem engine set \
+             checkout=...){}",
+            e.checkout.display(),
+            c.version.label(),
+            lacks.join("\n  "),
+            can.map(|s| format!(", or run the steps it can do (--until {s})")).unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+/// Err where the disk has no room for these steps.
+fn enough_room(c: &Ctx, todo: &[&str], kinds: &str) -> Result<()> {
+    let needs = c.room_for(todo, if kinds == "both" { 2 } else { 1 }).1;
+    match free_gb(&c.sys) {
+        Some(free) if (free as i64) < needs => bail!(
+            "{} needs about {needs} GB of disk space from here, and {} has {free} GB free. Make room, or put the work folder on \
+             another disk (ANTHEM_WORK). --anyway starts it all the same: a file system that compresses takes less",
+            c.version.label(),
+            existing(&c.sys).display()
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Before the system is installed into a folder: where the rest would not fit beside it, the system as the
+/// installer had it is removed. It has served by then, and can be unpacked again from the installer image.
+fn make_room(c: &Ctx, step: &str, todo: &[&str], kinds: &str, say: Say) -> Result<()> {
+    if !["install", "images"].contains(&step) || !c.made("extract") {
+        return Ok(());
+    }
+    let left = &todo[todo.iter().position(|t| *t == step).unwrap_or(0)..];
+    let needs = c.room_for(left, if kinds == "both" { 2 } else { 1 }).0;
+    if free_gb(&c.sys).is_none_or(|free| free as i64 >= needs + 10) {
+        return Ok(());
+    }
+    say(
+        &json!({"kind": "line", "id": step, "text": "The disk is short: removing the system as the installer had it (39 GB; it can be unpacked again)"}),
+    );
+    let _ = std::fs::write(c.marker("extract"), b"");
+    let root = c.sys.join("root27");
+    // (its mark of being whole first: what is left of an interrupted removal is not taken for a system)
+    let _ = std::fs::remove_file(root.join(".done"));
+    run(c, step, Command::new("chmod").args(["-R", "u+rwX"]).arg(&root), say)?;
+    run(c, step, Command::new("rm").arg("-rf").arg(&root), say)
+}
+
 /// Brings along what the user already has, in place of a download: {"installer": FILE} - Apple's
-/// SharedSupport.dmg for 26C5056a (a link to it is made; the file stays where it is).
-pub fn use_own(what: &Value) -> Result<()> {
-    let c = Ctx::new();
-    for (k, v) in what.as_object().ok_or_else(|| anyhow!("setup use installer=FILE"))? {
+/// SharedSupport.dmg for this version -, {"kdk": FILE} - the image of its Kernel Debug Kit. A link to the
+/// file is made; it stays where it is and is only read.
+pub fn use_own(v: &Version, what: &Value) -> Result<()> {
+    let c = Ctx::new(v);
+    let what = what.as_object().ok_or_else(|| anyhow!("setup use installer=FILE or kdk=FILE"))?;
+    for (k, f) in what.iter().filter(|(k, _)| *k != "macos") {
+        let file = std::fs::canonicalize(f.as_str().unwrap_or("")).with_context(|| format!("there is no file {f}"))?;
+        let bytes = std::fs::metadata(&file)?.len();
         match k.as_str() {
             "installer" => {
-                let file = std::fs::canonicalize(v.as_str().unwrap_or("")).with_context(|| format!("there is no file {v}"))?;
-                if std::fs::metadata(&file)?.len() < (10u64 << 30) {
-                    bail!("{} is not the installer image: Apple's SharedSupport.dmg for 27.3 has 18.7 GB", file.display());
+                if bytes < (10u64 << 30) {
+                    bail!(
+                        "{}",
+                        v.fill(&format!(
+                            "{} is not the installer image: Apple's SharedSupport.dmg for {{name}} has {{gb}} GB",
+                            file.display()
+                        ))
+                    );
+                }
+                if let Some(o) = versions::KNOWN.iter().find(|o| o.installer_bytes == bytes && o.build != v.build) {
+                    bail!("{} is the installer image of {}, not of {}", file.display(), Version::of(o.build).label(), v.label());
                 }
                 std::fs::create_dir_all(c.sys.join("dl27"))?;
                 let _ = std::fs::remove_file(c.dmg());
                 std::os::unix::fs::symlink(&file, c.dmg())?;
                 std::fs::write(c.sys.join("dl27/SharedSupport.dmg.ok"), b"")?;
             }
-            other => bail!("setup use takes installer=FILE, not \"{other}\""),
+            "kdk" => {
+                if let Some(k) = v.known.filter(|k| k.kdk == c.kit) {
+                    if bytes != k.kdk_bytes || sha256_hex(&file)? != k.kdk_sha256 {
+                        bail!(
+                            "{} is not the Kernel Debug Kit {} as Apple published it (its size or checksum differs)",
+                            file.display(),
+                            c.kit
+                        );
+                    }
+                }
+                std::fs::create_dir_all(c.sys.join("kdk"))?;
+                let _ = std::fs::remove_file(c.own_kdk());
+                std::os::unix::fs::symlink(&file, c.own_kdk())?;
+            }
+            other => bail!("setup use takes installer=FILE and kdk=FILE, not \"{other}\""),
         }
     }
     Ok(())
@@ -643,45 +947,54 @@ pub fn use_own(what: &Value) -> Result<()> {
 // ---- set-up as a job of its own: started by the window, going on when the window is closed
 
 /// Everything the job says, a line of JSON each (`Say`'s kinds), from its start.
-pub fn events_file() -> PathBuf {
-    system_dir().join("events.jsonl")
+pub fn events_file(v: &Version) -> PathBuf {
+    v.system_dir().join("events.jsonl")
 }
 
-fn answer_file() -> PathBuf {
-    system_dir().join("answer")
+fn answer_file(v: &Version) -> PathBuf {
+    v.system_dir().join("answer")
 }
 
-fn pid_file() -> PathBuf {
-    system_dir().join("job.pid")
+fn pid_file(v: &Version) -> PathBuf {
+    v.system_dir().join("job.pid")
 }
 
-/// A set-up is running in the system folder (this program's, or another's): it holds the lock.
-pub fn running() -> bool {
-    let Ok(f) = std::fs::File::open(system_dir().join("setup.lock")) else { return false };
+/// The version whose set-up is running now, if one is.
+pub fn running_any() -> Option<Version> {
+    versions::list().into_iter().find(running)
+}
+
+/// A set-up is running in the version's system folder (this program's, or another's): it holds the lock.
+pub fn running(v: &Version) -> bool {
+    let Ok(f) = std::fs::File::open(v.system_dir().join("setup.lock")) else { return false };
     matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// The lock a set-up holds while it runs (`running`); None: another holds it.
-pub fn hold() -> Result<Option<std::fs::File>> {
-    std::fs::create_dir_all(system_dir())?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(system_dir().join("setup.lock"))?;
+pub fn hold(v: &Version) -> Result<Option<std::fs::File>> {
+    std::fs::create_dir_all(v.system_dir())?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(v.system_dir().join("setup.lock"))?;
     Ok(lock.try_lock().is_ok().then_some(lock))
 }
 
 /// Starts `anthem setup run --job` detached from this program: it goes on when this program ends.
 /// What it does is read from `events_file`; a licence is answered with `answer`.
-pub fn start_job(kinds: &str, only: Option<&str>) -> Result<()> {
-    if running() {
-        bail!("a set-up is running already");
+pub fn start_job(v: &Version, kinds: &str, only: Option<&str>) -> Result<()> {
+    if let Some(r) = running_any() {
+        bail!("a set-up of {} is running already", r.label());
     }
-    std::fs::create_dir_all(system_dir())?;
-    std::fs::write(events_file(), b"")?;
-    let _ = std::fs::remove_file(answer_file());
-    let log = std::fs::File::create(system_dir().join("job.log"))?;
+    // (what would end the job at once is said to whoever starts it)
+    let c = Ctx::new(v);
+    enough_room(&c, &STEPS.iter().map(|s| s.id).filter(|id| only.map_or(!c.done(id), |o| o == *id)).collect::<Vec<_>>(), kinds)?;
+    std::fs::create_dir_all(v.system_dir())?;
+    std::fs::write(events_file(v), b"")?;
+    let _ = std::fs::remove_file(answer_file(v));
+    let log = std::fs::File::create(v.system_dir().join("job.log"))?;
     let kinds = format!("kinds={kinds}");
     let mut args = vec!["setup", "run"];
     args.extend(only);
-    args.extend(["--job", &kinds]);
+    let macos = format!("macos={}", v.build);
+    args.extend(["--job", &kinds, &macos]);
     let mut cmd = crate::detach::command(&paths::cli(), &args, "anthem set-up");
     cmd.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
     crate::detach::spawn(&mut cmd).with_context(|| format!("starting {}", paths::cli().display()))?;
@@ -690,31 +1003,31 @@ pub fn start_job(kinds: &str, only: Option<&str>) -> Result<()> {
 
 /// What the job does at its start: a process group of its own, so that `stop_job` ends the step it
 /// is running with it, and its number written down.
-pub fn job_begins() -> Result<()> {
+pub fn job_begins(v: &Version) -> Result<()> {
     unsafe { libc::setpgid(0, 0) };
-    std::fs::create_dir_all(system_dir())?;
-    std::fs::write(pid_file(), std::process::id().to_string())?;
+    std::fs::create_dir_all(v.system_dir())?;
+    std::fs::write(pid_file(v), std::process::id().to_string())?;
     Ok(())
 }
 
 /// The job's end: its number taken away.
-pub fn job_ends() {
-    let _ = std::fs::remove_file(pid_file());
+pub fn job_ends(v: &Version) {
+    let _ = std::fs::remove_file(pid_file(v));
 }
 
 /// Ends a running job and the step it is at. The step starts again from its beginning next time
 /// (a download, and the recompiling, go on where they stopped).
-pub fn stop_job() -> Result<()> {
-    if !running() {
+pub fn stop_job(v: &Version) -> Result<()> {
+    if !running(v) {
         return Ok(());
     }
-    let pid: i32 = std::fs::read_to_string(pid_file())
+    let pid: i32 = std::fs::read_to_string(pid_file(v))
         .ok()
         .and_then(|t| t.trim().parse().ok())
         .ok_or_else(|| anyhow!("the running set-up was not started as a job: end it where it was started"))?;
     unsafe { libc::kill(-pid, libc::SIGTERM) };
     for _ in 0..50 {
-        if !running() {
+        if !running(v) {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -725,18 +1038,18 @@ pub fn stop_job() -> Result<()> {
 
 /// The user's answer to the licence the job is asking about (its "licence" event): yes, to the
 /// text of this sha256, or no.
-pub fn answer(sha256: &str, agree: bool) -> Result<()> {
-    let new = system_dir().join("answer.new");
+pub fn answer(v: &Version, sha256: &str, agree: bool) -> Result<()> {
+    let new = v.system_dir().join("answer.new");
     std::fs::write(&new, if agree { format!("AGREE {sha256}\n") } else { "NO\n".to_string() })?;
-    std::fs::rename(new, answer_file())?;
+    std::fs::rename(new, answer_file(v))?;
     Ok(())
 }
 
 /// The job's side of `answer`: waits for the user's word on this licence.
-pub fn await_answer(l: &Licence) -> bool {
+pub fn await_answer(v: &Version, l: &Licence) -> bool {
     loop {
-        if let Ok(text) = std::fs::read_to_string(answer_file()) {
-            let _ = std::fs::remove_file(answer_file());
+        if let Ok(text) = std::fs::read_to_string(answer_file(v)) {
+            let _ = std::fs::remove_file(answer_file(v));
             return text.trim() == format!("AGREE {}", l.sha256);
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -745,13 +1058,13 @@ pub fn await_answer(l: &Licence) -> bool {
 
 /// The job's events from line `from` on: {"events": [...], "next": the line to ask from next
 /// time, "running"}. The window asks this a few times a second.
-pub fn events(from: usize) -> Value {
-    let text = std::fs::read_to_string(events_file()).unwrap_or_default();
+pub fn events(v: &Version, from: usize) -> Value {
+    let text = std::fs::read_to_string(events_file(v)).unwrap_or_default();
     // (a line still being written is left for next time)
     let whole = text.rfind('\n').map(|i| &text[..i + 1]).unwrap_or("");
     let lines: Vec<&str> = whole.lines().collect();
     let new: Vec<Value> = lines.iter().skip(from).filter_map(|l| serde_json::from_str(l).ok()).collect();
-    json!({"events": new, "next": lines.len().max(from.min(lines.len())), "running": running()})
+    json!({"events": new, "next": lines.len().max(from.min(lines.len())), "running": running(v)})
 }
 
 #[cfg(test)]
@@ -765,14 +1078,12 @@ mod tests {
         }
         let with: Vec<&str> = STEPS.iter().filter(|s| s.licence.is_some()).map(|s| s.id).collect();
         assert_eq!(with, ["installer", "kdk", "sdk"]);
-        // (do_step names them by their place)
-        assert_eq!((STEPS[2].id, STEPS[3].id, STEPS[4].id), ("installer", "kdk", "sdk"));
     }
 
     #[test]
     fn a_plan_of_an_empty_folder() {
         std::env::set_var("ANTHEM_WORK", std::env::temp_dir().join(format!("anthem-setup-{}", std::process::id())));
-        let p = plan();
+        let p = plan(&Version::of(versions::FIRST));
         assert_eq!(p["next"], "engine");
         assert_eq!(p["ready"], false);
         assert!(plan_text(&p).contains("Next: engine"));

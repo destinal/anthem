@@ -394,11 +394,15 @@ public:
             set(it, IdRole, id);
             set(it, StateRole, state);
             set(it, NameRole, m["name"].toString());
-            set(it, WhatRole, kindName(m["kind"].toString()));
+            // (which macOS is on its disk, short: "27.3 beta"; whole in the tip)
+            const QJsonObject mac = m["macos"].toObject();
+            QStringList what{kindName(m["kind"].toString()), mac["name"].toString().replace(QLatin1String("macOS "), QString())};
+            what.removeAll(QString());
+            set(it, WhatRole, what.join(QStringLiteral(" · ")));
             set(it, KindRole, int(st.kind));
             set(it, WordsRole, st.words);
-            it->setData(Qt::AccessibleTextRole, QStringLiteral("%1, %2, %3").arg(m["name"].toString(), kindName(m["kind"].toString()), st.words));
-            it->setToolTip(m["name"].toString());
+            it->setData(Qt::AccessibleTextRole, QStringLiteral("%1, %2, %3").arg(m["name"].toString(), what.join(QStringLiteral(", ")), st.words));
+            it->setToolTip(mac["label"].toString().isEmpty() ? m["name"].toString() : m["name"].toString() + '\n' + mac["label"].toString());
             if (id == keep)
                 row = i;
         }

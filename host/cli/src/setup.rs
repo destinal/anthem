@@ -1,6 +1,7 @@
 //! `setup`: from an empty work folder to a system disk, a step at a time, each one resumable.
 
 use anthem_core::setup::{self, Licence};
+use anthem_core::versions::Version;
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::io::{BufRead, IsTerminal, Write};
@@ -45,11 +46,11 @@ fn ask_on_stdin(l: &Licence) -> bool {
     std::io::stdin().lock().read_line(&mut line).is_ok() && line.trim() == format!("AGREE {}", l.sha256)
 }
 
-fn replay(file: &std::path::Path) -> Result<i32> {
-    let _lock = setup::hold()?.ok_or_else(|| anyhow::anyhow!("a set-up is running already"))?;
+fn replay(macos: &Version, file: &std::path::Path) -> Result<i32> {
+    let _lock = setup::hold(macos)?.ok_or_else(|| anyhow::anyhow!("a set-up is running already"))?;
     let ms = std::env::var("ANTHEM_SETUP_REPLAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(20u64);
     let say = |v: &Value| {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(setup::events_file()) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(setup::events_file(macos)) {
             let _ = writeln!(f, "{v}");
         }
     };
@@ -59,7 +60,7 @@ fn replay(file: &std::path::Path) -> Result<i32> {
         if v["kind"] == "licence" {
             let word = |k: &str| v[k].as_str().unwrap_or("").to_string();
             let l = Licence { what: word("what"), text: String::new(), sha256: word("sha256"), file: word("file").into() };
-            if !setup::await_answer(&l) {
+            if !setup::await_answer(macos, &l) {
                 say(&serde_json::json!({"kind": "step", "id": v["id"], "title": l.what, "state": "failed", "n": 0, "of": 0, "seconds": 0,
                                         "error": format!("{} was not accepted: nothing was downloaded", l.what)}));
                 say(&serde_json::json!({"kind": "end", "ok": false, "error": format!("{} was not accepted", l.what)}));
@@ -74,9 +75,12 @@ fn replay(file: &std::path::Path) -> Result<i32> {
 
 pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Result<i32> {
     let json = has(args, "--json");
-    match args.get(1).map(String::as_str) {
+    // macos=BUILD: which version of macOS is set up
+    let named = args.iter().find_map(|a| a.strip_prefix("macos="));
+    let macos = &Version::named_or_default(named)?;
+    match args.iter().filter(|a| !a.starts_with("macos=")).nth(1).map(String::as_str) {
         None | Some("--json") => {
-            let p = setup::plan();
+            let p = setup::plan(macos);
             if json {
                 println!("{}", serde_json::to_string_pretty(&p)?);
             } else {
@@ -87,10 +91,10 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
         Some("use") => {
             let words: Vec<String> = args[2..].iter().filter(|a| a.contains('=')).cloned().collect();
             if words.is_empty() {
-                bail!("setup use installer=FILE");
+                bail!("setup use installer=FILE or kdk=FILE [macos=BUILD]");
             }
-            setup::use_own(&pairs(&words)?)?;
-            print!("{}", setup::plan_text(&setup::plan()));
+            setup::use_own(macos, &pairs(&words)?)?;
+            print!("{}", setup::plan_text(&setup::plan(macos)));
             Ok(0)
         }
         Some("run") => {
@@ -98,21 +102,21 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             // a licence is answered through that folder (setup::answer)
             let job = has(args, "--job");
             if job {
-                setup::job_begins()?;
+                setup::job_begins(macos)?;
                 // ANTHEM_SETUP_REPLAY=FILE (for trying the window): no step is run; the events recorded in FILE
                 // (a set-up's --progress json) are said again, ANTHEM_SETUP_REPLAY_MS apart (20), and a licence
                 // among them is really waited on
                 if let Some(file) = std::env::var_os("ANTHEM_SETUP_REPLAY") {
-                    return replay(std::path::Path::new(&file));
+                    return replay(macos, std::path::Path::new(&file));
                 }
             }
             let events = job || value(args, "--progress") == Some("json");
             let to_file = |v: &Value| {
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(setup::events_file()) {
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(setup::events_file(macos)) {
                     let _ = writeln!(f, "{v}");
                 }
             };
-            let only = args.get(2).filter(|a| !a.starts_with("--") && !a.contains('=')).map(String::as_str);
+            let only = args.iter().skip(2).find(|a| !a.starts_with("--") && !a.contains('=') && value(args, "--until") != Some(a) && value(args, "--progress") != Some(a)).map(String::as_str);
             let until = value(args, "--until");
             let kinds = args.iter().find_map(|a| a.strip_prefix("kinds=")).unwrap_or("desktop");
             let tty = std::io::stdout().is_terminal();
@@ -148,20 +152,20 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
                 }
             };
             if !job {
-                let _ = std::fs::create_dir_all(setup::system_dir());
-                let _ = std::fs::write(setup::events_file(), b"");
+                let _ = std::fs::create_dir_all(macos.system_dir());
+                let _ = std::fs::write(setup::events_file(macos), b"");
             }
             let ask: &dyn Fn(&Licence) -> bool = if job {
-                &setup::await_answer
+                &|l: &Licence| setup::await_answer(macos, l)
             } else if events {
                 &ask_on_stdin
             } else {
                 &ask_in_terminal
             };
-            let ran = setup::run_steps(only, until, kinds, &say, ask, job);
+            let ran = setup::run_steps(macos, has(args, "--anyway"), only, until, kinds, &say, ask, job);
             if job {
                 // (its number must not outlive it: a later `setup stop` would signal whoever has it then)
-                setup::job_ends();
+                setup::job_ends(macos);
             }
             {
                 // (the window reads the end from the events, as everything else)
@@ -169,14 +173,16 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             }
             ran?;
             if !events {
-                print!("{}", setup::plan_text(&setup::plan()));
+                print!("{}", setup::plan_text(&setup::plan(macos)));
             }
             Ok(0)
         }
         Some("stop") => {
-            setup::stop_job()?;
+            // (whichever runs, where none is named)
+            let runs = if named.is_none() { setup::running_any() } else { None };
+            setup::stop_job(runs.as_ref().unwrap_or(macos))?;
             Ok(0)
         }
-        Some(other) => bail!("setup, setup stop, setup run [STEP] [--until STEP] [kinds=desktop|headless|both] [--progress json], or setup use installer=FILE, not \"{other}\""),
+        Some(other) => bail!("setup, setup stop, setup run [STEP] [--until STEP] [kinds=desktop|headless|both] [--progress json], or setup use installer=FILE kdk=FILE, each with macos=BUILD, not \"{other}\""),
     }
 }

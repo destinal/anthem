@@ -7,11 +7,14 @@
 //!   credit only when the reader is within 64 KiB of what it advertised, and Linux never sends
 //!   past its own buffer (seen with macOS 27.3, qemu/RECIPES.md).
 //!
+//! And one thing is asked, not done: which build of macOS it is (`sw_vers`), which is written into the
+//! machine's folder (versions.rs: the build of the system on its disk).
+//!
 //! They go through the machine's adb console, as root, so a machine without adb gets none of them
 //! (its status says so). What was done, and what the guest said, is in `run/guest.json`.
 
 use crate::machine::Machine;
-use crate::{adb, adbfiles, adblink, settings};
+use crate::{adb, adbfiles, adblink, settings, versions};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,14 +49,14 @@ pub fn fixes(set: &Value) -> Vec<(String, String)> {
 }
 
 /// Does the machine's fixes each time its guest's adb daemon is a new one (the guest started, or
-/// started again), until `stop`. On a thread of its own; nothing is started for a machine with no fixes.
+/// started again), until `stop`. On a thread of its own.
 pub fn watch(m: &Machine, stop: Arc<AtomicBool>) {
     let fixes = fixes(m.settings());
-    if fixes.is_empty() {
-        return;
-    }
     let (id, run): (String, PathBuf) = (m.id.clone(), m.run_dir());
     if adb::port(m).is_none() {
+        if fixes.is_empty() {
+            return;
+        }
         let _ = std::fs::write(run.join(STATE_FILE), json!({"error": "adb is off (adb=on): nothing is done in the guest"}).to_string());
         return;
     }
@@ -66,6 +69,13 @@ pub fn watch(m: &Machine, stop: Arc<AtomicBool>) {
                 adblink::state(&run).filter(|s| s["phase"] == "connected").and_then(|s| s["instance"].as_str().map(str::to_string));
             let Some(instance) = instance.filter(|i| done.as_ref() != Some(i)) else { continue };
             let Ok(c) = Machine::open(&id).and_then(|m| adb::Connection::to(&m)) else { continue };
+            if let Ok(build) = adbfiles::sh(&c, "sw_vers -buildVersion") {
+                versions::guest_said(&Machine::open(&id).map(|m| m.dir).unwrap_or_default(), build.trim());
+            }
+            if fixes.is_empty() {
+                done = Some(instance);
+                continue;
+            }
             let results: Vec<Value> = fixes
                 .iter()
                 .map(|(what, command)| match adbfiles::sh(&c, command) {

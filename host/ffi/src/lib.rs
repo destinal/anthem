@@ -5,6 +5,7 @@
 //! What changes by itself (the screen) is asked for by a generation counter and copied when it moved.
 
 use anthem_core::machine::{Create, DiskFrom, Machine, Tie};
+use anthem_core::versions::{self, Version};
 use anthem_core::{paths, rfb, settings};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -44,6 +45,11 @@ unsafe fn text(p: *const c_char) -> String {
     } else {
         CStr::from_ptr(p).to_string_lossy().to_string()
     }
+}
+
+/// The version a call is about: a build's number, or NULL or "" for the usual one.
+fn version(word: &str) -> anyhow::Result<Version> {
+    Version::named_or_default(Some(word))
 }
 
 fn parsed(text: &str) -> anyhow::Result<Value> {
@@ -360,13 +366,27 @@ pub extern "C" fn anthem_doctor_json() -> *mut c_char {
     guarded(|| Ok(anthem_core::doctor::run()))
 }
 
-/// The engine as `anthem engine --json` has it: {"set", "checkout", "kdk", "sdk", "commit", "can", "missing"}.
+/// The versions of macOS there are (versions.rs `describe`): {"versions": [{"build", "name", "label", "about", "tested",
+/// "state", "released", "begun", "ready", "systems", "running", "default"}]}. In the calls below `macos` is a
+/// build's number ("26C62"), or NULL or "" for the one with "default".
 #[no_mangle]
-pub extern "C" fn anthem_engine_json() -> *mut c_char {
-    guarded(|| Ok(anthem_core::engine::describe()))
+pub extern "C" fn anthem_versions_json() -> *mut c_char {
+    guarded(|| Ok(json!({"versions": versions::describe()})))
 }
 
-/// changes_json: {"checkout": FOLDER, "work": FOLDER, "kdk": FOLDER, "sdk": FOLDER}, any of them. The engine after it.
+/// A version's engine as `anthem engine --json` has it: {"set", "macos", "checkout", "kdk", "sdk", "commit", "can", "missing"}.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_engine_json(macos: *const c_char) -> *mut c_char {
+    let macos = text(macos);
+    guarded(move || Ok(anthem_core::engine::describe(&version(&macos)?)))
+}
+
+/// changes_json: {"macos": BUILD, "checkout": FOLDER, "work": FOLDER, "kdk": FOLDER, "sdk": FOLDER}, any of them. The
+/// engine after it: of the version named, else of the one the checkout is for.
 ///
 /// # Safety
 ///
@@ -375,29 +395,36 @@ pub extern "C" fn anthem_engine_json() -> *mut c_char {
 pub unsafe extern "C" fn anthem_engine_set_json(changes_json: *const c_char) -> *mut c_char {
     let changes = text(changes_json);
     guarded(move || {
-        anthem_core::engine::set(&parsed(&changes)?)?;
-        Ok(anthem_core::engine::describe())
+        let v = anthem_core::engine::set(&parsed(&changes)?)?;
+        Ok(anthem_core::engine::describe(&v))
     })
 }
 
-/// Set-up's steps and how far they are (setup.rs `plan`): {"system", "free_gb", "needs_gb", "steps": [{"id",
-/// "title", "about", "state": "done"|"todo", "minutes", "licence"}], "next", "minutes_left", "ready", "running", "systems"}.
-#[no_mangle]
-pub extern "C" fn anthem_setup_plan_json() -> *mut c_char {
-    guarded(|| Ok(anthem_core::setup::plan()))
-}
-
-/// what_json: {"installer": FILE} - Apple's installer image the user has already. The plan after it.
+/// A version's set-up, its steps and how far they are (setup.rs `plan`): {"macos", "versions", "system", "free_gb", "needs_gb", "steps": [{"id",
+/// "title", "about", "state": "done"|"todo", "minutes", "licence"}], "next", "minutes_left", "ready", "running", "running_macos", "systems"}.
 ///
 /// # Safety
 ///
 /// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
 #[no_mangle]
-pub unsafe extern "C" fn anthem_setup_use_json(what_json: *const c_char) -> *mut c_char {
-    let what = text(what_json);
+pub unsafe extern "C" fn anthem_setup_plan_json(macos: *const c_char) -> *mut c_char {
+    let macos = text(macos);
+    guarded(move || Ok(anthem_core::setup::plan(&version(&macos)?)))
+}
+
+/// what_json: {"installer": FILE} - Apple's installer image the user has already -, {"kdk": FILE} - the Kernel
+/// Debug Kit's. The plan after it.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_setup_use_json(macos: *const c_char, what_json: *const c_char) -> *mut c_char {
+    let (macos, what) = (text(macos), text(what_json));
     guarded(move || {
-        anthem_core::setup::use_own(&parsed(&what)?)?;
-        Ok(anthem_core::setup::plan())
+        let v = version(&macos)?;
+        anthem_core::setup::use_own(&v, &parsed(&what)?)?;
+        Ok(anthem_core::setup::plan(&v))
     })
 }
 
@@ -408,19 +435,24 @@ pub unsafe extern "C" fn anthem_setup_use_json(what_json: *const c_char) -> *mut
 ///
 /// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
 #[no_mangle]
-pub unsafe extern "C" fn anthem_setup_start_json(kinds: *const c_char, only: *const c_char) -> *mut c_char {
-    let (kinds, only) = (text(kinds), text(only));
+pub unsafe extern "C" fn anthem_setup_start_json(macos: *const c_char, kinds: *const c_char, only: *const c_char) -> *mut c_char {
+    let (macos, kinds, only) = (text(macos), text(kinds), text(only));
     guarded(move || {
         let kinds = if kinds.is_empty() { "desktop" } else { kinds.as_str() };
-        anthem_core::setup::start_job(kinds, Some(only.as_str()).filter(|o| !o.is_empty()))?;
+        anthem_core::setup::start_job(&version(&macos)?, kinds, Some(only.as_str()).filter(|o| !o.is_empty()))?;
         Ok(json!({}))
     })
 }
 
-/// Ends the running job with the step it is at.
+/// Ends the version's running job with the step it is at.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
 #[no_mangle]
-pub extern "C" fn anthem_setup_stop_json() -> *mut c_char {
-    guarded(|| anthem_core::setup::stop_job().map(|_| json!({})))
+pub unsafe extern "C" fn anthem_setup_stop_json(macos: *const c_char) -> *mut c_char {
+    let macos = text(macos);
+    guarded(move || anthem_core::setup::stop_job(&version(&macos)?).map(|_| json!({})))
 }
 
 /// The job's events from line `from` on: {"events": [...], "next", "running"}. An event is one of
@@ -429,9 +461,14 @@ pub extern "C" fn anthem_setup_stop_json() -> *mut c_char {
 ///   {"kind":"progress","id","done","total","what"}
 ///   {"kind":"licence","id","what","file","sha256"} (the job waits for anthem_setup_answer_json)
 ///   {"kind":"end","ok","error"}
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
 #[no_mangle]
-pub extern "C" fn anthem_setup_events_json(from: u64) -> *mut c_char {
-    guarded(move || Ok(anthem_core::setup::events(from as usize)))
+pub unsafe extern "C" fn anthem_setup_events_json(macos: *const c_char, from: u64) -> *mut c_char {
+    let macos = text(macos);
+    guarded(move || Ok(anthem_core::setup::events(&version(&macos)?, from as usize)))
 }
 
 /// The user's answer to the licence the job asks about: agree != 0 only when the user has read the text
@@ -441,7 +478,7 @@ pub extern "C" fn anthem_setup_events_json(from: u64) -> *mut c_char {
 ///
 /// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
 #[no_mangle]
-pub unsafe extern "C" fn anthem_setup_answer_json(sha256: *const c_char, agree: c_int) -> *mut c_char {
-    let sha = text(sha256);
-    guarded(move || anthem_core::setup::answer(&sha, agree != 0).map(|_| json!({})))
+pub unsafe extern "C" fn anthem_setup_answer_json(macos: *const c_char, sha256: *const c_char, agree: c_int) -> *mut c_char {
+    let (macos, sha) = (text(macos), text(sha256));
+    guarded(move || anthem_core::setup::answer(&version(&macos)?, &sha, agree != 0).map(|_| json!({})))
 }
