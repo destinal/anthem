@@ -60,7 +60,7 @@ computer passed to a machine.
 
 ## Build
 
-    ./build.sh                               # Anthem's QEMU: fetches QEMU 11.1.4, applies qemu/patches, builds
+    ./build.sh                               # Anthem's QEMU: fetches destinal/anthem-qemu (QEMU 11.1.4 + Anthem) at a pinned commit, builds
     (cd host && cargo build --release)       # the library and the command line: host/target/release/anthem
     cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
     gui/build/anthem-gui                     # the window (--show ID: with that machine's window; --start ID: started, too)
@@ -128,5 +128,5 @@ hardware. What you do with Anthem is your responsibility.
 
 ## Licence
 
-GPL-2.0-or-later, see `LICENSE`. The patches in `qemu/patches` are changes to QEMU and carry QEMU's licence
-(GPL-2.0-or-later).
+GPL-2.0-or-later, see `LICENSE`. Anthem's changes to QEMU live in the [destinal/anthem-qemu](https://github.com/destinal/anthem-qemu) fork and carry
+QEMU's licence (GPL-2.0-or-later).

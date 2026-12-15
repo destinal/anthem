@@ -53,7 +53,7 @@ vhost-user needs guest RAM to be shared memory. Add, with the same size as `-m`:
     -chardev socket,id=vfs,path=/run/user/$UID/vfs.sock -device vhost-user-fs-pci,chardev=vfs,tag=host
 
 `vhost-user-fs-pci` is a modern-only VirtIO device, so it needs the QEMU built with
-[`0002-hw-pci-capabilities-ascending.patch`](patches/0002-hw-pci-capabilities-ascending.patch) (see the
+[the PCI capabilities fix](https://github.com/destinal/anthem-qemu/commit/b350c79) (see the
 [README](../README.md#virtio-for-a-macos-guest)). Start virtiofsd first; restarting it means restarting the VM.
 
 ### Guest
@@ -137,7 +137,7 @@ Triggers that do *not* work on a release 27.3 kernel, for anyone looking for a t
 
 - The CID has to be unique among the host's running VMs; the host itself is CID 2.
 - The host needs `/dev/vhost-vsock` (module `vhost_vsock`). It is a modern-only device, so it needs the
-  [`0002`](patches/0002-hw-pci-capabilities-ascending.patch) QEMU.
+  [capabilities-fixed](https://github.com/destinal/anthem-qemu/commit/b350c79) QEMU.
 
 ### Guest
 
@@ -174,7 +174,7 @@ Headless guest, host side in Python (`socket.AF_VSOCK`), guest side a 20-line Pe
 
     -device virtio-keyboard-pci -device virtio-tablet-pci [-device virtio-mouse-pci]
 
-These are modern-only devices, so they need the [`0002`](patches/0002-hw-pci-capabilities-ascending.patch) QEMU.
+These are modern-only devices, so they need the [capabilities-fixed](https://github.com/destinal/anthem-qemu/commit/b350c79) QEMU.
 
 ### Guest
 

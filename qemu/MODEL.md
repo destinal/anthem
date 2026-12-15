@@ -1,6 +1,6 @@
 # The AX200 model: what it does and where it stands
 
-The device (`hw/net/iwl-ax200.c` and `iwl-ax200.h`, which `patches/0001-hw-net-intel-ax200-model.patch` adds to
+The device (`hw/net/iwl-ax200.c` and `iwl-ax200.h`, which the first commit of [destinal/anthem-qemu](https://github.com/destinal/anthem-qemu/tree/anthem/v11.1.4) adds to
 QEMU) is an Intel Wi-Fi 6 AX200 (PCI 8086:2723) as the driver sees it: PCIe registers, the context-info boot, the
 RX and TX rings in host memory, host commands and notifications. It is not a radio and does not run Intel's
 firmware. It answers the way the firmware does, and the "air" is a pair of simulated access points

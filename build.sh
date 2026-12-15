@@ -1,35 +1,32 @@
 #!/usr/bin/env bash
-# Builds Anthem's QEMU: one pinned QEMU release with the changes in qemu/patches/, for x86-64 guests on KVM.
-#   0001  an emulated Intel Wi-Fi 6 AX200 (-device iwl-ax200), for testing Wi-Fi drivers without a card
-#   0002  PCI capabilities linked in ascending order: macOS finds a modern VirtIO device's capabilities only
-#         then (stock QEMU links them from the highest offset down, and Apple's walk over them never ends)
+# Builds Anthem's QEMU: QEMU 11.1.4 with Anthem's changes (the emulated network cards and the fixes macOS guests
+# need), from the destinal/anthem-qemu fork at a pinned commit, for x86-64 guests on KVM. The fork's branch
+# anthem/v11.1.4 has one commit per device or fix on top of QEMU's v11.1.4 tag (qemu/README.md lists them).
 #
-# usage: build.sh            build (first run: fetch QEMU, apply the patches, configure)
+# usage: build.sh            build (first run: fetch the pinned commit, configure)
 #        build.sh --clean    throw the QEMU tree and the build away first
 # Work folder: $ANTHEM_WORK (default ~/anthem-work).  Result: <work>/qemu/build/qemu-system-x86_64, where
 # `anthem` looks for it (anthem where --tools), with qemu-img and the keyboard maps VNC needs.
 # Needs: git, a C compiler, meson, ninja, glib2, pixman, libslirp (the guests' network); GTK 3 for QEMU's own
 # window (qemu_window=on); the spice-protocol headers for the qemu-vdagent channel, where installed.
-# ANTHEM_CONFIGURE: more options for QEMU's configure.  QEMU_URL: where to clone QEMU from.
+# ANTHEM_CONFIGURE: more options for QEMU's configure.  QEMU_URL, QEMU_COMMIT: another fork or commit.
 set -euo pipefail
-HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${ANTHEM_WORK:-$HOME/anthem-work}/qemu
-QEMU_TAG=v11.1.4
-QEMU_URL=${QEMU_URL:-https://gitlab.com/qemu-project/qemu.git}
+QEMU_TAG=v11.1.4   # the QEMU release the fork's branch anthem/$QEMU_TAG starts from
+QEMU_URL=${QEMU_URL:-https://github.com/destinal/anthem-qemu.git}
+QEMU_COMMIT=${QEMU_COMMIT:-fac0b8969fa02bfc842651b9f91b4789227903dc}
 
 [ "${1:-}" = --clean ] && rm -rf "$WORK/src" "$WORK/build"
-mkdir -p "$WORK"
-[ -d "$WORK/src/.git" ] || git clone -q --depth 1 -b "$QEMU_TAG" "$QEMU_URL" "$WORK/src"
+mkdir -p "$WORK/src"
 cd "$WORK/src"
-[ "$(git describe --tags --exact-match 2>/dev/null)" = "$QEMU_TAG" ] || { echo "$WORK/src is not QEMU $QEMU_TAG (build.sh --clean)" >&2; exit 1; }
-for p in "$HERE"/qemu/patches/*.patch; do
-    if git apply --check -R "$p" 2>/dev/null; then
-        echo "already applied: $(basename "$p")"
-    else
-        git apply "$p" || { echo "$(basename "$p") does not apply (changes of your own in $WORK/src? build.sh --clean)" >&2; exit 1; }
-        echo "applied: $(basename "$p")"
-    fi
-done
+[ -d .git ] || git init -q
+if [ "$(git rev-parse -q --verify HEAD 2>/dev/null)" != "$QEMU_COMMIT" ]; then
+    # a tree from before the fork had the patches applied as changes of its own; this would lose them
+    [ -z "$(git status --porcelain 2>/dev/null)" ] || { echo "$WORK/src has changes of its own (a tree from the patch days?): build.sh --clean" >&2; exit 1; }
+    git fetch -q --depth 1 "$QEMU_URL" "$QEMU_COMMIT"
+    git checkout -q --detach FETCH_HEAD
+    echo "QEMU at $QEMU_COMMIT"
+fi
 if [ ! -f "$WORK/build/build.ninja" ]; then
     mkdir -p "$WORK/build"
     # shellcheck disable=SC2086  # ANTHEM_CONFIGURE is a list of options
