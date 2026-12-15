@@ -120,6 +120,7 @@ pub fn nic_device(nic: &str) -> &'static str {
         "i82579" => "i219,device-id=0x1502",
         // (USB adapters: on the machine's xHCI controller, on a port QEMU picks)
         "rtl8153" => "usb-rtl8153,bus=xhci.0",
+        "rtl8156" => "usb-rtl8156,bus=xhci.0",
         "ax88179" => "usb-ax88179,bus=xhci.0",
         "yukon" => "yukon",
         _ => "virtio-net-pci",

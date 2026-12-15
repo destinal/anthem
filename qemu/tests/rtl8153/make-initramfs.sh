@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the RTL8153 test guest's initramfs from the shared static busybox and this folder's init
+# Builds the RTL8153/RTL8156 test guest's initramfs (copied from the RTL8153 agent) from the shared static busybox and this folder's init
 # (same layout as the igc agent's guest).
 # usage: make-initramfs.sh OUT.cpio.gz
 set -euo pipefail
