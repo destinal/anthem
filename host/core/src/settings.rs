@@ -195,6 +195,7 @@ pub const CATALOGUE: &[Setting] = &[
             ("x550", "Intel X550 10 gigabit (being modelled)"),
             ("rtl8153", "Realtek RTL8153 USB gigabit adapter (being modelled)"),
             ("ax88179", "ASIX AX88179 USB gigabit adapter (being modelled)"),
+            ("yukon", "Marvell Yukon 88E8057 gigabit (being modelled)"),
         ]),
         default: "virtio",
         help: "The card the guest sees. The cards marked \"being modelled\" are QEMU models in progress: their QEMU and drivers are built by hand until they are done (qemu/MODEL-*.md).",
@@ -212,6 +213,7 @@ pub const CATALOGUE: &[Setting] = &[
             ("x550", Need::OwnQemu),
             ("rtl8153", Need::OwnQemu),
             ("ax88179", Need::OwnQemu),
+            ("yukon", Need::OwnQemu),
             ("i219", Need::Driver("AnathemaGbE")),
             ("rtl8111", Need::Driver("the RTL8111 driver (M27_NET_RE)")),
             ("rtl8125", Need::Driver("an RTL8125 driver (M27_NET_RGE)")),
@@ -224,6 +226,7 @@ pub const CATALOGUE: &[Setting] = &[
             ("x550", Need::Driver("the X550 driver (M27_NET_IX)")),
             ("rtl8153", Need::Driver("an RTL8153 driver: Apple's, or M27_NET_URE")),
             ("ax88179", Need::Driver("the AX88179 driver (M27_NET_AXEN)")),
+            ("yukon", Need::Driver("the Yukon driver (M27_NET_MSK)")),
         ],
     },
     Setting {
