@@ -400,6 +400,9 @@ pub fn plan_text(p: &Value) -> String {
     if p["macos"]["tested"] == false && !build.is_empty() {
         s.push_str(&format!("{} was not seen starting with Anthem yet: it may not.\n", p["macos"]["label"].as_str().unwrap_or("")));
     }
+    if let Some(u) = p["macos"]["unfinished"].as_str().filter(|_| !p["next"].is_null()) {
+        s.push_str(&format!("{u} (anthem engine set checkout=...)\n"));
+    }
     for o in all.iter().filter(|o| o["build"] != build) {
         let how = if o["ready"] == true {
             "is set up"

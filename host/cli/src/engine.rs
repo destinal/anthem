@@ -28,6 +28,11 @@ pub fn doctor(args: &[String]) -> Result<i32> {
 
 /// The versions there are, and how far each is here.
 pub fn versions(args: &[String]) -> Result<i32> {
+    if args.get(1).is_some_and(|a| a == "default") {
+        let v = versions::set_default(args.get(2).ok_or_else(|| anyhow!("versions default BUILD (anthem versions lists them)"))?)?;
+        println!("{} is meant where none is named", v.label());
+        return Ok(0);
+    }
     let all = versions::describe();
     if has(args, "--json") {
         show(&all);
@@ -46,6 +51,9 @@ pub fn versions(args: &[String]) -> Result<i32> {
         };
         let usual = if v["default"] == true { "; meant where none is named" } else { "" };
         println!("{:<10} {:<16} {}, {here}{usual}\n           {}", word("build"), word("name"), word("state"), word("about"));
+        if v["unfinished"].is_string() && v["ready"] == false {
+            println!("           {}", word("unfinished"));
+        }
         println!("           Kernel Debug Kit {}; its folder: {}", word("kdk"), word("folder"));
     }
     Ok(0)

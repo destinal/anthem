@@ -34,7 +34,7 @@ pub struct Engine {
     pub sdk: PathBuf,
 }
 
-fn work_json() -> Value {
+pub(crate) fn work_json() -> Value {
     std::fs::read(paths::work_file())
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())

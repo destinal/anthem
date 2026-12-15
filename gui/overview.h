@@ -134,7 +134,7 @@ public:
             rows << QStringList{tr("macOS"), label.isEmpty() ? tr("not known until it has run") : label.startsWith("macOS ") ? label.mid(6) : label};
             const bool differs = mac["match"].isBool() && !mac["match"].toBool();
             if (differs)
-                rows << QStringList{tr("Stick's macOS"), tr("%1: not the disk's, it may not start").arg(mac["stick_label"].toString().replace(QLatin1String("macOS "), QString())), QStringLiteral("wrap")};
+                rows << QStringList{tr("Stick's macOS"), tr("%1, not the disk's").arg(mac["stick_label"].toString().replace(QLatin1String("macOS "), QString())), QStringLiteral("wrap")};
             rows << QStringList{tr("Stick"), k["bytes"].isDouble() ? shell::human(k["bytes"].toDouble()) : QFileInfo(k["file"].toString()).fileName(), QString(), k["file"].toString()};
             rows << QStringList{tr("Folder"), s["folder"].toString(), QStringLiteral("path")};
         }

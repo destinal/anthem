@@ -99,7 +99,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Stick made from",
         kind: Kind::Macos,
         default: "disk",
-        help: "The build of macOS the machine's stick is made from: its kernel and Apple's kernel extensions (anthem stick ID build makes it). \"disk\" is the build of the system on the machine's disk, which is the pair Apple ships. Another build does not change the system on the disk, and may not start.",
+        help: "The build of macOS the machine's stick is made from: its kernel and Apple's kernel extensions (anthem stick ID build makes it). \"disk\" is the build of the system on the machine's disk, which is the pair Apple ships. Another build leaves the system on the disk as it is; it may not start.",
         needs: &[],
     },
     Setting {

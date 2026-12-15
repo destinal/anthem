@@ -783,8 +783,9 @@ private:
                 connect(b, &QRadioButton::clicked, this, [this, build] { choose(build); });
                 versionsBox->addWidget(b);
                 versionsBox->addWidget(under(v["about"].toString() + (v["ready"].toBool() ? tr(" Set up already.") : v["begun"].toBool() ? tr(" Its set-up is begun.") : QString())));
-                if (!v["tested"].toBool()) {
-                    QLabel *w = wrapped(tr("Nobody has started it with Anthem yet: it may not work."), l.waitText);
+                const QString but = !v["tested"].toBool() ? tr("Nobody has started it with Anthem yet: it may not work.") : v["ready"].toBool() ? QString() : v["unfinished"].toString();
+                if (!but.isEmpty()) {
+                    QLabel *w = wrapped(but, l.waitText);
                     w->setContentsMargins(26, 0, 0, 0);
                     versionsBox->addWidget(w);
                 }

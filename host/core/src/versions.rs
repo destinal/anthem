@@ -44,6 +44,8 @@ pub struct Known {
     /// the Anathema it is made with: a repository, and a branch, tag or commit of it
     pub repository: &'static str,
     pub revision: &'static str,
+    /// What that Anathema cannot do of set-up yet, and what to do about it; "": it can do all of it
+    pub unfinished: &'static str,
     /// SharedSupport.dmg's size in bytes; 0: not known
     pub installer_bytes: u64,
     /// the Kernel Debug Kit's image: its size and SHA-256
@@ -64,6 +66,7 @@ pub const KNOWN: &[Known] = &[
         tested: true,
         repository: "https://github.com/destinal/anathema",
         revision: "dev",
+        unfinished: "",
         installer_bytes: 18_741_607_681,
         kdk_bytes: 1_258_924_518,
         kdk_sha256: "4eabf294cc8f69b881a9d8292b5fbf2ac28765bae48db9a2a9591b077f7d07c7",
@@ -75,9 +78,12 @@ pub const KNOWN: &[Known] = &[
         kdk: "26C60",
         released: true,
         about: "The final 27.3, as Apple released it on 14 December 2026.",
-        tested: false,
+        // 2026-12-15, in QEMU: headless and desktop, both with upstream's branch below, its pull requests 124, 129
+        // and 130 merged into it, and the adb daemon of destinal/anathema's dev
+        tested: true,
         repository: "https://github.com/summythq/anathema",
         revision: "claude/final-273-4458f7",
+        unfinished: "The Anathema branch made for it cannot do the last two steps of set-up yet: name a checkout that can.",
         installer_bytes: 18_021_366_445,
         kdk_bytes: 1_258_773_035,
         kdk_sha256: "9950f78107eaab7447598456045c3c0e0478398cd1c915c07d9d61444ea78126",
@@ -228,6 +234,7 @@ impl Version {
             "version": self.known.map(|k| k.version), "installer_gb": self.fill("{gb}"),
             "released": self.known.is_some_and(|k| k.released), "tested": self.tested(), "state": self.state(),
             "repository": self.known.map(|k| k.repository), "revision": self.known.map(|k| k.revision),
+            "unfinished": self.known.map(|k| k.unfinished).filter(|u| !u.is_empty()),
             "begun": self.begun(), "ready": systems.as_array().is_some_and(|s| !s.is_empty()), "systems": systems,
             "running": setup::running(self), "folder": self.home(),
         })
@@ -245,16 +252,29 @@ pub fn list() -> Vec<Version> {
     out
 }
 
-/// The one that is meant where none is named: of those with a system here, else of those begun, else of
-/// all, the newest that is tested (or the newest, where none of them is).
+/// Pairs of a disk and a stick of different builds that were started: (the disk's, the stick's).
+const PAIRS_SEEN: &[(&str, &str)] = &[("26C5056a", "26C62"), ("26C62", "26C5056a")];
+
+/// Makes a version the one that is meant where none is named, from now on (work.json's "macos").
+pub fn set_default(word: &str) -> Result<Version> {
+    let v = Version::named(word)?;
+    let mut w = engine::work_json();
+    w["macos"] = json!(v.build);
+    std::fs::create_dir_all(paths::work())?;
+    std::fs::write(paths::work_file(), crate::jsonfmt::to_string(&w))?;
+    Ok(v)
+}
+
+/// The one that is meant where none is named: the one the user said (`set_default`), else the oldest with a
+/// system here - a version set up later changes nothing for who used the one before -, else the oldest that is
+/// begun, else the newest that is tested and that set-up can make from nothing.
 pub fn default() -> Version {
     let all = list();
-    let some = |f: &dyn Fn(&Version) -> bool| -> Option<Vec<Version>> {
-        let v: Vec<Version> = all.iter().filter(|v| f(v)).cloned().collect();
-        (!v.is_empty()).then_some(v)
-    };
-    let among = some(&|v| setup::systems(v).as_array().is_some_and(|s| !s.is_empty())).or_else(|| some(&Version::begun)).unwrap_or(all);
-    among.iter().rfind(|v| v.tested()).or(among.last()).cloned().unwrap_or_else(|| Version::of(FIRST))
+    let said = engine::work_json()["macos"].as_str().map(Version::of).filter(|v| all.contains(v));
+    let system = || all.iter().find(|v| setup::systems(v).as_array().is_some_and(|s| !s.is_empty())).cloned();
+    let begun = || all.iter().find(|v| v.begun()).cloned();
+    let whole = || all.iter().rfind(|v| v.known.is_some_and(|k| k.tested && k.unfinished.is_empty())).cloned();
+    said.or_else(system).or_else(begun).or_else(whole).unwrap_or_else(|| Version::of(FIRST))
 }
 
 /// The versions for a program: [{"build", "name", "label", "kdk", "about", "state", ..., "default"}].
@@ -273,12 +293,16 @@ pub fn describe() -> Value {
 /// What may go wrong with a stick of one build on a disk of another, for whoever is about to build or start it.
 pub fn mismatch(disk: &str, stick: &str) -> String {
     format!(
-        "The stick is of {}, the system on the disk of {}. The kernel and its extensions then come from one build and \
-         everything else from the other: this is not how Apple ships macOS, and no such pair is known to work. It may stop \
-         while it starts, or start and have parts that fail (the window server, disks, networking); what goes wrong then says \
-         nothing about either build. macos=disk takes the stick back to the disk's build.",
+        "The stick is of {}, the system on the disk of {}: the kernel and its extensions come from one build, everything \
+         else from the other, a pair Apple does not ship. {} It is good for trying a stick; what goes wrong may come of the \
+         pair, and says little about either build. macos=disk takes the stick back to the disk's build.",
         Version::of(stick).label(),
-        Version::of(disk).label()
+        Version::of(disk).label(),
+        if PAIRS_SEEN.contains(&(disk, stick)) {
+            "This one was seen starting to the desktop, in one try of a few minutes; nothing more is known of it."
+        } else {
+            "This one was never tried: it may stop while it starts, or start with parts that fail."
+        }
     )
 }
 

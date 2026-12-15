@@ -34,7 +34,8 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
   never written to. It needs Anathema's work of December 2026, which is on the branch `dev` of
   [destinal/anathema](https://github.com/destinal/anathema/tree/dev) until it is upstream.
 - **More than one macOS.** `anthem versions` lists the builds there are to choose from, and what is known of each:
-  26C5056a, the beta of 27.3 everything here was tested with, and 26C62, the final 27.3 ("Which macOS", below).
+  26C5056a, the beta of 27.3 most here was tested with, and 26C62, the final 27.3 ("Which macOS", below), seen on
+  2026-12-15: set up by Anthem, started headless and to the desktop, with System Settings open.
   Each is set up for itself beside the others, a machine knows the build of its disk and of its stick, and a pair
   that differs is said before it is built or started.
 - **From nothing to a system** (`anthem setup`): 14 steps, each resumable - Anathema fetched and built, Apple's
@@ -113,16 +114,22 @@ names a version by that build, the system's (`sw_vers -buildVersion`):
     anthem setup use macos=26C62 installer=SharedSupport.dmg kdk=Kernel_Debug_Kit.dmg     # files you have already
     anthem setup run macos=26C62                         # beside what is set up; Apple's licences are asked anew
     anthem create "Final" system=desktop macos=26C62
-    anthem set final macos=26C5056a                      # its stick from another build than its disk: said to be a risk
+    anthem set final macos=26C5056a                      # its stick from another build than its disk: Anthem says what that means
     anthem stick final build
 
-Without `macos=` the tested one that is set up is meant. 26C5056a is in the places it always was (`<work>/engine`,
+Without `macos=` the one set up first is meant, or the one `anthem versions default BUILD` names. 26C5056a is in the places it always was (`<work>/engine`,
 `<work>/system`); every other build is in `<work>/macos/<build>`. The kernel headers (Apple's SDK) are shared, the
 Kernel Debug Kit and everything else is not. A licence accepted for one version is asked again for another.
 
+26C62 cannot be set up from nothing by the two commands above yet: the Anathema branch made for it (upstream's
+`claude/final-273-4458f7`) has neither the step that makes a machine's disk nor the adb daemon, and Anthem says so
+before it downloads anything. It was seen with a checkout of that branch with upstream's pull requests 124, 129 and
+130 and the `tools/m27/adbd` of destinal/anathema's `dev` merged into it, named with
+`anthem engine set checkout=...`.
+
 A new release is one more entry in `KNOWN` in `host/core/src/versions.rs`: its version and build, the build of the
 Kernel Debug Kit with its kernel (Apple does not publish a kit for every build), the Anathema repository and branch
-made for it, sizes, checksums and the kernel's UUID, and a sentence for whoever has to choose. `tested` is set only
+made for it (and what that cannot do of set-up yet), sizes, checksums and the kernel's UUID, and a sentence for whoever has to choose. `tested` is set only
 when a machine of it was seen at the desktop. Where a checkout says its builds itself
 (`tools/m27/r273/pipeline/builds.conf`), it is believed over the entry; a checkout of a build Anthem has never heard
 of can be named as well (`anthem engine set checkout=...`).

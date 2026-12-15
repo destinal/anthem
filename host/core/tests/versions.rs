@@ -103,6 +103,9 @@ const FINAL: &str = "M27_BUILD=26C62\nM27_KDK_BUILD=26C60\n";
 #[test]
 fn an_old_work_folder_is_the_beta_and_stays_as_it_is() {
     let w = Work::new("old");
+    // (nothing there yet: one that is tested, and whose Anathema can do all of set-up)
+    let v = versions::default().known.unwrap();
+    assert!(v.tested && v.unfinished.is_empty(), "{v:?}");
     w.old();
     let before = tree(&w.at);
     let first = Version::of(versions::FIRST);
@@ -174,7 +177,10 @@ fn a_second_version_stands_beside_the_first() {
     for f in ["deb/anthem-desktop.target.qcow2", "deb/anthem-desktop.stick.img"] {
         w.file(&format!("work/macos/26C62/system/{f}"), "");
     }
-    assert_eq!(versions::default(), first, "the tested one of two");
+    assert_eq!(versions::default(), first, "one set up later changes nothing for who used the one before");
+    assert_eq!(versions::set_default("26C62").unwrap(), last);
+    assert_eq!(versions::default(), last);
+    versions::set_default("26C5056a").unwrap();
     assert_eq!(setup::systems(&last)[0]["macos"], "26C62");
     assert!(setup::systems(&first)[0]["disk"].as_str().unwrap().contains("work/system/deb"));
 
@@ -214,6 +220,7 @@ fn a_machine_knows_its_builds() {
     m.set_settings(&json!({"macos": "26C5056a"})).unwrap();
     assert_eq!(m.macos().wanted, "26C5056a");
     assert!(m.macos().note_before_build().unwrap().contains("the system on the disk of macOS 27.3 (26C62)"));
+    assert!(versions::mismatch("26C62", "26A1").contains("never tried"));
     assert!(m.macos().note_before_start("new").unwrap().contains("anthem stick new build"));
     m.meta["stick"]["macos"] = json!("26C5056a");
     m.save().unwrap();

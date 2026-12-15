@@ -30,6 +30,7 @@ usage: anthem <command>
   versions [--json]                  the versions of macOS there are to choose from, by their build: what each is,
                                      whether one was seen working, and how far it is set up here. macos=BUILD in
                                      the commands below names one (macos=26C62); without it the one marked so
+  versions default BUILD             marks that one
   create NAME system=desktop|headless [macos=BUILD] [KEY=VALUE ...]
                                      a machine from a system disk that setup made: its disk keeps only what it
                                      changes (an overlay), its stick is a copy. macos: of which version
