@@ -1,0 +1,62 @@
+#!/bin/sh
+# Linux test guest for the i219 model (QEMU -device i219). Runs the phase 1 checks against e1000e and powers off.
+# Kernel command line: port=N (host HTTP server, default 18219), sha=SHA256 of /blob on that server, test=full|probe.
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+PORT=18219; SHA=; TEST=full
+for a in $(cat /proc/cmdline); do case $a in port=*) PORT=${a#port=};; sha=*) SHA=${a#sha=};; test=*) TEST=${a#test=};; esac; done
+H=10.0.2.2
+say() { echo "=== $*"; }
+wait_for() { w=0; while [ $w -lt $2 ]; do eval "$1" && return 0; sleep 1; w=$((w+1)); done; return 1; }
+now() { cut -d' ' -f1 /proc/uptime; }
+stats() { for f in rx_packets tx_packets rx_bytes tx_bytes rx_errors tx_errors rx_dropped multicast; do printf '%s=%s ' $f $(cat /sys/class/net/eth0/statistics/$f); done; echo; }
+traffic() {
+    ping -c 5 -W 2 $H >/tmp/ping 2>&1 && say "ping ok: $(grep -E 'packets|round' /tmp/ping | tr '\n' ' ')" || { say "ping FAILED"; cat /tmp/ping; }
+}
+download() {
+    t0=$(now)
+    wget -q -O /tmp/blob http://$H:$PORT/blob && t1=$(now) || { say "download FAILED"; return; }
+    got=$(sha256sum /tmp/blob | cut -d' ' -f1); n=$(wc -c </tmp/blob)
+    [ "$got" = "$SHA" ] && say "download ok: $n bytes, sha256 matches, $(awk "BEGIN{printf \"%.2f s, %.1f Mbit/s\", $t1-$t0, $n*8/($t1-$t0)/1e6}")" \
+        || say "download sha256 MISMATCH: $got"
+}
+upload() {
+    [ -f /tmp/up ] || dd if=/dev/urandom of=/tmp/up bs=1M count=24 2>/dev/null
+    mine=$(sha256sum /tmp/up | cut -d' ' -f1)
+    t0=$(now)
+    # busybox wget --post-file sends the wrong body; write the request by hand
+    { printf 'POST /upload HTTP/1.0\r\nContent-Length: 25165824\r\n\r\n'; cat /tmp/up; } | nc -w 20 $H $PORT >/tmp/upresp && t1=$(now) || { say "upload FAILED"; return; }
+    theirs=$(tail -n 1 /tmp/upresp | tr -d '\r')
+    [ "$theirs" = "$mine" ] && say "upload ok: 25165824 bytes, server sha256 matches, $(awk "BEGIN{printf \"%.2f s, %.1f Mbit/s\", $t1-$t0, 25165824*8/($t1-$t0)/1e6}")" \
+        || say "upload sha256 MISMATCH: mine $mine server $theirs"
+}
+say "guest: test $TEST"
+wait_for '[ -d /sys/class/net/eth0 ]' 10 && say "eth0 present" || { say "NO eth0"; dmesg | grep -i e1000e; poweroff -f; }
+say "driver: $(basename $(readlink /sys/class/net/eth0/device/driver)) at $(basename $(readlink /sys/class/net/eth0/device))"
+dmesg | grep -i e1000e
+lspci -nn 2>/dev/null | grep -i 0200
+[ "$TEST" = probe ] && { say done; poweroff -f; }
+
+ip link set lo up
+ip link set eth0 up
+wait_for '[ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ]' 15 && say "link up: speed $(cat /sys/class/net/eth0/speed) duplex $(cat /sys/class/net/eth0/duplex)" || say "link NOT up"
+printf '#!/bin/sh\ncase $1 in bound|renew) ip addr add $ip/${mask:-24} dev $interface; [ -n "$router" ] && ip route add default via ${router%%%% *};; esac\n' > /tmp/udhcpc.sh
+chmod +x /tmp/udhcpc.sh
+udhcpc -i eth0 -s /tmp/udhcpc.sh -n -q -t 5 -T 2 >/tmp/dhcp 2>&1 && say "dhcp ok: $(ip -4 addr show eth0 | grep inet)" || { say "dhcp FAILED"; cat /tmp/dhcp; }
+traffic
+download
+upload
+say "interrupts:"; grep -E 'eth0|CPU' /proc/interrupts
+for i in 1 2 3; do
+    ip link set eth0 down; sleep 1; ip link set eth0 up
+    wait_for '[ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ]' 15 && say "down/up $i: link up again" || say "down/up $i: link NOT up"
+done
+ip -4 addr show eth0 | grep -q inet || udhcpc -i eth0 -s /tmp/udhcpc.sh -n -q -t 5 -T 2 >/dev/null 2>&1
+traffic
+download
+say "statistics: $(stats)"
+say "interrupts after:"; grep -E 'eth0' /proc/interrupts
+say "kernel log:"; dmesg | grep -iE 'e1000e|eth0|WARN|BUG|Call Trace' | tail -40
+say done
+poweroff -f
