@@ -109,6 +109,7 @@ pub fn nic_device(nic: &str) -> &'static str {
         "i226" => "igc",
         "i210" => "i210",
         "aqc107" => "aqc107",
+        "bcm57766" => "bcm57766",
         _ => "virtio-net-pci",
     }
 }
