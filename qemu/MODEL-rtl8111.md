@@ -104,3 +104,5 @@ Open points on the macOS side: uploads run at about a tenth of downloads; it is 
 `RL_IMTYPE_NONE`, tried and reverted), and the same model gives Linux 0.8-1.5 Gbit/s up, so it is something in the
 macOS output path (one TxPoll doorbell per frame, the gated output queue, or macOS's TCP sender), not yet found.
 BSD `netstat -I en0` shows Ipkts 0 while the driver's IONetworkStats has the input count; output is counted.
+
+**Later:** patch 0014 adds the RTL8168G and RTL8168H revisions (`hwrev=`) and large send (TSO) on every revision; see [MODEL-rtl8168h.md](MODEL-rtl8168h.md). What this page says about a single revision and no large send describes 0004 alone.

@@ -1,5 +1,10 @@
+From: Anthem
+Subject: [PATCH] hw/net: igc, the Intel I226-V 2.5 GbE, from the igb model with its interrupt-rate timer corrected
+
+Applies after 0001-0005.
+---
 diff --git a/hw/net/Kconfig b/hw/net/Kconfig
-index f13f1ca..a3845f7 100644
+index dbbda80..9dc73dd 100644
 --- a/hw/net/Kconfig
 +++ b/hw/net/Kconfig
 @@ -59,6 +59,11 @@ config RTL8168_PCI_EXPRESS
@@ -4482,19 +4487,19 @@ index 0000000..99479a2
 +
 +#endif
 diff --git a/hw/net/meson.build b/hw/net/meson.build
-index 3b2c871..72221b5 100644
+index a2c4dcd..3bc875e 100644
 --- a/hw/net/meson.build
 +++ b/hw/net/meson.build
-@@ -14,6 +14,7 @@ system_ss.add(when: 'CONFIG_I219_PCI', if_true: files('net_tx_pkt.c', 'net_rx_pk
- system_ss.add(when: 'CONFIG_I219_PCI', if_true: files('i219.c', 'e1000e_core.c', 'e1000x_common.c'))
+@@ -15,6 +15,7 @@ system_ss.add(when: 'CONFIG_I219_PCI', if_true: files('i219.c', 'e1000e_core.c',
  system_ss.add(when: 'CONFIG_IGB_PCI_EXPRESS', if_true: files('net_tx_pkt.c', 'net_rx_pkt.c'))
  system_ss.add(when: 'CONFIG_IGB_PCI_EXPRESS', if_true: files('igb.c', 'igbvf.c', 'igb_core.c'))
+ system_ss.add(when: 'CONFIG_RTL8125_PCI_EXPRESS', if_true: files('rtl8125.c', 'net_tx_pkt.c'))
 +system_ss.add(when: 'CONFIG_IGC_PCI_EXPRESS', if_true: files('igc.c', 'igc_core.c'))
  system_ss.add(when: 'CONFIG_RTL8139_PCI', if_true: files('rtl8139.c'))
  system_ss.add(when: 'CONFIG_RTL8168_PCI_EXPRESS', if_true: files('rtl8168.c'))
  system_ss.add(when: 'CONFIG_TULIP', if_true: files('tulip.c'))
 diff --git a/hw/net/trace-events b/hw/net/trace-events
-index cfd98ac..408a490 100644
+index 9d95ef5..5949df6 100644
 --- a/hw/net/trace-events
 +++ b/hw/net/trace-events
 @@ -317,6 +317,10 @@ igb_set_vfmailbox(uint32_t vf_num, uint32_t val) "VFMailbox[%d]: 0x%x"

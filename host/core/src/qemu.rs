@@ -105,6 +105,7 @@ pub fn nic_device(nic: &str) -> &'static str {
         "e1000e" => "e1000e",
         "i219" => "i219",
         "rtl8111" => "rtl8168",
+        "rtl8111h" => "rtl8168,hwrev=0x541",
         "rtl8125" => "rtl8125",
         "i226" => "igc",
         "i210" => "i210",

@@ -4,7 +4,7 @@ Subject: [PATCH] hw/net: i210, the Intel I210/I211 on the igb core, plus legacy 
 Applies after 0001-0006.
 ---
 diff --git a/hw/net/Kconfig b/hw/net/Kconfig
-index a3845f7..37487e4 100644
+index 9dc73dd..5a0e683 100644
 --- a/hw/net/Kconfig
 +++ b/hw/net/Kconfig
 @@ -64,6 +64,12 @@ config IGC_PCI_EXPRESS
@@ -1081,19 +1081,19 @@ index 4dc4c31..c07ced3 100644
  #define E1000_SRRCTL_DESCTYPE_HDR_SPLIT        0x04000000
  #define E1000_SRRCTL_DESCTYPE_HDR_SPLIT_ALWAYS 0x0A000000
 diff --git a/hw/net/meson.build b/hw/net/meson.build
-index 72221b5..07c64b0 100644
+index 3bc875e..48e43cd 100644
 --- a/hw/net/meson.build
 +++ b/hw/net/meson.build
-@@ -14,6 +14,7 @@ system_ss.add(when: 'CONFIG_I219_PCI', if_true: files('net_tx_pkt.c', 'net_rx_pk
- system_ss.add(when: 'CONFIG_I219_PCI', if_true: files('i219.c', 'e1000e_core.c', 'e1000x_common.c'))
- system_ss.add(when: 'CONFIG_IGB_PCI_EXPRESS', if_true: files('net_tx_pkt.c', 'net_rx_pkt.c'))
+@@ -16,6 +16,7 @@ system_ss.add(when: 'CONFIG_IGB_PCI_EXPRESS', if_true: files('net_tx_pkt.c', 'ne
  system_ss.add(when: 'CONFIG_IGB_PCI_EXPRESS', if_true: files('igb.c', 'igbvf.c', 'igb_core.c'))
-+system_ss.add(when: 'CONFIG_I210_PCI_EXPRESS', if_true: files('i210.c'))
+ system_ss.add(when: 'CONFIG_RTL8125_PCI_EXPRESS', if_true: files('rtl8125.c', 'net_tx_pkt.c'))
  system_ss.add(when: 'CONFIG_IGC_PCI_EXPRESS', if_true: files('igc.c', 'igc_core.c'))
++system_ss.add(when: 'CONFIG_I210_PCI_EXPRESS', if_true: files('i210.c'))
  system_ss.add(when: 'CONFIG_RTL8139_PCI', if_true: files('rtl8139.c'))
  system_ss.add(when: 'CONFIG_RTL8168_PCI_EXPRESS', if_true: files('rtl8168.c'))
+ system_ss.add(when: 'CONFIG_TULIP', if_true: files('tulip.c'))
 diff --git a/hw/net/trace-events b/hw/net/trace-events
-index 408a490..41296f3 100644
+index 5949df6..1c1a0ba 100644
 --- a/hw/net/trace-events
 +++ b/hw/net/trace-events
 @@ -288,6 +288,9 @@ i219_flash_cycle(int cycle, uint32_t addr, int count, uint32_t data, bool ok) "f

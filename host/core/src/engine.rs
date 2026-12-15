@@ -236,7 +236,7 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
     // the Ethernet card's driver, where it is not one every stick has (AnathemaGbE, with M27_NET, drives e1000e
     // and i219): the switch of the stick build that adds it
     match settings::text(set, "nic").as_str() {
-        "rtl8111" => env.push(("M27_NET_RE", "1".into())),
+        "rtl8111" | "rtl8111h" => env.push(("M27_NET_RE", "1".into())),
         "rtl8125" => env.push(("M27_NET_RGE", "1".into())),
         "i226" => env.push(("M27_NET_IGC", "1".into())),
         "i210" => env.push(("M27_NET_EM", "1".into())),
