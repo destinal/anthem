@@ -113,6 +113,9 @@ pub fn nic_device(nic: &str) -> &'static str {
         "ar8171" => "ar8171",
         "rtl8126" => "rtl8126",
         "x550" => "x550",
+        // (USB adapters: on the machine's xHCI controller, on a port QEMU picks)
+        "rtl8153" => "usb-rtl8153,bus=xhci.0",
+        "ax88179" => "usb-ax88179,bus=xhci.0",
         _ => "virtio-net-pci",
     }
 }
