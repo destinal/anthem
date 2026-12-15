@@ -98,6 +98,19 @@ fn audio(program: &Path, wanted: &str) -> Result<String> {
     Ok("none".to_string())
 }
 
+/// QEMU's device for a `nic` setting. The four cards after e1000e are QEMU models of Anthem's own, being
+/// written (qemu/MODEL-*.md): these are the names their devices have.
+pub fn nic_device(nic: &str) -> &'static str {
+    match nic {
+        "e1000e" => "e1000e",
+        "i219" => "i219",
+        "rtl8111" => "rtl8168",
+        "rtl8125" => "rtl8125",
+        "i226" => "igc",
+        _ => "virtio-net-pci",
+    }
+}
+
 /// QEMU's `-name`, `file=` and such take commas as separators: one in a value is written twice.
 fn commas(text: &str) -> String {
     text.replace(',', ",,")
@@ -219,7 +232,7 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
         for (proto, host, guest) in settings::forwards(&text("forward"))? {
             net.push_str(&format!(",hostfwd={proto}:127.0.0.1:{host}-:{guest}"));
         }
-        add(&["-netdev", &net, "-device", if text("nic") == "virtio" { "virtio-net-pci,netdev=n0" } else { "e1000e,netdev=n0" }]);
+        add(&["-netdev", &net, "-device", &format!("{},netdev=n0", nic_device(&text("nic")))]);
     }
 
     // the emulated Wi-Fi card: its access points' network is a QEMU network of its own (qemu/MODEL.md)

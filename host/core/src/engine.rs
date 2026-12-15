@@ -233,6 +233,14 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
         env.push(("M27_FB", "1".into()));
         env.push(("M27_ANFB", "1".into()));
     }
+    // the Ethernet card's driver, where it is not one every stick has (AnathemaGbE, with M27_NET, drives e1000e
+    // and i219): the switch of the stick build that adds it
+    match settings::text(set, "nic").as_str() {
+        "rtl8111" => env.push(("M27_NET_RE", "1".into())),
+        "rtl8125" => env.push(("M27_NET_RGE", "1".into())),
+        "i226" => env.push(("M27_NET_IGC", "1".into())),
+        _ => {}
+    }
     if settings::text(set, "wifi") == "ax200" {
         // AnxWiFi80211: a real macOS Wi-Fi interface, so System Settings and the menu bar scan and join
         env.push(("M27_WIFI", "native".into()));
