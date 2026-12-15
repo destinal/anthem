@@ -227,7 +227,10 @@ impl Ctx {
         let s = &self.sys;
         match id {
             "engine" => self.engine.is_some(),
-            "programs" => self.media().is_file() && self.m27aot().is_file() && self.kextld().is_file(),
+            "programs" => {
+                [self.media(), self.m27aot(), self.kextld()].iter().all(|p| p.is_file())
+                    && self.engine.as_ref().is_none_or(|e| engine::built_from(&self.target, &e.checkout))
+            }
             "installer" => self.dmg().is_file() && s.join("dl27/SharedSupport.dmg.ok").is_file(),
             "kdk" => engine::kernel_of(&self.kdk(), &self.kit).is_file(),
             "sdk" => engine::headers_of(&self.sdk()).is_dir(),
@@ -568,6 +571,7 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
         }
         "programs" => {
             let checkout = c.checkout()?.to_path_buf();
+            engine::build_into(&c.target, &checkout)?;
             let mut cmd = Command::new("cargo");
             cmd.args(["build", "--release", "-p", "anathema-media", "-p", "anathema-kc"])
                 .current_dir(&checkout)

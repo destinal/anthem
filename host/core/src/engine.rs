@@ -220,6 +220,27 @@ pub(crate) fn tool(name: &str) -> Option<PathBuf> {
     paths::on_path(name).or_else(|| ["/usr/sbin", "/sbin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file()))
 }
 
+/// In a version's target folder: the checkout its programs were built from.
+const BUILT_FROM: &str = "anthem-checkout";
+
+/// The programs in `target` are this checkout's. (One without a note is from before there was a note: taken
+/// for the checkout that is named.)
+pub(crate) fn built_from(target: &Path, checkout: &Path) -> bool {
+    std::fs::read_to_string(target.join(BUILT_FROM)).map_or(true, |had| Path::new(had.trim_end()) == checkout)
+}
+
+/// Makes `target` the folder this checkout is built into: emptied where another was. Cargo tells what is to be
+/// built anew by the files' times, and two checkouts of one repository look the same to it: a program of the
+/// one before was left in place (seen 2026-12-15: an anathema-media without the new checkout's commands).
+pub(crate) fn build_into(target: &Path, checkout: &Path) -> Result<()> {
+    if !built_from(target, checkout) {
+        std::fs::remove_dir_all(target).with_context(|| format!("emptying {}", target.display()))?;
+    }
+    std::fs::create_dir_all(target)?;
+    std::fs::write(target.join(BUILT_FROM), format!("{}\n", checkout.display()))?;
+    Ok(())
+}
+
 /// What is set for a version, what its checkout can do, and what is missing, in words.
 pub fn describe(v: &Version) -> Value {
     let macos = json!({"build": v.build, "kdk": v.kdk(), "name": v.name(), "label": v.label(), "state": v.state()});
@@ -441,6 +462,10 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
         say("Another stick is being built: waiting for it");
         lock.lock()?;
     }
+    if !built_from(&target, &e.checkout) && crate::setup::running(&v) {
+        bail!("set-up of {} is running with another checkout than the one named now: its programs are in use. Wait for its end", v.label());
+    }
+    build_into(&target, &e.checkout)?;
     let log = m.dir.join("stick-build.log");
     let _ = std::fs::remove_file(&log);
     let kextld = target.join("release/anathema-kextld");

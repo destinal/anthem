@@ -153,6 +153,18 @@ fn a_second_version_stands_beside_the_first() {
     assert!(!engine::describe(&last)["missing"].to_string().contains("Kernel Debug Kit"));
     assert!(engine::set(&json!({"kdk": w.at.join("kits")})).is_err(), "the usual version is the beta still");
 
+    // the programs of one checkout are not another's: naming another for the same build asks for them anew
+    for p in ["release/anathema-media", "release/anathema-kextld", "aot/release/m27aot"] {
+        w.file(&format!("work/macos/26C62/engine/target/{p}"), "");
+    }
+    w.file("work/macos/26C62/engine/target/anthem-checkout", &format!("{}\n", checkout.display()));
+    let programs = || setup::plan(&last)["steps"][1]["state"].clone();
+    assert_eq!(programs(), "done");
+    engine::set(&json!({"checkout": w.checkout("final-too", Some(FINAL))})).unwrap();
+    assert_eq!(programs(), "todo");
+    engine::set(&json!({ "checkout": checkout })).unwrap();
+    assert_eq!(programs(), "done");
+
     // an Anathema that cannot do it all says so before a step is run or a licence is asked for
     let ask = |_: &Licence| -> bool { panic!("nothing is to be asked") };
     let e = setup::run_steps(&last, true, None, None, "desktop", &|_| {}, &ask, false).unwrap_err();
