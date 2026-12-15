@@ -1,0 +1,93 @@
+#!/bin/sh
+# Linux test guest for the i210 (I210/I211) QEMU model. It runs the whole check list from
+# ~/anthem-work/net/README.md phase 1 against eth0 and powers off. Kernel command line:
+#   port=N        port of guest/hostsrv.py on the host (10.0.2.2), default 18210
+#   speed=N       expected link speed in Mb/s, default 1000
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs tmp /tmp
+PORT=18210
+PROBELINES=20
+SPEED=1000
+for a in $(cat /proc/cmdline); do case $a in port=*) PORT=${a#port=};; probelines=*) PROBELINES=${a#probelines=};; speed=*) SPEED=${a#speed=};; esac; done
+SRV=http://10.0.2.2:$PORT
+FAILS=0
+ok()   { echo "=== PASS: $*"; }
+bad()  { echo "=== FAIL: $*"; FAILS=$((FAILS+1)); }
+wait_for() { i=0; while [ $i -lt $2 ]; do eval "$1" && return 0; sleep 1; i=$((i+1)); done; return 1; }
+stats() { for s in rx_packets tx_packets rx_bytes tx_bytes rx_errors tx_errors rx_dropped multicast; do
+    printf '%s=%s ' $s "$(cat /sys/class/net/eth0/statistics/$s)"; done; echo; }
+irqs() { grep -E 'eth0|igb' /proc/interrupts | awk '{s=0; for(i=2;i<=NF;i++) if ($i ~ /^[0-9]+$/) s+=$i; else break; print "  " $0; t+=s} END {print "  total " t}'; }
+irq_total() { grep -E 'eth0|igb' /proc/interrupts | awk '{for(i=2;i<=NF;i++) if ($i ~ /^[0-9]+$/) t+=$i; else break} END {print t+0}'; }
+dhcp() {
+    printf '#!/bin/sh\ncase $1 in bound|renew) ip addr flush dev $interface; ip addr add $ip/${mask:-24} dev $interface; [ -n "$router" ] && ip route add default via ${router%%%% *};; esac\n' > /tmp/udhcpc.sh
+    chmod +x /tmp/udhcpc.sh
+    udhcpc -i eth0 -s /tmp/udhcpc.sh -n -q -t 5 -T 2 >/tmp/udhcpc.log 2>&1
+}
+now() { cut -d' ' -f1 /proc/uptime; }
+download() { # $1 = label
+    t0=$(now)
+    wget -q -O /tmp/blob "$SRV/blob" || { bad "$1 download failed"; return; }
+    t1=$(now)
+    want=$(wget -q -O - "$SRV/blob.sha256")
+    got=$(sha256sum /tmp/blob | cut -d' ' -f1)
+    size=$(stat -c %s /tmp/blob)
+    mbps=$(awk -v s=$size -v a=$t0 -v b=$t1 'BEGIN { d=b-a; if (d<=0) d=0.01; printf "%.1f", s*8/d/1e6 }')
+    if [ "$want" = "$got" ]; then ok "$1 download $size bytes sha256 match, $mbps Mbit/s"; else bad "$1 download sha256 $got != $want"; fi
+    rm -f /tmp/blob
+}
+upload() { # $1 = label
+    dd if=/dev/urandom of=/tmp/up bs=1M count=24 2>/dev/null
+    want=$(sha256sum /tmp/up | cut -d' ' -f1)
+    t0=$(now)
+    # busybox wget --post-file stops at the first NUL byte, so POST through nc
+    got=$({ printf 'POST /upload HTTP/1.0\r\nContent-Length: 25165824\r\n\r\n'; cat /tmp/up; } | nc 10.0.2.2 $PORT | tail -1)
+    t1=$(now)
+    mbps=$(awk -v s=25165824 -v a=$t0 -v b=$t1 'BEGIN { d=b-a; if (d<=0) d=0.01; printf "%.1f", s*8/d/1e6 }')
+    if [ "$want" = "$got" ]; then ok "$1 upload 25165824 bytes sha256 match, $mbps Mbit/s"; else bad "$1 upload sha256 server=$got guest=$want"; fi
+    rm -f /tmp/up
+}
+
+echo "=== guest: i210 test"
+wait_for '[ -d /sys/class/net/eth0 ]' 10 && ok "eth0 present" || { bad "no eth0"; dmesg | tail -40; poweroff -f; }
+drv=$(basename "$(readlink /sys/class/net/eth0/device/driver)")
+ven=$(cat /sys/class/net/eth0/device/vendor); dev=$(cat /sys/class/net/eth0/device/device); rev=$(cat /sys/class/net/eth0/device/revision)
+[ "$drv" = igb ] && ok "driver $drv on $ven:$dev rev $rev" || bad "driver is '$drv' ($ven:$dev)"
+echo "=== probe log"; dmesg | grep -iE "igb|eth0" | grep -v "Link is Up" | head -${PROBELINES:-20}
+echo "=== mac $(cat /sys/class/net/eth0/address)"
+
+ip link set lo up
+ip link set eth0 up
+wait_for '[ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ]' 15 && ok "carrier up" || bad "no carrier"
+sp=$(cat /sys/class/net/eth0/speed); dp=$(cat /sys/class/net/eth0/duplex)
+[ "$sp" = "$SPEED" ] && ok "link speed $sp Mb/s $dp" || bad "link speed $sp (want $SPEED) $dp"
+dhcp && ok "dhcp $(ip -4 addr show eth0 | awk '/inet /{print $2}')" || { bad "dhcp"; cat /tmp/udhcpc.log; }
+ping -c 5 -W 2 10.0.2.2 >/tmp/ping.log 2>&1 && ok "ping 10.0.2.2: $(tail -1 /tmp/ping.log)" || { bad "ping"; cat /tmp/ping.log; }
+
+echo "=== stats before"; stats
+i0=$(irq_total)
+download first
+upload first
+echo "=== stats after"; stats
+i1=$(irq_total)
+echo "=== interrupts"; irqs
+grep -E 'eth0|igb' /proc/interrupts | grep -q -i 'msi' && ok "interrupts on MSI/MSI-X, $((i1-i0)) during transfers" || bad "no MSI/MSI-X interrupts for eth0"
+[ $((i1-i0)) -gt 0 ] || bad "interrupt count did not move"
+rxb=$(cat /sys/class/net/eth0/statistics/rx_bytes); txb=$(cat /sys/class/net/eth0/statistics/tx_bytes)
+[ "$rxb" -gt 33554432 ] && [ "$txb" -gt 25165824 ] && ok "statistics moved: rx_bytes $rxb tx_bytes $txb" || bad "statistics: rx_bytes $rxb tx_bytes $txb"
+
+for n in 1 2 3; do
+    ip link set eth0 down; sleep 1; ip link set eth0 up
+    wait_for '[ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ]' 15 && ok "down/up $n: carrier back, $(cat /sys/class/net/eth0/speed) Mb/s" || bad "down/up $n: no carrier"
+done
+ip -4 addr show eth0 | grep -q inet || dhcp
+ip route | grep -q default || dhcp
+ping -c 3 -W 2 10.0.2.2 >/tmp/ping.log 2>&1 && ok "ping after down/up" || { bad "ping after down/up"; cat /tmp/ping.log; ip addr; ip route; }
+download after-updown
+upload after-updown
+
+echo "=== ethtool-style counters"; stats
+echo "=== kernel log"; dmesg | grep -iE 'igb|eth0|WARN|BUG|Call Trace|timeout|hang' | tail -40
+echo "=== RESULT: $FAILS failures"
+poweroff -f

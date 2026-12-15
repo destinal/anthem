@@ -187,7 +187,7 @@ pub const CATALOGUE: &[Setting] = &[
             ("rtl8111", "Realtek RTL8111/8168 gigabit (being modelled)"),
             ("rtl8125", "Realtek RTL8125 2.5 gigabit (being modelled)"),
             ("i226", "Intel I226-V 2.5 gigabit (being modelled)"),
-            ("i210", "Intel I210/I211 gigabit (being modelled)"),
+            ("i210", "Intel I210/I211 gigabit"),
             ("aqc107", "Aquantia/Marvell AQC107 10 gigabit (being modelled)"),
             ("bcm57766", "Broadcom BCM57766 gigabit (being modelled)"),
             ("ar8171", "Qualcomm Atheros AR8171 / Killer E2200 gigabit (being modelled)"),
