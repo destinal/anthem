@@ -115,6 +115,7 @@ pub fn nic_device(nic: &str) -> &'static str {
         "ar8171" => "ar8171",
         "rtl8126" => "rtl8126",
         "x550" => "x550",
+        "x520" => "x520",
         "i350" => "i210,device-id=0x1521",
         "igb" => "igb",
         "i82579" => "i219,device-id=0x1502",
