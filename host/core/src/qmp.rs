@@ -231,6 +231,7 @@ fn free_port(first: u16) -> u16 {
 pub struct Qmp {
     r: BufReader<Box<dyn Stream>>,
     w: Box<dyn Stream>,
+    timeout: Duration,
 }
 
 impl Qmp {
@@ -238,11 +239,24 @@ impl Qmp {
         let s = e.connect().context("the emulator does not answer")?;
         s.set_timeout(Some(timeout))?;
         let w = s.try_clone_box()?;
-        let mut q = Qmp { r: BufReader::new(s), w };
+        let mut q = Qmp { r: BufReader::new(s), w, timeout };
         let mut hello = String::new();
         q.r.read_line(&mut hello)?;
         q.cmd("qmp_capabilities", Value::Null)?;
         Ok(q)
+    }
+
+    /// Until the emulator says something by itself (an event: read, and given to nobody), `limit` at most.
+    pub fn wait(&mut self, limit: Duration) -> Result<()> {
+        self.w.set_timeout(Some(limit))?;
+        let said = self.r.fill_buf().map(<[u8]>::len);
+        self.w.set_timeout(Some(self.timeout))?;
+        match said {
+            Ok(0) => bail!("the emulator hung up"),
+            Ok(_) => self.r.read_line(&mut String::new()).map(|_| ()).map_err(Into::into),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The command's "return"; an error of the emulator's as Err.

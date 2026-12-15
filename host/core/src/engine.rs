@@ -177,6 +177,7 @@ pub fn describe() -> Value {
         "virtio_gpu": e.checkout.join("tools/m27/kext/AnathemaFB/hw_virtio.cpp").is_file(),
         "extra_kexts": step.contains("M27_KC_EXTRA_ROOTS"),
         "vtd": step.contains("M27_VTD"),
+        "laptop": step.contains("M27_LAPTOP"),
     });
     let mut missing = Vec::new();
     if step.is_empty() {
@@ -237,6 +238,10 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
         // AnathemaFB takes the display over (anfb=1), which its virtio-gpu backend needs
         env.push(("M27_FB", "1".into()));
         env.push(("M27_ANFB", "1".into()));
+    }
+    if settings::on(set, "laptop") {
+        // Anathema's drivers for a battery, a lid, the panel's brightness, the touchpad
+        env.push(("M27_LAPTOP", "1".into()));
     }
     // the Ethernet card's driver, where it is not one every stick has (AnathemaGbE, with M27_NET, drives e1000e
     // and i219): the switch of the stick build that adds it
@@ -346,6 +351,12 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
         // (its stick would boot with dart=0, and macOS would leave the IOMMU unused without a word)
         bail!("iommu=on needs a stick built for VT-d (M27_VTD), which this Anathema checkout ({}) does not have", e.checkout.display());
     }
+    if settings::on(m.settings(), "laptop") && d["can"]["laptop"] == false {
+        bail!(
+            "laptop=on needs a stick with Anathema's laptop drivers (M27_LAPTOP), which this Anathema checkout ({}) does not have",
+            e.checkout.display()
+        );
+    }
     if m.running() {
         bail!("switch the machine off first: its stick is read while it starts");
     }
@@ -387,6 +398,7 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
         "M27_WIFI",
         "M27_FB",
         "M27_ANFB",
+        "M27_LAPTOP",
         "M27_KC_EXTRA_ROOTS",
         "M27_AMFI_POLICY",
         "M27_CRASH_DETAIL",
@@ -447,6 +459,7 @@ mod tests {
         let has = |set: Value, k: &str| stick_switches(&set).iter().any(|(s, _)| *s == k);
         assert!(has(json!({}), "M27_HEADLESS") && !has(json!({}), "M27_FB"));
         assert!(has(json!({"gpu": "virtio"}), "M27_FB"));
+        assert!(has(json!({"laptop": "on"}), "M27_LAPTOP") && !has(json!({"laptop_lid": "on"}), "M27_LAPTOP"));
         assert!(has(json!({"wifi": "ax200"}), "M27_WIFI") && !has(json!({}), "M27_WIFI"));
     }
 }

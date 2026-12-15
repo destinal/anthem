@@ -42,6 +42,20 @@ char *anthem_setup_stop_json(void);
 char *anthem_setup_events_json(uint64_t from);
 char *anthem_setup_answer_json(const char *sha256, int agree);
 
+/* A laptop (laptop=on): its battery, power adapter, lid, brightness and touchpad.
+ *   state: {"ok":true,"laptop":null or {"running":true,"charge":42,"battery":"in|out","ac":"on|off","lid":"open|closed",
+ *           "brightness":70,"display_off":false,"auto":"off","speed":1,"touchpad":"mouse|precision",
+ *           "told":{"status":"charging|discharging|full|idle|absent","minutes":145 (-1: not known),"cycles":120,
+ *                   "design_capacity":57000,"full_capacity":52000,"rate":9000,"low":10,"critical":4}}}
+ *           (a part the machine does not have is left out; "starting":true alone: its QEMU was not asked yet). Read
+ *           from a file the machine's run keeps: cheap enough for a window to ask ten times a second.
+ *   set: any of charge ac battery lid brightness auto speed, and "press" ("sleep", "power", "brightness-up",
+ *           "brightness-down"); answers the state after it. On a machine that is off: what it starts with.
+ *   touch: the fingers on the touchpad at one moment, [{"slot":0,"what":"begin|move|end","x":0..1,"y":0..1}] */
+char *anthem_laptop_json(const char *id);
+char *anthem_laptop_set_json(const char *id, const char *changes_json);
+char *anthem_laptop_touch_json(const char *id, const char *fingers_json);
+
 typedef struct anthem_screen anthem_screen;
 anthem_screen *anthem_screen_open(const char *id, int display);
 void anthem_screen_close(anthem_screen *s);

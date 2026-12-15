@@ -3,6 +3,7 @@
 mod console;
 mod engine;
 mod files;
+mod laptop;
 mod setup;
 mod wait;
 
@@ -52,6 +53,15 @@ usage: anthem <command>
   qmp ID COMMAND [JSON]              one command of QEMU's machine protocol to a running machine, its answer as
                                      JSON (anthem qmp dev query-status; anthem qmp dev human-monitor-command
                                      '{\"command-line\":\"info pci\"}')
+  laptop ID [--json]                 a machine with laptop=on: its battery, power adapter, lid, screen brightness and
+                                     touchpad, as they are now (off: as it starts)
+  laptop ID KEY=VALUE ... [BUTTON]   changes them while it runs; kept for its next start, as what it is left with is.
+                                     charge=0..100, ac=on|off (the adapter plugged in), battery=in|out, lid=open|closed,
+                                     brightness=0..100. auto=on|off: the charge moves by itself while the machine runs,
+                                     speed=1..100: so many times as fast as real. On the touchpad, in percent of it:
+                                     move=RIGHT,DOWN (one finger), scroll=RIGHT,DOWN (two). BUTTON: sleep, power,
+                                     brightness-up, brightness-down, tap, tap2 (a right click). macOS does not answer
+                                     everything yet: README, \"A laptop\"
   screenshot ID FILE.ppm [--display N]
                                      a picture of a display (QEMU's screendump: PPM), the first unless N says another
   adb ID [COMMAND ...]               a root shell in the running machine's guest, through its adb daemon, in this
@@ -296,6 +306,7 @@ fn main() {
                     println!("\n(first) {} {}", p.display(), a.join(" "));
                 }
             }
+            "laptop" => laptop::run(&args)?,
             "qmp" => {
                 let m = machine(&args)?;
                 let command = args.get(2).ok_or_else(|| anyhow!("qmp ID COMMAND [JSON]"))?;
