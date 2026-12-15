@@ -4,6 +4,7 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NET=$HOME/anthem-work/net
+vmslot() { [ -x "$NET/vmslot.sh" ] && "$NET/vmslot.sh" "$@"; return 0; }  # the shared VM slot tool, when there is one
 W=$NET/i210/work
 PORT=${PORT:-18210}
 QEMU=${QEMU:-$NET/i210/qemu-build/qemu-system-x86_64}
@@ -15,13 +16,13 @@ SRV=$!
 trap 'kill $SRV 2>/dev/null' EXIT
 sleep 0.5
 # one of the shared VM slots (~/anthem-work/net/vmslot.sh), held by this QEMU's pid
-SLOT=$("$NET/vmslot.sh" take i210)
-trap 'kill $SRV 2>/dev/null; "$NET/vmslot.sh" release $SLOT' EXIT
+SLOT=$(vmslot take i210)
+trap 'kill $SRV 2>/dev/null; vmslot release $SLOT' EXIT
 timeout 300 "$QEMU" -M q35 -accel kvm -cpu host -smp 2 -m 384 -kernel "$NET/linux-test/bzImage" \
     -initrd "$W/i210-initramfs.cpio.gz" \
     -append "console=ttyS0 quiet loglevel=6 port=$PORT ${APPEND:-}" -nographic -no-reboot \
     -netdev user,id=n0 -device "${DEV:-i210},netdev=n0${1:-}" ${QEMU_EXTRA:-} 2>"$W/qemu-stderr.log" &
 QPID=$!
-"$NET/vmslot.sh" bind "$SLOT" pid "$QPID"
+vmslot bind "$SLOT" pid "$QPID"
 wait "$QPID" || true
 echo "=== qemu stderr:"; cat "$W/qemu-stderr.log"

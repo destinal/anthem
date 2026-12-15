@@ -9,6 +9,7 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 NET=$HOME/anthem-work/net
+vmslot() { [ -x "$NET/vmslot.sh" ] && "$NET/vmslot.sh" "$@"; return 0; }  # the shared VM slot tool, when there is one
 WORK=${RTL_WORK:-$NET/rtl8168h/linux-guest}
 QEMU=${QEMU:-$NET/rtl8168h/qemu-build/qemu-system-x86_64}
 REV=${1:?usage: run.sh f|g|h [full|probe] [--fw]}; TEST=${2:-full}; FW=${3:-}
@@ -27,9 +28,9 @@ INITRD=$WORK/initramfs${FWNAME:+-$FWNAME}.cpio.gz
 MD5=$(md5sum "$WORK/www/blob" | cut -d' ' -f1)
 python3 -I "$HERE/hostserver.py" $PORT "$WORK/www" 2>"$WORK/hostserver.log" &
 SRV=$!
-S=; [ -x "$NET/vmslot.sh" ] && S=$($NET/vmslot.sh take rtl8168h)
+S=; S=$(vmslot take rtl8168h)
 QPID=
-cleanup() { [ -n "$QPID" ] && kill $QPID 2>/dev/null; kill $SRV 2>/dev/null; [ -n "$S" ] && $NET/vmslot.sh release $S; }
+cleanup() { [ -n "$QPID" ] && kill $QPID 2>/dev/null; kill $SRV 2>/dev/null; [ -n "$S" ] && vmslot release $S; }
 trap cleanup EXIT
 sleep 0.5
 TAG=$REV${FWNAME:+-fw}
@@ -38,7 +39,7 @@ timeout 300 "$QEMU" -M q35 -accel kvm -cpu host -m 384 -smp 2 -kernel $NET/linux
     -netdev user,id=n0 -device rtl8168,netdev=n0,hwrev=$HWREV ${EXTRA:-} 2>"$WORK/qemu-$TAG.err" \
     > "$WORK/guest-$TAG-$TEST.log" &
 QPID=$!
-[ -n "$S" ] && $NET/vmslot.sh bind $S pid $QPID
+[ -n "$S" ] && vmslot bind $S pid $QPID
 wait $QPID || true
 QPID=
 grep -a "^===" "$WORK/guest-$TAG-$TEST.log" || true

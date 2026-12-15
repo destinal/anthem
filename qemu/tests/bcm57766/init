@@ -1,0 +1,83 @@
+#!/bin/sh
+# Test guest for the bcm57766 QEMU model, driven by Linux's tg3.
+# Kernel command line: test=probe|full  port=N (host HTTP server, 10.0.2.2:N)  md5=<md5 of /blob>
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+TEST=probe PORT=8000 MD5=none IF=eth0
+for a in $(cat /proc/cmdline); do case $a in test=*) TEST=${a#test=};; port=*) PORT=${a#port=};; md5=*) MD5=${a#md5=};; esac; done
+echo "=== guest: test $TEST"
+H=http://10.0.2.2:$PORT
+up() { cut -d' ' -f1 /proc/uptime; }
+wait_for() { i=0; while [ $i -lt $2 ]; do eval "$1" && return 0; sleep 1; i=$((i+1)); done; return 1; }
+stats() {
+    sleep 2  # tg3 fetches the MAC statistics registers once a second
+    d=/sys/class/net/$IF/statistics
+    echo "=== stats $1: rx_packets $(cat $d/rx_packets) rx_bytes $(cat $d/rx_bytes) tx_packets $(cat $d/tx_packets) tx_bytes $(cat $d/tx_bytes) rx_errors $(cat $d/rx_errors) tx_errors $(cat $d/tx_errors) rx_missed $(cat $d/rx_missed_errors) collisions $(cat $d/collisions)"
+}
+irqs() { echo "=== interrupts $1: $(grep -E "$IF|tg3" /proc/interrupts | tr -s ' ')"; }
+link_up() {
+    ip link set $IF up || { echo "=== link set up failed"; return 1; }
+    if wait_for "[ \"\$(cat /sys/class/net/$IF/carrier 2>/dev/null)\" = 1 ]" 15; then
+        echo "=== carrier up: speed $(cat /sys/class/net/$IF/speed) duplex $(cat /sys/class/net/$IF/duplex)"
+    else
+        echo "=== carrier never came up"; return 1
+    fi
+}
+dhcp() {
+    printf '#!/bin/sh\ncase $1 in bound|renew) ip addr add $ip/${mask:-24} dev $interface; [ -n "$router" ] && ip route add default via ${router%%%% *};; esac\n' > /tmp/udhcpc.sh
+    chmod +x /tmp/udhcpc.sh
+    udhcpc -i $IF -s /tmp/udhcpc.sh -n -q -t 5 -T 2 >/tmp/udhcpc.log 2>&1 && echo "=== dhcp done: $(ip -4 addr show $IF | grep inet | tr -s ' ')" || { cat /tmp/udhcpc.log; echo "=== dhcp failed"; }
+}
+pingtest() { ping -c ${1:-5} -W 2 10.0.2.2 > /tmp/ping.log 2>&1 && echo "=== ping ok: $(tail -2 /tmp/ping.log | tr '\n' ' ')" || { cat /tmp/ping.log; echo "=== ping failed"; }; }
+download() {
+    rm -f /tmp/dl.bin
+    t0=$(up); wget -q -T 20 -O /tmp/dl.bin $H/blob; rc=$?; t1=$(up)
+    sz=$(stat -c %s /tmp/dl.bin 2>/dev/null || echo 0); sum=$(md5sum /tmp/dl.bin | cut -d' ' -f1)
+    rate=$(awk -v b=$sz -v a=$t0 -v c=$t1 'BEGIN{d=c-a; if (d<=0) d=0.01; printf "%.1f", b*8/d/1e6}')
+    if [ $rc = 0 ] && [ "$sum" = "$MD5" ]; then echo "=== download ok$1: $sz bytes in $(awk -v a=$t0 -v c=$t1 'BEGIN{print c-a}') s, $rate Mbit/s, md5 $sum"
+    else echo "=== download FAILED$1: rc $rc size $sz md5 $sum expected $MD5"; fi
+}
+upload() {
+    # busybox wget sends --post-file as a C string, so the body must not contain NUL bytes: base64 of random data
+    dd if=/dev/urandom bs=1M count=${1:-18} 2>/dev/null | base64 > /tmp/up.bin
+    want="$(md5sum /tmp/up.bin | cut -d' ' -f1) $(stat -c %s /tmp/up.bin)"
+    t0=$(up); got=$(wget -q -T 20 -O - --post-file /tmp/up.bin $H/upload); rc=$?; t1=$(up)
+    rate=$(awk -v b=${want#* } -v a=$t0 -v c=$t1 'BEGIN{d=c-a; if (d<=0) d=0.01; printf "%.1f", b*8/d/1e6}')
+    if [ $rc = 0 ] && [ "$got" = "$want" ]; then echo "=== upload ok: ${want#* } bytes in $(awk -v a=$t0 -v c=$t1 'BEGIN{print c-a}') s, $rate Mbit/s, host md5 ${got% *}"
+    else echo "=== upload FAILED: rc $rc host said '$got' expected '$want'"; fi
+    rm -f /tmp/up.bin
+}
+
+wait_for "[ -d /sys/class/net/$IF ]" 15 && echo "=== $IF present" || echo "=== no $IF"
+echo "=== pci: $(lspci -n 2>/dev/null | grep -i 14e4)"
+echo "=== driver: $(basename $(readlink /sys/class/net/$IF/device/driver) 2>/dev/null) mac $(cat /sys/class/net/$IF/address)"
+dmesg | grep -iE 'tg3|tigon|broadcom' | sed 's/^/=== dmesg: /'
+case $TEST in
+probe) ;;
+full)
+    irqs before
+    link_up
+    dhcp
+    pingtest 5
+    stats "after ping"
+    download ""
+    upload 18
+    stats "after transfers"
+    irqs "after transfers"
+    for n in 1 2 3; do
+        ip link set $IF down && echo "=== down $n: carrier $(cat /sys/class/net/$IF/carrier 2>/dev/null) operstate $(cat /sys/class/net/$IF/operstate)"
+        sleep 1
+        link_up
+        pingtest 3
+        download " after down/up $n"
+    done
+    upload 18
+    stats final
+    irqs final
+    ;;
+esac
+echo "=== links"; ip link show $IF
+echo "=== kernel log"; dmesg | grep -iE 'tg3|eth0|firmware|WARN|BUG|Call Trace|timeout|MSI' | tail -40
+echo "=== done"
+poweroff -f
