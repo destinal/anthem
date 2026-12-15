@@ -5,7 +5,6 @@
 //! What changes by itself (the screen) is asked for by a generation counter and copied when it moved.
 
 use anthem_core::machine::{Create, DiskFrom, Machine, Tie};
-use anthem_core::versions::{self, Version};
 use anthem_core::{paths, rfb, settings};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -16,6 +15,8 @@ use std::sync::Mutex;
 
 mod files;
 mod term;
+
+use anthem_core::versions::{self, Version};
 
 fn out(v: Value) -> *mut c_char {
     CString::new(v.to_string().replace('\0', "")).unwrap_or_default().into_raw()
