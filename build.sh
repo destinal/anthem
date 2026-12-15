@@ -14,7 +14,7 @@ set -euo pipefail
 WORK=${ANTHEM_WORK:-$HOME/anthem-work}/qemu
 QEMU_TAG=v11.1.4   # the QEMU release the fork's branch anthem/$QEMU_TAG starts from
 QEMU_URL=${QEMU_URL:-https://github.com/destinal/anthem-qemu.git}
-QEMU_COMMIT=${QEMU_COMMIT:-9e1522d41cc41344636dc3d9e0fba14150888373}
+QEMU_COMMIT=${QEMU_COMMIT:-419c4ae93f808fe24730e5d982480f22be21580b}
 
 [ "${1:-}" = --clean ] && rm -rf "$WORK/src" "$WORK/build"
 mkdir -p "$WORK/src"
