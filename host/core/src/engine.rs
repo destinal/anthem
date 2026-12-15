@@ -254,7 +254,7 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
         "yukon" => env.push(("M27_NET_MSK", "1".into())),
         _ => {}
     }
-    if settings::text(set, "wifi") == "ax200" {
+    if matches!(settings::text(set, "wifi").as_str(), "ax200" | "ax201") {
         // AnxWiFi80211: a real macOS Wi-Fi interface, so System Settings and the menu bar scan and join
         env.push(("M27_WIFI", "native".into()));
     }

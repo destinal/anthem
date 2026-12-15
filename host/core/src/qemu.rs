@@ -269,8 +269,9 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     }
 
     // the emulated Wi-Fi card: its access points' network is a QEMU network of its own (qemu/MODEL.md)
-    if text("wifi") == "ax200" {
-        add(&["-netdev", "user,id=wan", "-device", "iwl-ax200,id=wifi,netdev=wan"]);
+    let wifi = text("wifi");
+    if wifi != "off" {
+        add(&["-netdev", "user,id=wan", "-device", &format!("iwl-{wifi},id=wifi,netdev=wan")]);
     }
 
     // ---- sound, input

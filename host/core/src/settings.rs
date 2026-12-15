@@ -253,10 +253,10 @@ pub const CATALOGUE: &[Setting] = &[
         key: "wifi",
         group: "Network",
         label: "Wi-Fi card",
-        kind: Kind::Choice(&[("off", "none"), ("ax200", "an emulated Intel Wi-Fi 6 AX200, with simulated networks on the air")]),
+        kind: Kind::Choice(&[("off", "none"), ("ax200", "an emulated Intel Wi-Fi 6 AX200, with simulated networks on the air"), ("ax201", "the same for the AX201 built into Intel laptop chipsets")]),
         default: "off",
         help: "For testing Wi-Fi drivers without a card. On the air: \"anathema-open\" (open) and \"anathema\" (WPA2, password \"anathema\"); behind them is a network of QEMU's own, as network=user. The stick gets Anathema's Wi-Fi driver with Intel's firmware, fetched from linux-firmware when the stick is built (qemu/MODEL.md).",
-        needs: &[("ax200", Need::OwnQemu), ("ax200", Need::Driver("AnxWiFi80211"))],
+        needs: &[("ax200", Need::OwnQemu), ("ax200", Need::Driver("AnxWiFi80211")), ("ax201", Need::OwnQemu), ("ax201", Need::Driver("AnxWiFi80211 with the AX201"))],
     },
     Setting {
         key: "forward",
