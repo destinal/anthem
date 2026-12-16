@@ -309,8 +309,8 @@ impl Screen {
 }
 
 /// One picture of the screen behind `find` as it is now: (width, height, 4 bytes a pixel: blue, green, red,
-/// nothing). For a display QEMU cannot screendump: with gpu=virtio-3d the frames are GL textures, which
-/// egl-headless reads back for VNC only (QEMU's screendump answers "no surface").
+/// nothing). For a display QEMU cannot screendump: with gpu=virtio-3d the frames are GL textures, which a QEMU
+/// without screendump of GL scanouts (destinal/anthem-qemu 7ebf2acc) reads back for VNC only ("no surface").
 pub fn grab(find: impl Fn() -> Option<Endpoint> + Send + 'static, timeout: Duration) -> Result<(usize, usize, Vec<u8>)> {
     let sc = Screen::open(find);
     let until = Instant::now() + timeout;

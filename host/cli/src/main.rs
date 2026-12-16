@@ -68,8 +68,9 @@ usage: anthem <command>
                                      brightness-up, brightness-down, tap, tap2 (a right click). macOS does not answer
                                      everything yet: README, \"A laptop\"
   screenshot ID FILE.ppm [--display N]
-                                     a picture of a display (QEMU's screendump: PPM; gpu=virtio-3d: read over
-                                     its VNC socket), the first unless N says another
+                                     a picture of a display (QEMU's screendump: PPM; gpu=virtio-3d with a QEMU
+                                     whose screendump has no GL: read over its VNC socket), the first unless N
+                                     says another
   adb ID [COMMAND ...]               a root shell in the running machine's guest, through its adb daemon, in this
                                      terminal (Ctrl-] leaves). With COMMAND: runs it there - its output on standard
                                      output, its errors on standard error, its exit status this program's. No adb
@@ -369,15 +370,17 @@ fn main() {
                     a["device"] = json!("vgpu");
                     a["head"] = json!(head);
                 }
-                if gpu == "virtio-3d" {
-                    // QEMU's screendump has no picture of a GL display (egl-headless reads it back for VNC alone):
-                    // the picture comes from the display's VNC socket instead
-                    let (id, name) = (m.id.clone(), if head == 0 { "vnc".to_string() } else { format!("vnc-{head}") });
-                    let find = move || Machine::open(&id).ok()?.endpoints().find(&name);
-                    let (w, h, pixels) = anthem_core::rfb::grab(find, std::time::Duration::from_secs(10))?;
-                    std::fs::write(&file, anthem_core::rfb::ppm(w, h, &pixels))?;
-                } else {
-                    m.qmp("screendump", a)?;
+                match m.qmp("screendump", a) {
+                    Ok(_) => {}
+                    // a QEMU without screendump of GL scanouts (destinal/anthem-qemu 7ebf2acc) has no picture of a
+                    // gpu=virtio-3d display: egl-headless reads it back for VNC alone, so it comes from VNC then
+                    Err(e) if gpu == "virtio-3d" && e.to_string().contains("no surface") => {
+                        let (id, name) = (m.id.clone(), if head == 0 { "vnc".to_string() } else { format!("vnc-{head}") });
+                        let find = move || Machine::open(&id).ok()?.endpoints().find(&name);
+                        let (w, h, pixels) = anthem_core::rfb::grab(find, std::time::Duration::from_secs(10))?;
+                        std::fs::write(&file, anthem_core::rfb::ppm(w, h, &pixels))?;
+                    }
+                    Err(e) => return Err(e),
                 }
                 println!("{}", file.display());
             }
