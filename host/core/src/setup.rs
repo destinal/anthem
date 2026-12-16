@@ -168,6 +168,12 @@ impl Ctx {
     fn m27aot(&self) -> PathBuf {
         self.target.join("aot/release/m27aot")
     }
+    /// The recompiler's backend, as Anathema's beta1 builds: Cranelift for program code, clang for the glue, vector
+    /// registers in memory, where the checkout's m27aot has the Cranelift backend (its cargo feature); else its C
+    /// backend, as before. ANTHEM_AOT_BACKEND=c goes back to the C backend.
+    fn cranelift(&self) -> bool {
+        std::env::var("ANTHEM_AOT_BACKEND").as_deref() != Ok("c") && self.checkout().is_ok_and(has_cranelift)
+    }
     fn kextld(&self) -> PathBuf {
         self.target.join("release/anathema-kextld")
     }
@@ -223,6 +229,31 @@ impl Ctx {
             // a desktop machine goes to its desktop by itself, as it always did here. Newer pipelines stop at the login
             // window unless this is set, with a password only the work folder has (older ones do not look at it)
             .env("M27_AUTOLOGIN", "1");
+        // the backend for pipelines that choose it (AOT_*, config.sh) and for those that do not (M27AOT_*, read by
+        // m27aot itself). The glue through clang: Cranelift's own glue crashed launchd at boot (Anathema, 2026-12-16)
+        let cl = self.cranelift();
+        for k in [
+            "AOT_BACKEND",
+            "AOT_GLUE",
+            "AOT_VREGS",
+            "AOT_FEATURES",
+            "M27AOT_BACKEND",
+            "M27AOT_CL_CGLUE",
+            "M27AOT_CL_VMEM",
+            "M27AOT_CL_GLUE",
+        ] {
+            cmd.env_remove(k);
+        }
+        if cl {
+            cmd.env("AOT_BACKEND", "cranelift")
+                .env("AOT_GLUE", "clang")
+                .env("AOT_VREGS", "memory")
+                .env("M27AOT_BACKEND", "cranelift")
+                .env("M27AOT_CL_CGLUE", "1")
+                .env("M27AOT_CL_VMEM", "1");
+        } else {
+            cmd.env("AOT_BACKEND", "c").env("M27AOT_BACKEND", "c");
+        }
     }
 
     /// What a step made is there (also when Anthem did not make it: a folder brought along).
@@ -233,6 +264,8 @@ impl Ctx {
             "programs" => {
                 [self.media(), self.m27aot(), self.kextld()].iter().all(|p| p.is_file())
                     && self.engine.as_ref().is_none_or(|e| engine::built_from(&self.target, &e.checkout))
+                    // (one built before Anthem asked for the Cranelift backend)
+                    && (!self.cranelift() || backends(&self.m27aot()).iter().any(|b| b == "cranelift"))
             }
             "installer" => self.dmg().is_file() && s.join("dl27/SharedSupport.dmg.ok").is_file(),
             "kdk" => engine::kernel_of(&self.kdk(), &self.kit).is_file(),
@@ -261,6 +294,25 @@ impl Ctx {
             || (self.marker(id).is_file()
                 && !["engine", "programs", "installer", "kdk", "sdk", "runtime", "install", "adbd", "images"].contains(&id))
     }
+}
+
+/// The checkout's recompiler has the Cranelift backend: its cargo feature, and a pipeline that knows the switches
+/// (config.sh's AOT_BACKEND).
+fn has_cranelift(checkout: &Path) -> bool {
+    let toml = std::fs::read_to_string(checkout.join("tools/m27/aot/Cargo.toml")).unwrap_or_default();
+    let conf = std::fs::read_to_string(checkout.join(engine::PIPELINE).join("config.sh")).unwrap_or_default();
+    toml.lines().any(|l| l.trim_start().starts_with("cranelift = [")) && conf.contains("AOT_BACKEND")
+}
+
+/// The backends an m27aot was built with (`m27aot --backends`; one from before that switch says nothing).
+fn backends(m27aot: &Path) -> Vec<String> {
+    Command::new(m27aot)
+        .arg("--backends")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default()
 }
 
 /// A system disk of a kind ("desktop", "headless") that set-up made: (the disk, its stick).
@@ -583,10 +635,18 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
                 .current_dir(&checkout)
                 .env("CARGO_TARGET_DIR", &c.target);
             run(c, id, &mut cmd, say)?;
-            // (the recompiler is a workspace of its own in the checkout)
+            // (the recompiler is a workspace of its own in the checkout; with its Cranelift backend where it has one)
             let mut cmd = Command::new("cargo");
             cmd.args(["build", "--release"]).current_dir(checkout.join("tools/m27/aot")).env("CARGO_TARGET_DIR", c.target.join("aot"));
-            run(c, id, &mut cmd, say)
+            if c.cranelift() {
+                cmd.args(["--features", "cranelift"]);
+            }
+            run(c, id, &mut cmd, say)?;
+            let have = backends(&c.m27aot());
+            say(
+                &json!({"kind": "line", "id": id, "text": format!("The recompiler's backends: {}; translating with {}", if have.is_empty() { "c (it does not list them)".to_string() } else { have.join(", ") }, if c.cranelift() { "Cranelift (glue through clang, vector registers in memory)" } else { "C" })}),
+            );
+            Ok(())
         }
         "installer" => {
             let dest = sys.join("dl27");
@@ -1121,6 +1181,23 @@ pub fn events(v: &Version, from: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cranelift_where_the_checkout_has_it() {
+        let d = std::env::temp_dir().join(format!("anthem-cl-{}", std::process::id()));
+        let (aot, pipe) = (d.join("tools/m27/aot"), d.join(engine::PIPELINE));
+        std::fs::create_dir_all(&aot).unwrap();
+        std::fs::create_dir_all(&pipe).unwrap();
+        std::fs::write(aot.join("Cargo.toml"), "[features]\n").unwrap();
+        std::fs::write(pipe.join("config.sh"), ": \"${AOT_BACKEND:=cranelift}\"\n").unwrap();
+        assert!(!has_cranelift(&d), "no feature");
+        std::fs::write(aot.join("Cargo.toml"), "[features]\ncranelift = [\"dep:cranelift-codegen\"]\n").unwrap();
+        assert!(has_cranelift(&d));
+        std::fs::write(pipe.join("config.sh"), "WORK=x\n").unwrap();
+        assert!(!has_cranelift(&d), "a pipeline that does not pass the backend");
+        assert!(backends(&d.join("no-such-m27aot")).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn steps_are_there_once_and_licences_are_where_downloads_are() {
