@@ -444,6 +444,13 @@ fn run_logged(cmd: &mut Command, log: &Path, say: &dyn Fn(&str)) -> Result<()> {
 /// before is kept as stick.prev.img). The machine has to be off. It is made from the build the machine's
 /// setting `macos` says, by default the one of the system on its disk.
 pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
+    if m.suspended() {
+        bail!(
+            "the machine is suspended, and its saved guest has its stick open: anthem resume {} and stop it, or anthem stop {} --discard",
+            m.id,
+            m.id
+        );
+    }
     let about = m.macos();
     let v = Version::named(&about.wanted)?;
     say(&format!("From {}{}", v.label(), if about.disk.is_none() { " (which build is on the disk is not known)" } else { "" }));

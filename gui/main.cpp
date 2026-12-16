@@ -170,6 +170,8 @@ public:
         pauseAct = new QAction(themed("media-playback-pause", QStyle::SP_MediaPause), tr("&Pause"), this);
         stopAct = new QAction(themed("media-playback-stop", QStyle::SP_MediaStop), tr("S&top…"), this);
         stopAct->setToolTip(tr("Switch the machine off, as by pulling its plug"));
+        suspendAct = new QAction(themed("system-suspend", QStyle::SP_DialogSaveButton), tr("S&uspend"), this);
+        suspendAct->setToolTip(tr("Save the guest's whole state to the machine's folder and end its QEMU: no processor and no memory taken. Resume brings it back where it was"));
         showAct = new QAction(themed("video-display", QStyle::SP_ComputerIcon), tr("&Open window"), this);
         showAct->setShortcut(QKeySequence(tr("Ctrl+O")));
         showAct->setToolTip(tr("The machine's own window, with its screen"));
@@ -179,7 +181,16 @@ public:
         connect(newAct, &QAction::triggered, this, [this] { newMachine(); });
         connect(startAct, &QAction::triggered, this, [this] { start(); });
         connect(pauseAct, &QAction::triggered, this, [this] { pauseMachine(this, current, !held(), [this] { refreshList(); refreshStatus(); }); });
-        connect(stopAct, &QAction::triggered, this, [this] { stopMachine(this, current, currentName, [this] { refreshList(); refreshStatus(); }); });
+        connect(stopAct, &QAction::triggered, this, [this] {
+            if (state.suspended)
+                discardMachine(this, current, currentName, [this] { refreshList(); refreshStatus(); });
+            else
+                stopMachine(this, current, currentName, [this] { refreshList(); refreshStatus(); });
+        });
+        connect(suspendAct, &QAction::triggered, this, [this] {
+            statusBar()->showMessage(tr("Suspending \"%1\"…").arg(currentName));
+            suspendMachine(this, current, [this] { statusBar()->clearMessage(); refreshList(); refreshStatus(); });
+        });
         connect(showAct, &QAction::triggered, this, [this] { openWindow(current); });
         connect(renameAct, &QAction::triggered, this, [this] { renameMachine(); });
         connect(removeAct, &QAction::triggered, this, [this] { removeMachine(); });
@@ -206,7 +217,7 @@ public:
         quit->setShortcut(QKeySequence::Quit);
         connect(quit, &QAction::triggered, this, &QWidget::close);
         auto *mm = menuBar()->addMenu(tr("&Machine"));
-        mm->addActions({startAct, pauseAct, stopAct, showAct});
+        mm->addActions({startAct, pauseAct, suspendAct, stopAct, showAct});
         mm->addSeparator();
         mm->addAction(renameAct);
         mm->addAction(removeAct);
@@ -238,7 +249,7 @@ public:
         // ... and a right click on it: the Machine menu's actions
         auto *sep = new QAction(this);
         sep->setSeparator(true);
-        list->addActions({startAct, pauseAct, stopAct, showAct, sep, renameAct, removeAct});
+        list->addActions({startAct, pauseAct, suspendAct, stopAct, showAct, sep, renameAct, removeAct});
         list->setContextMenuPolicy(Qt::ActionsContextMenu);
 
         stack = new QStackedWidget;
@@ -351,6 +362,7 @@ public:
     void startSelected() { start(); }
     void stopSelected() { stopAct->trigger(); }
     void pauseSelected() { pauseAct->trigger(); }
+    void suspendSelected() { suspendAct->trigger(); }
     void renameSelected() { renameAct->trigger(); }
     void deleteSelected() { removeAct->trigger(); }
     void playSettings(const QString &what, const QString &arg) { settingsPage->play(what, arg); }
@@ -672,11 +684,15 @@ private:
         }
         const bool some = !current.isEmpty();
         startAct->setEnabled(some && !state.on && !starting);
+        startAct->setText(state.suspended ? tr("&Resume") : tr("&Start"));
+        startAct->setToolTip(state.suspended ? tr("Bring the suspended machine back where it was") : tr("Switch the machine on: it keeps running in the background"));
         pauseAct->setEnabled(some && state.on);
+        suspendAct->setEnabled(some && state.on && (stateWord == "running" || stateWord == "paused" || stateWord == "panicked"));
         pauseAct->setText(held() ? tr("&Resume") : tr("&Pause"));
         pauseAct->setIcon(held() ? themed("media-playback-start", QStyle::SP_MediaPlay) : themed("media-playback-pause", QStyle::SP_MediaPause));
         pauseAct->setToolTip(held() ? tr("Let the guest go on") : tr("Hold the guest still"));
-        stopAct->setEnabled(some && state.on);
+        stopAct->setEnabled(some && (state.on || state.suspended));
+        stopAct->setText(state.suspended ? tr("&Discard saved state…") : tr("S&top…"));
         showAct->setEnabled(some);
         renameAct->setEnabled(some);
         removeAct->setEnabled(some && !state.on && !starting);
@@ -957,7 +973,8 @@ private:
         const QJsonObject disk = status["disk"].toObject();
         const QString base = disk["base"].toString();
         const QString kept = base.isEmpty() ? QString() : QStringLiteral(" ") + tr("%1 stays.").arg(QFileInfo(base).fileName());
-        if (!sure(this, windowTitle(), tr("Delete \"%1\"?").arg(currentName), tr("Its folder goes, with its disk and stick. This cannot be undone.") + kept, tr("Delete the machine")))
+        if (!sure(this, windowTitle(), tr("Delete \"%1\"?").arg(currentName), (state.suspended ? tr("Its folder goes, with its disk, its stick and its saved state. This cannot be undone.")
+                                    : tr("Its folder goes, with its disk and stick. This cannot be undone.")) + kept, tr("Delete the machine")))
             return;
         if (MachineWindow *w = windows.take(current))
             w->close();
@@ -965,7 +982,7 @@ private:
         async(this, [i] { return take(anthem_delete_json(i.constData())); }, [this](const QJsonObject &r) { complain(this, r); refreshList(); });
     }
 
-    QAction *newAct, *startAct, *pauseAct, *stopAct, *showAct, *renameAct, *removeAct, *aboutAct, *setupAct;
+    QAction *newAct, *startAct, *pauseAct, *suspendAct, *stopAct, *showAct, *renameAct, *removeAct, *aboutAct, *setupAct;
     wizard::Page *wiz = nullptr;
     wizard::Brief *setupLine = nullptr;
     bool wizardUp = false;          // set-up is in front, though a machine may be marked
@@ -1296,8 +1313,8 @@ int main(int argc, char **argv)
         askedToo.start(1000);
     }
 
-    // For pictures and tests of the launcher: ANTHEM_MANAGER_PLAY="SECONDS WHAT ARG|...": select ID, start, stop, pause
-    // (the marked machine's), show ID (its own window), tab NAME, settings set KEY VALUE / default KEY / show KEY
+    // For pictures and tests of the launcher: ANTHEM_MANAGER_PLAY="SECONDS WHAT ARG|...": select ID, start, stop, pause,
+    // suspend (the marked machine's), show ID (its own window), tab NAME, settings set KEY VALUE / default KEY / show KEY
     // (settings.h), screen ... (the Screen tab's screen: ScreenView::play), log choose NAME / find TEXT,
     // rename, delete (the marked machine's, each with its question), appearance light|dark|system (for this run),
     // prefs FILE.png (the Preferences' picture), about, grab FILE.png, grabmodal FILE.png (the question in front),
@@ -1312,6 +1329,8 @@ int main(int argc, char **argv)
             m.stopSelected();
         else if (what == "pause")
             m.pauseSelected();
+        else if (what == "suspend")
+            m.suspendSelected();
         else if (what == "rename")
             m.renameSelected();
         else if (what == "delete")

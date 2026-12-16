@@ -390,6 +390,9 @@ pub fn set(m: &Machine, changes: &Value) -> Result<Value> {
     let p = Place::of(m);
     let momentary = |k: &str| matches!(k, "press" | "move" | "scroll");
     let running = m.running();
+    if !running && m.suspended() {
+        bail!("the machine is suspended: its laptop is as it was then until it is resumed (anthem resume {})", m.id);
+    }
     if !running {
         need_on(m)?;
         if checked.keys().any(|k| momentary(k)) {

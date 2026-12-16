@@ -18,7 +18,7 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
 
 - **Machines.** `anthem create` makes a machine from an existing system disk and stick. By default its disk is an
   overlay: the image it was made from is never written to. `anthem start` boots it to the macOS desktop in the
-  background; `stop`, `pause`, `resume`, `status` (JSON), `logs`, `screenshot`, `qmp` (any QEMU machine-protocol
+  background; `stop`, `pause`, `suspend`, `resume`, `status` (JSON), `logs`, `screenshot`, `qmp` (any QEMU machine-protocol
   command), `qemu-args` (the command line, nothing started).
 - **Settings** with checks and defaults (`anthem settings`): processors, memory, disk controller, graphics card
   (standard VGA, or VirtIO GPU with several displays: two were seen), input devices, network and forwarded ports, an
@@ -166,6 +166,44 @@ have it). `/etc/kcpassword` gives the password away to whoever reads it: test ma
 `/var/db/anthem-kcpassword` (root only), so that on needs no password again.
 
 `anthem help` lists every command; `anthem settings` every setting with what it needs.
+
+### Pausing and suspending
+
+Two ways to put a running machine aside without losing what it is doing. Never stop its QEMU with a signal
+(`kill -STOP`): its window then hangs, and whoever closes it loses the machine.
+
+    anthem pause dev on                      # the light pause: QEMU holds the guest still
+    anthem pause dev off                     # ... and lets it go on
+    anthem suspend dev                       # its whole state to its folder, its QEMU ended
+    anthem resume dev                        # back where it was (a start does the same)
+
+| | `pause ID on` | `suspend ID` |
+| --- | --- | --- |
+| Processor | none (the guest's processors are stopped) | none: QEMU has ended |
+| Memory | all of the guest's, still held | none; the state file takes up to the guest's memory on disk |
+| Window | stays open and answers; the screen stands still | closes; `resume` opens it again, on the same screen |
+| Takes | a moment, either way | 1 s per GiB or so of memory in use, either way (8 GiB macOS: 15-20 s out, 5 s in) |
+| Survives | nothing: a stop, a crash or a reboot of this computer ends it | a reboot of this computer, as long as the folder and the disks stay |
+| For | a minute or two: a breakpoint, a look at the screen | longer: the memory is wanted for something else, the test goes on tomorrow |
+
+A suspend saves the guest with QEMU's migration to a file (`suspend/state.mig` in the machine's folder: mapped-ram,
+as large as the memory with holes where it was never written) and ends the run; `anthem list` and `status` say
+`suspended`, and `status` says when, how large and whether its disks have changed since. What the guest had
+written to a drive QEMU keeps only for the run (the stick without `stick_writable`, the disk with
+`disk_writes=discard`) is copied next to it first, and the resumed run goes on writing there: it is thrown away
+at the stop after the resume, as it would have been. The resume starts QEMU with the command line the machine
+was suspended with (settings changed meanwhile are there from the next start after a stop), reads the state
+back, lets the guest go on unless it was paused, sets the guest's clock (it stood still meanwhile) over adb, and
+the adb line comes back by itself. The suspend is done by the machine's run, so a window or terminal closed in
+the middle of it does not leave the guest held still.
+
+What refuses a suspend, before the guest is touched: `sound=virtio`, `gpu=virtio-3d`, a `share`, `wifi`, a USB
+network card (QEMU cannot save these, or the guest would find them reset), and anything QEMU itself cannot save
+(said as QEMU says it; the guest then goes on as it was). Set them off with the machine off. A resume is
+refused when a disk, the stick or the UEFI variables were written to since the suspend (their size, time and
+first bytes are kept): the saved guest would damage them. While a machine is suspended its stick cannot be built
+or tweaked and its laptop not changed. `anthem stop ID --discard` throws the saved state away (as pulling the
+plug at the moment of the suspend); `anthem delete` removes it with the machine.
 
 ## Which macOS
 
