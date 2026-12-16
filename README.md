@@ -75,7 +75,9 @@ computer passed to a machine.
     ./install.sh                             # for yourself, without root: ~/.local/bin/anthem and anthem-gui, a menu entry
 
 Needs Linux with KVM (`/dev/kvm`), a Rust toolchain, Qt 6 and CMake for the window, and for QEMU: git, a C compiler, meson, ninja, glib2, pixman,
-libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where --tools` says what it found.
+libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where --tools` says what it found. For `gpu=virtio-3d`
+build.sh also builds virglrenderer (pinned, MIT) and needs epoxy, gbm, libdrm and the Vulkan loader's development files
+(Debian: `libepoxy-dev libgbm-dev libdrm-dev libvulkan-dev`; Arch: `libepoxy mesa libdrm vulkan-icd-loader`); `ANTHEM_3D=off` leaves it out.
 
 ## A first machine
 
@@ -104,6 +106,13 @@ Two displays on a VirtIO GPU need another stick, which the engine builds:
     anthem set desktop gpu=virtio displays=2
     anthem stick desktop build
     anthem start desktop
+
+3D (experimental): the same VirtIO GPU with Vulkan passed through to this computer's graphics card (Venus). Linux
+guests with Mesa's Venus driver use it now; macOS has no driver for its 3D yet. `anthem doctor` says which Vulkan driver
+a machine would get (`gpu_vulkan`), and `anthem screenshot` reads its picture over VNC:
+
+    anthem set linux gpu=virtio-3d                    # gpu_vulkan=auto: the graphics card's driver, never lavapipe
+    anthem start linux
 
 ### A laptop
 

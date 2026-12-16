@@ -21,5 +21,6 @@ pub mod settings;
 pub mod setup;
 pub mod term;
 pub mod versions;
+pub mod vulkan;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

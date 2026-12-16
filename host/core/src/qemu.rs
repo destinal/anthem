@@ -32,6 +32,8 @@ pub struct Plan {
     pub virtiofsd: Option<(PathBuf, Vec<String>)>,
     /// The VNC sockets' names, one per display, in order.
     pub vnc: Vec<String>,
+    /// QEMU's environment beyond Anthem's own: VK_DRIVER_FILES for gpu=virtio-3d.
+    pub env: Vec<(String, String)>,
 }
 
 fn rw(path: &str) -> bool {
@@ -156,7 +158,7 @@ pub fn iommu_conflicts(s: &serde_json::Value) -> Vec<&'static str> {
     if text("input").starts_with("virtio") {
         fix.push("input=usb");
     }
-    if text("gpu") == "virtio" {
+    if text("gpu") == "virtio" || text("gpu") == "virtio-3d" {
         fix.push("gpu=std");
     }
     if !text("share").is_empty() {
@@ -204,6 +206,11 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
                     );
                 }
             }
+            Need::Venus if !device_help(&program).contains("\"virtio-vga-gl\"") => bail!(
+                "{why} needs a QEMU with virtio-gpu 3D (built with virglrenderer), and {} has no virtio-vga-gl: build.sh \
+                 builds Anthem's with it (unless ANTHEM_3D=off)",
+                program.display()
+            ),
             Need::Virtiofsd if paths::helper("virtiofsd").is_none() => {
                 bail!("{why} needs the program virtiofsd (Debian and Arch: the package virtiofsd)")
             }
@@ -223,18 +230,34 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
             bail!("iommu=on leaves the VirtIO adb console out, so adb needs the guest's network: set network=user, or adb=off");
         }
     }
+    let mut env = Vec::new();
+    let mut rendernode = None;
+    if text("gpu") == "virtio-3d" {
+        if on("qemu_window") {
+            // (QEMU's GTK window with GL takes the GL context for itself, and VNC cannot share the screen then)
+            bail!("gpu=virtio-3d does not go with qemu_window=on: QEMU's window with 3D cannot share the screen with VNC. Set qemu_window=off");
+        }
+        let c = crate::vulkan::for_machine(&text("gpu_vulkan"))?;
+        if let Some(n) = &c.rendernode {
+            if !rw(&n.to_string_lossy()) {
+                bail!("gpu=virtio-3d needs read and write access to {} (it belongs to the group render on most systems)", n.display());
+            }
+        }
+        env.push(("VK_DRIVER_FILES".to_string(), c.icd.to_string_lossy().to_string()));
+        rendernode = c.rendernode;
+    }
     if blob && !rw("/dev/udmabuf") {
         bail!("gpu_blob=on needs read and write access to /dev/udmabuf (it belongs to the group kvm on most systems); or set gpu_blob=off");
     }
     let (code, vars_from) =
         paths::firmware().ok_or_else(|| anyhow!("no UEFI firmware was found (Debian: the package ovmf; Arch: edk2-ovmf)"))?;
     let vars = m.dir.join("vars.fd");
-    let (args, virtiofsd, vnc) = arguments(m, ends, &program, own, &code, &vars)?;
+    let (args, virtiofsd, vnc) = arguments(m, ends, &program, own, &code, &vars, rendernode.as_deref())?;
     // (the variables are the machine's own from its first start on)
     if !vars.is_file() {
         std::fs::copy(&vars_from, &vars)?;
     }
-    Ok(Plan { program, own, args, virtiofsd, vnc })
+    Ok(Plan { program, own, args, virtiofsd, vnc, env })
 }
 
 /// The command line alone: QEMU's arguments, virtiofsd and its arguments, the VNC sockets' names.
@@ -246,16 +269,19 @@ fn arguments(
     own: bool,
     code: &Path,
     vars: &Path,
+    rendernode: Option<&Path>,
 ) -> Result<(Vec<String>, Option<(PathBuf, Vec<String>)>, Vec<String>)> {
     let s = m.settings();
     let text = |k: &str| settings::text(s, k);
     let on = |k: &str| settings::on(s, k);
     let sock = |ends: &mut Endpoints, name: &str| ends.get(name).qemu_server();
     let blob = text("gpu") == "virtio" && on("gpu_blob");
+    let three_d = text("gpu") == "virtio-3d";
     let mut virtiofsd = None;
     let memory = text("memory");
     let share = text("share");
-    let memfd = blob || !share.is_empty();
+    // (virtio-3d: Venus's blob resources need the guest's RAM shareable as well)
+    let memfd = blob || three_d || !share.is_empty();
 
     let mut a: Vec<String> = Vec::new();
     let mut add = |words: &[&str]| a.extend(words.iter().map(|w| w.to_string()));
@@ -285,15 +311,17 @@ fn arguments(
 
     // ---- the display, and the sockets it is shown through
     let mut vnc = Vec::new();
-    if text("gpu") == "virtio" {
+    if text("gpu") == "virtio" || three_d {
         let (w, h) = settings::resolution(&text("resolution")).unwrap_or((1920, 1080));
         let outputs = settings::int(s, "displays").max(1);
-        add(&[
-            "-vga",
-            "none",
-            "-device",
-            &format!("virtio-vga,id=vgpu,max_outputs={outputs},xres={w},yres={h}{}", if blob { ",blob=true" } else { "" }),
-        ]);
+        // virtio-3d: the same GPU with virgl and Venus (Vulkan to the host's driver); hostmem is the window the
+        // guest's mapped GPU memory is seen through
+        let device = if three_d {
+            format!("virtio-vga-gl,id=vgpu,max_outputs={outputs},xres={w},yres={h},blob=true,venus=on,hostmem=4G")
+        } else {
+            format!("virtio-vga,id=vgpu,max_outputs={outputs},xres={w},yres={h}{}", if blob { ",blob=true" } else { "" })
+        };
+        add(&["-vga", "none", "-device", &device]);
         for head in 0..outputs {
             let name = if head == 0 { "vnc".to_string() } else { format!("vnc-{head}") };
             add(&["-vnc", &format!("{},id={name},display=vgpu,head={head}", ends.get(&name).qemu_client())]);
@@ -303,7 +331,13 @@ fn arguments(
         add(&["-vga", "std", "-vnc", &ends.get("vnc").qemu_client()]);
         vnc.push("vnc".to_string());
     }
-    add(&["-display", if on("qemu_window") { "gtk" } else { "none" }]);
+    if three_d {
+        // the GL context for virgl, with no window: it reads each frame back for VNC
+        let node = rendernode.map(|n| format!(",rendernode={}", commas(&n.to_string_lossy()))).unwrap_or_default();
+        add(&["-display", &format!("egl-headless{node}")]);
+    } else {
+        add(&["-display", if on("qemu_window") { "gtk" } else { "none" }]);
+    }
 
     // ---- control, the kernel's console, adb
     add(&["-qmp", &sock(ends, "qmp"), "-qmp", &sock(ends, "run-qmp"), "-qmp", &sock(ends, "adb-qmp")]);
@@ -459,7 +493,7 @@ mod tests {
                 meta: json!({"name": "plain", "adb_net_port": 6567, "settings": settings}),
             };
             let mut ends = Endpoints::new(&dir.join("run"));
-            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd")).unwrap().0
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None).unwrap().0
         };
         let before = "-name|anthem: plain|-machine|q35,accel=kvm,sata=off|-cpu|Haswell-noTSX,stepping=3|-m|6G|-smp|4|-vga|std|-vnc|unix:vnc.sock|\
             -display|none|-qmp|unix:qmp.sock,server=on,wait=off|-qmp|unix:run-qmp.sock,server=on,wait=off|-qmp|unix:adb-qmp.sock,server=on,wait=off|\
@@ -479,6 +513,37 @@ mod tests {
             laptop.contains(&"unix:laptop-qmp.sock,server=on,wait=off".to_string())
                 && laptop.iter().any(|a| a.starts_with("acpi-battery,"))
         );
+    }
+
+    /// gpu=virtio stays as it was; virtio-3d is the GL device with Venus, guest RAM in a memfd, and egl-headless.
+    #[test]
+    fn the_gpus() {
+        use serde_json::json;
+        let line = |settings: serde_json::Value, node: Option<&Path>| {
+            let dir = PathBuf::from("/w/machines/g");
+            let m = Machine { id: "g".into(), dir: dir.clone(), meta: json!({"name": "g", "settings": settings}) };
+            let mut ends = Endpoints::new(&dir.join("run"));
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), node).unwrap().0.join("|")
+        };
+        let virtio = line(json!({"gpu": "virtio", "displays": 2}), None);
+        assert!(virtio.contains("|-machine|q35,accel=kvm,sata=off,memory-backend=mem|"), "{virtio}");
+        assert!(virtio.contains("|-vga|none|-device|virtio-vga,id=vgpu,max_outputs=2,xres=1920,yres=1080,blob=true|"), "{virtio}");
+        assert!(virtio.contains("|-vnc|unix:vnc-1.sock,id=vnc-1,display=vgpu,head=1|-display|none|"), "{virtio}");
+        let unblobbed = line(json!({"gpu": "virtio", "gpu_blob": "off"}), None);
+        assert!(unblobbed.contains("|-machine|q35,accel=kvm,sata=off|") && unblobbed.contains("yres=1080|"), "{unblobbed}");
+        let node = Path::new("/dev/dri/renderD128");
+        let three_d = line(json!({"gpu": "virtio-3d", "gpu_blob": "off"}), Some(node));
+        assert!(three_d.contains("|-machine|q35,accel=kvm,sata=off,memory-backend=mem|"), "{three_d}");
+        assert!(three_d.contains("|-object|memory-backend-memfd,id=mem,size=6G,share=on|"), "{three_d}");
+        assert!(
+            three_d.contains("|-vga|none|-device|virtio-vga-gl,id=vgpu,max_outputs=1,xres=1920,yres=1080,blob=true,venus=on,hostmem=4G|"),
+            "{three_d}"
+        );
+        assert!(
+            three_d.contains("|-vnc|unix:vnc.sock,id=vnc,display=vgpu,head=0|-display|egl-headless,rendernode=/dev/dri/renderD128|"),
+            "{three_d}"
+        );
+        assert!(line(json!({"gpu": "virtio-3d"}), None).contains("|-display|egl-headless|"));
     }
 
     #[test]

@@ -237,10 +237,12 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    println!("{} {}", plan.program.display(), plan.args.join(" "));
+    let env: String = plan.env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+    println!("{env}{} {}", plan.program.display(), plan.args.join(" "));
     let err = run.join("qemu.err");
     let mut c = Command::new(&plan.program);
     c.args(&plan.args).current_dir(run).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&err)?);
+    c.envs(plan.env.iter().map(|(k, v)| (k, v)));
     ends_with_us(&mut c);
     let mut qemu = c.spawn().with_context(|| format!("starting {}", plan.program.display()))?;
     let started = crate::machine::now();

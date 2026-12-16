@@ -51,6 +51,9 @@ pub enum Need {
     LaptopDevices,
     /// A driver on the machine's stick: its name.
     Driver(&'static str),
+    /// A QEMU with virtio-gpu 3D (virtio-vga-gl with Venus: build.sh builds it with virglrenderer) and a
+    /// Vulkan driver of this computer to give the guest (vulkan.rs).
+    Venus,
 }
 
 pub struct Setting {
@@ -126,10 +129,39 @@ pub const CATALOGUE: &[Setting] = &[
         key: "gpu",
         group: "Display",
         label: "Graphics card",
-        kind: Kind::Choice(&[("std", "QEMU's standard VGA (one display)"), ("virtio", "VirtIO GPU (several displays, no copy per frame)")]),
+        kind: Kind::Choice(&[
+            ("std", "QEMU's standard VGA (one display)"),
+            ("virtio", "VirtIO GPU (several displays, no copy per frame)"),
+            ("virtio-3d", "VirtIO GPU with 3D: Vulkan on this computer's graphics card (Venus). Experimental"),
+        ]),
         default: "std",
-        help: "virtio needs AnathemaFB with its virtio-gpu backend on the machine's stick.",
-        needs: &[("virtio", Need::OwnQemu), ("virtio", Need::Driver("AnathemaFB (virtio-gpu)"))],
+        help: "virtio needs AnathemaFB with its virtio-gpu backend on the machine's stick. virtio-3d is the same GPU with \
+               Vulkan passed through to this computer's graphics card (Venus; gpu_vulkan says which): Linux guests use it \
+               today (Mesa's Venus driver); macOS has no driver for its 3D yet and gets the same display as with virtio. \
+               It needs Anthem's QEMU built with virglrenderer (build.sh does), and qemu_window=off.",
+        needs: &[
+            ("virtio", Need::OwnQemu),
+            ("virtio", Need::Driver("AnathemaFB (virtio-gpu)")),
+            ("virtio-3d", Need::OwnQemu),
+            ("virtio-3d", Need::Venus),
+            ("virtio-3d", Need::Driver("AnathemaFB (virtio-gpu)")),
+        ],
+    },
+    Setting {
+        key: "gpu_vulkan",
+        group: "Display",
+        label: "Vulkan driver for 3D",
+        kind: Kind::Choice(&[
+            ("auto", "this computer's graphics card (NVIDIA, then AMD, then Intel)"),
+            ("nvidia", "NVIDIA's"),
+            ("amd", "AMD's"),
+            ("intel", "Intel's"),
+            ("lavapipe", "Mesa's lavapipe: the processor draws (slow, for tests)"),
+        ]),
+        default: "auto",
+        help: "With gpu=virtio-3d: which of this computer's Vulkan drivers the guest gets (one: the guest takes the first \
+               it is given). auto never gives it lavapipe.",
+        needs: &[],
     },
     Setting {
         key: "displays",
@@ -137,7 +169,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Displays",
         kind: Kind::Int { min: 1, max: 8 },
         default: "1",
-        help: "How many displays the VirtIO GPU has (gpu=virtio). The pointer reaches the first one only, unless the machine has a relative mouse (input=virtio-mouse) and the pointer is grabbed.",
+        help: "How many displays the VirtIO GPU has (gpu=virtio, virtio-3d). The pointer reaches the first one only, unless the machine has a relative mouse (input=virtio-mouse) and the pointer is grabbed.",
         needs: &[],
     },
     Setting {
@@ -146,7 +178,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Resolution",
         kind: Kind::Resolution,
         default: "1920x1080",
-        help: "The size each display starts with (gpu=virtio).",
+        help: "The size each display starts with (gpu=virtio, virtio-3d).",
         needs: &[],
     },
     Setting {
@@ -155,7 +187,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Show guest memory directly",
         kind: Kind::OnOff,
         default: ON,
-        help: "VirtIO GPU blob resources: the display shows the guest's own memory, with no copy per frame (gpu=virtio). Needs /dev/udmabuf.",
+        help: "VirtIO GPU blob resources: the display shows the guest's own memory, with no copy per frame (gpu=virtio). Needs /dev/udmabuf. gpu=virtio-3d always has them (Venus needs them).",
         needs: &[],
     },
     Setting {
@@ -164,7 +196,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "QEMU's own window",
         kind: Kind::OnOff,
         default: OFF,
-        help: "Also open QEMU's GTK window (one tab per display). The screen is in Anthem's window and on the machine's VNC socket either way.",
+        help: "Also open QEMU's GTK window (one tab per display). The screen is in Anthem's window and on the machine's VNC socket either way. Not with gpu=virtio-3d (QEMU's window with 3D cannot share the screen with VNC).",
         needs: &[],
     },
     Setting {
@@ -641,6 +673,9 @@ fn need_words(n: &Need) -> String {
         Need::Virtiofsd => "the program virtiofsd".into(),
         Need::LaptopDevices => "a QEMU with Anthem's laptop devices (acpi-battery and others)".into(),
         Need::Driver(d) => format!("the driver {d} on the machine's stick"),
+        Need::Venus => {
+            "a QEMU with virtio-gpu 3D (build.sh builds it with virglrenderer) and a Vulkan driver for this computer's graphics card".into()
+        }
     }
 }
 
@@ -742,5 +777,9 @@ mod tests {
         assert!(n.iter().any(|(n, why)| *n == Need::OwnQemu && why == "gpu=virtio"), "{n:?}");
         let n = needs(&json!({"disk_bus": "nvme", "nic": "e1000e", "sound": "off", "pvpanic": "off"}));
         assert!(n.is_empty(), "{n:?}");
+        let n = needs(&json!({"gpu": "virtio-3d", "disk_bus": "nvme", "nic": "e1000e", "sound": "off", "input": "usb", "pvpanic": "off"}));
+        assert!(n.iter().any(|(n, why)| *n == Need::Venus && why == "gpu=virtio-3d"), "{n:?}");
+        assert!(n.iter().any(|(n, _)| *n == Need::OwnQemu), "{n:?}");
+        assert!(check("gpu_vulkan", &json!("lavapipe")).is_ok() && check("gpu_vulkan", &json!("virtio")).is_err());
     }
 }
