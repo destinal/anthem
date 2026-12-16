@@ -109,7 +109,8 @@ Two displays on a VirtIO GPU need another stick, which the engine builds:
 
 3D (experimental): the same VirtIO GPU with Vulkan passed through to this computer's graphics card (Venus). Linux
 guests with Mesa's Venus driver use it now; macOS has no driver for its 3D yet. `anthem doctor` says which Vulkan driver
-a machine would get (`gpu_vulkan`), and `anthem screenshot` reads its picture over VNC:
+a machine would get (`gpu_vulkan`). `anthem screenshot` takes QEMU's screendump, or reads the picture over VNC with a
+QEMU whose screendump has no GL yet:
 
     anthem set linux gpu=virtio-3d                    # gpu_vulkan=auto: the graphics card's driver, never lavapipe
     anthem start linux
