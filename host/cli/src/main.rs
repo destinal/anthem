@@ -23,6 +23,8 @@ usage: anthem <command>
                                      and what only some settings need (virtiofsd, /dev/udmabuf, /dev/vhost-vsock, an
                                      IOMMU). Nothing is changed. Exits 0 if ready, 1 on a warning, 2 on a problem
                                      that stops machines
+  defaults [KEY=VALUE]               what every machine has unless its own settings say otherwise; so far
+                                     priority=N: the nice value of QEMU's threads (-20..19, 0 normal; default: 0)
   where [--tools]                    the folder the machines are kept in; --tools: also the QEMU, firmware and
                                      helper programs this program would use, and whether that QEMU is Anthem's own
   settings [ID] [--json]             every setting a machine has: what it is for, its values and its default;
@@ -58,8 +60,8 @@ usage: anthem <command>
                                      folder and ends its QEMU: no processor and no memory taken until resume. What
                                      the guest wrote to a stick or disk that is thrown away at a stop is kept for the
                                      resume too. Takes some seconds per GiB of memory and as much disk space at
-                                     most. Not with sound=virtio, gpu=virtio-3d, a share, wifi or a USB network
-                                     adapter (QEMU cannot save those): set them off first, for its next start
+                                     most. Not with gpu=virtio-3d, a share or a USB network adapter (QEMU cannot
+                                     save those): set them off first, for its next start
   resume ID                          a suspended machine back where it was, its window too (as start does); a paused
                                      one goes on. Refused when its disks were written to since the suspend
   delete ID --yes                    the machine's folder, with its disk (an overlay's or a link's image stays)
@@ -330,6 +332,14 @@ fn main() {
                         );
                     }
                 }
+            }
+            "defaults" => {
+                for w in &args[1..] {
+                    let (k, v) = w.split_once('=').ok_or_else(|| anyhow!("defaults KEY=VALUE, not \"{w}\""))?;
+                    anthem_core::priority::check_global_key(k)?;
+                    anthem_core::priority::set_global(v)?;
+                }
+                show(&anthem_core::priority::show_defaults());
             }
             "settings" => {
                 let m = args.get(1).filter(|a| !a.starts_with("--")).map(|id| Machine::open(id)).transpose()?;

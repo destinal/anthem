@@ -13,6 +13,7 @@ pub mod jsonfmt;
 pub mod laptop;
 pub mod machine;
 pub mod paths;
+pub mod priority;
 pub mod qemu;
 pub mod qmp;
 pub mod rfb;

@@ -143,20 +143,16 @@ fn with_overlays(args: &[String], overlays: &[(usize, String, PathBuf)]) -> Vec<
 pub fn unsaveable(args: &[String]) -> Vec<String> {
     let mut why = Vec::new();
     let has = |p: &dyn Fn(&str) -> bool| args.iter().any(|a| p(a));
-    if has(&|a| a.starts_with("virtio-sound-pci")) {
-        why.push("its sound card (sound=virtio): QEMU cannot save the VirtIO sound device. sound=off".to_string());
-    }
     if has(&|a| a.starts_with("virtio-vga-gl") || a.starts_with("virtio-gpu-gl")) {
         why.push("its 3D graphics (gpu=virtio-3d): QEMU cannot save virgl's state. gpu=virtio".to_string());
     }
     if has(&|a| a.starts_with("vhost-user-fs-pci")) {
         why.push("its shared folder (share=...): what the guest has open there is virtiofsd's, which is not saved. share=".to_string());
     }
-    if has(&|a| a.starts_with("iwl-")) {
-        why.push(
-            "its emulated Wi-Fi card (wifi=...): the card keeps no state of its own, and the guest's driver would find it reset. wifi=off"
-                .to_string(),
-        );
+    // (Anthem's QEMU saves its AX200 family with the access points since the fork's anthem/suspend-state; its other
+    // Wi-Fi models, which only qemu_args adds, keep no state)
+    if has(&|a| ["iwl-9", "mt7921", "wcn6855"].iter().any(|m| a.starts_with(m))) {
+        why.push("an emulated Wi-Fi card other than the AX200 family: QEMU keeps no state of it".to_string());
     }
     if has(&|a| a.starts_with("usb-rtl815") || a.starts_with("usb-ax88179")) {
         why.push("its USB network adapter (nic=...): QEMU cannot save it. Another nic".to_string());
@@ -780,13 +776,15 @@ mod tests {
 
     #[test]
     fn devices_that_cannot_be_saved() {
+        // (sound and the AX200 family: saved by Anthem's QEMU)
         assert!(unsaveable(&words(
-            "-device|virtio-net-pci,netdev=n0|-device|virtio-vga,id=vgpu,blob=true|-device|vhost-vsock-pci,guest-cid=3"
+            "-device|virtio-net-pci,netdev=n0|-device|virtio-vga,id=vgpu,blob=true|-device|vhost-vsock-pci,guest-cid=3|\
+             -device|virtio-sound-pci,audiodev=a0|-device|iwl-ax200,id=wifi,netdev=wan|-device|iwl-ax201,id=wifi"
         ))
         .is_empty());
-        let no = unsaveable(&words("-device|virtio-sound-pci,audiodev=a0|-device|iwl-ax200,id=wifi,netdev=wan"));
-        assert_eq!(no.len(), 2);
-        assert!(no[0].contains("sound=off") && no[1].contains("wifi=off"), "{no:?}");
+        let no = unsaveable(&words("-device|vhost-user-fs-pci,chardev=vfs|-device|usb-rtl8153,bus=xhci.0|-device|iwl-9260"));
+        assert_eq!(no.len(), 3);
+        assert!(no[0].contains("share=") && no[1].contains("Wi-Fi") && no[2].contains("USB"), "{no:?}");
         assert_eq!(unsaveable(&words("-device|virtio-vga-gl,id=vgpu,venus=on")).len(), 1);
     }
 

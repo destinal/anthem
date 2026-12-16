@@ -81,6 +81,15 @@ pub const CATALOGUE: &[Setting] = &[
         needs: &[],
     },
     Setting {
+        key: "priority",
+        group: "System",
+        label: "Priority on this computer",
+        kind: Kind::Text,
+        default: "default",
+        help: "How QEMU's threads share this computer's processors with its other programs: a nice value from -20 (first) to 19 (last), 0 being normal. default: what anthem defaults priority=N says for every machine, else 0. Anthem starts QEMU so and keeps it so while it runs (ananicy-cpp's rule for QEMU sets 9 otherwise). Below 0 needs the right to raise priority (ulimit -e).",
+        needs: &[],
+    },
+    Setting {
         key: "memory",
         group: "System",
         label: "Memory",
@@ -335,7 +344,7 @@ pub const CATALOGUE: &[Setting] = &[
         key: "audio",
         group: "Sound",
         label: "Played through",
-        kind: Kind::Choice(&[("auto", "PipeWire, else PulseAudio, else nothing"), ("pipewire", "PipeWire"), ("pa", "PulseAudio"), ("none", "nothing: the guest has a card, no sound is heard")]),
+        kind: Kind::Choice(&[("auto", "PipeWire, else PulseAudio, else nothing"), ("pipewire", "PipeWire"), ("pa", "PulseAudio"), ("none", "nothing: the guest has a card, no sound is heard"), ("wav", "a file: qemu.wav in the run folder, for tests (each start writes it anew)")]),
         default: "auto",
         help: "QEMU's audio backend.",
         needs: &[],
@@ -568,6 +577,12 @@ pub fn check(key: &str, value: &Value) -> Result<Option<Value>> {
     let text = as_text(value);
     if text.is_empty() || text == "default" {
         return Ok(None);
+    }
+    if key == "priority" {
+        return match text.parse::<i64>() {
+            Ok(n) if (-20..=19).contains(&n) => Ok(Some(json!(n.to_string()))),
+            _ => bail!("priority: a nice value from -20 to 19 (0 is normal), or default, not \"{text}\""),
+        };
     }
     let v = match s.kind {
         Kind::Int { min, max } => match text.parse::<i64>() {

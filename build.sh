@@ -17,7 +17,7 @@ set -euo pipefail
 WORK=${ANTHEM_WORK:-$HOME/anthem-work}/qemu
 QEMU_TAG=v11.1.4   # the QEMU release the fork's branch anthem/$QEMU_TAG starts from
 QEMU_URL=${QEMU_URL:-https://github.com/destinal/anthem-qemu.git}
-QEMU_COMMIT=${QEMU_COMMIT:-5e71035394a1c9f41ead91ee4849403d63b237e2}
+QEMU_COMMIT=${QEMU_COMMIT:-51e7387cb728410e25094b0979d6d77255bab4bd}
 VIRGL_URL=https://gitlab.freedesktop.org/virgl/virglrenderer.git
 VIRGL_TAG=virglrenderer-1.3.0   # Venus; QEMU 11.1's async fences need >= 1.1.2
 VIRGL=${ANTHEM_WORK:-$HOME/anthem-work}/virgl

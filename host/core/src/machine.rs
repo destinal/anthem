@@ -9,6 +9,7 @@
 //! - `run.lock`, `run.owner`: held by its run while it is switched on (runner.rs);
 //! - `console.hold`, `console.holder`: which program has the kernel's console in a terminal (term.rs);
 //! - `laptop.json`: the battery's charge, the lid and the rest a laptop was left with (laptop.rs);
+//! - `tmp/`: its QEMU's temporary files (TMPDIR): the overlays of `snapshot=on` drives, deleted while open (runner.rs);
 //! - `suspend/`: a suspended machine's saved state, and what its drives' temporary files held (suspend.rs);
 //! - `run/`: the sockets and logs of a run (qmp.sock, vnc.sock, serial.sock and serial.log,
 //!   adb.sock, qemu.err; adb-link.json and adb-link.log, how its adb line is: adblink.rs), made
@@ -680,6 +681,13 @@ impl Machine {
         if let Some(s) = crate::suspend::status(self) {
             v["suspended"] = s;
         }
+        let qemu_pid = std::fs::read(run.join(crate::runner::STATE_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .filter(|_| state != "off" && state != "suspended")
+            .and_then(|st| st["qemu_pid"].as_u64())
+            .map(|p| p as u32);
+        v["priority"] = crate::priority::status(set, qemu_pid);
         if state != "off" && state != "suspended" {
             let ends = self.endpoints();
             let mut sockets = serde_json::Map::new();

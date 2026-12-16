@@ -197,13 +197,32 @@ back, lets the guest go on unless it was paused, sets the guest's clock (it stoo
 the adb line comes back by itself. The suspend is done by the machine's run, so a window or terminal closed in
 the middle of it does not leave the guest held still.
 
-What refuses a suspend, before the guest is touched: `sound=virtio`, `gpu=virtio-3d`, a `share`, `wifi`, a USB
-network card (QEMU cannot save these, or the guest would find them reset), and anything QEMU itself cannot save
-(said as QEMU says it; the guest then goes on as it was). Set them off with the machine off. A resume is
+What refuses a suspend, before the guest is touched: `gpu=virtio-3d`, a `share`, a USB network card (QEMU cannot
+save these), and anything QEMU itself cannot save (said as QEMU says it; the guest then goes on as it was). The
+VirtIO sound card and the emulated Wi-Fi card (`wifi=ax200`, `ax201`, with the simulated access points and the
+guest's association and keys) are saved by Anthem's QEMU from the pin that has the fork's `anthem/suspend-state`
+on; with an older build `sound=virtio` is refused by QEMU and a Wi-Fi card comes back reset. Set them off with the machine off. A resume is
 refused when a disk, the stick or the UEFI variables were written to since the suspend (their size, time and
 first bytes are kept): the saved guest would damage them. While a machine is suspended its stick cannot be built
 or tweaked and its laptop not changed. `anthem stop ID --discard` throws the saved state away (as pulling the
 plug at the moment of the suspend); `anthem delete` removes it with the machine.
+
+### Priority on this computer
+
+QEMU's threads run at nice 0, as most programs do, whatever the program that started the machine runs at:
+
+    anthem set dev priority=10               # this machine's QEMU behind the rest (-20..19; default: the global one)
+    anthem defaults priority=5               # every machine without a priority of its own
+    anthem defaults priority=default         # back to 0
+
+`anthem status` says it under "priority": what it is to be, where that comes from, and what QEMU runs at now.
+Some systems set it otherwise: ananicy-cpp (CachyOS and others turn it on) has a rule for `qemu-system-x86_64`,
+type `Heavy_CPU`, that sets nice 9 and I/O best-effort 7 within a second or two of QEMU's start, once. A
+machine's run looks at QEMU's threads every two seconds and sets back any that differ (its I/O priority then
+follows the nice value again), and its launch log (`anthem logs ID launch`) says once that it did. Anthem does not
+change the system's rules; to keep ananicy-cpp out of it, take its rule out of
+`/etc/ananicy.d/00-default/Tools/qemu.rules` (a package update may put it back). Below 0 needs the right to raise
+priority (`ulimit -e`, limits.conf).
 
 ## Which macOS
 
@@ -248,6 +267,9 @@ of can be named as well (`anthem engine set checkout=...`).
 | `docs/DESIGN.md` | what Anthem is meant to become, and why it is laid out this way |
 
 A machine is a folder (`<work>/machines/<id>/`) with `machine.json`, its disk, its stick and its UEFI variables.
+Its QEMU runs with `TMPDIR` set to the folder's `tmp/`: the temporary overlays of drives QEMU throws away at the
+stop (the stick, and the disk with `disk_writes=discard`), deleted while open and as large as what the guest writes,
+are there on the disk, not in `/tmp`, which is a tmpfs in memory on many systems (`lsof -p QEMU | grep deleted`).
 The work folder is `$ANTHEM_WORK`, else `~/anthem-work` where that exists, else `~/.local/share/anthem`.
 
 ## Where it comes from

@@ -27,6 +27,8 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 /// The file in the run folder that `Machine::stop` puts there before it tells QEMU to quit.
 pub const STOPPING: &str = "stopping";
+/// The folder of the machine's where its QEMU keeps temporary files (TMPDIR), emptied at every start.
+pub const TMP_DIR: &str = "tmp";
 /// What the run knows of the machine, rewritten as it changes (`Machine::status`'s "run").
 pub const STATE_FILE: &str = "state.json";
 
@@ -216,6 +218,7 @@ pub fn run(m: &Machine) -> Result<()> {
         end(c, Duration::from_secs(3));
     }
     tidy(&m.dir, &run, &mine);
+    let _ = std::fs::remove_dir_all(m.dir.join(TMP_DIR));
     // a resumed run's overlays go with it, unless it was suspended again
     crate::suspend::tidy(m);
     result
@@ -261,7 +264,17 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     let mut c = Command::new(&plan.program);
     c.args(&plan.args).current_dir(run).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&err)?);
     c.envs(plan.env.iter().map(|(k, v)| (k, v)));
+    // QEMU's temporary files - the overlay of a drive with snapshot=on (the stick without stick_writable, the disk
+    // with disk_writes=discard), deleted while open and as large as what the guest writes - in the machine's folder,
+    // not in /tmp, which is often a tmpfs that takes them from this computer's memory
+    let tmp = m.dir.join(TMP_DIR);
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    c.env("TMPDIR", &tmp);
     ends_with_us(&mut c);
+    // its priority on this computer, whatever this run's is (priority.rs)
+    let nice = crate::priority::wanted(m.settings());
+    crate::priority::at_start(&mut c, nice);
     let mut qemu = c.spawn().with_context(|| format!("starting {}", plan.program.display()))?;
     let started = crate::machine::now();
     if let Some(s) = &saved {
@@ -317,6 +330,9 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     let mut written = Value::Null;
     let mut seen = 0u64;
     let mut asked = Instant::now() - Duration::from_secs(5);
+    let mut keeper = crate::priority::Keeper::new(qemu.id(), nice);
+    let mut kept = Instant::now();
+    state["priority"] = json!(nice);
     let result = loop {
         if let Some(st) = qemu.try_wait()? {
             // QEMU ended: asked to (a stop, the guest's own shutdown ends it with 0), or not
@@ -365,6 +381,13 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
                     println!("{e:#}");
                     let _ = std::fs::write(&result, json!({"ok": false, "error": format!("{e:#}")}).to_string());
                 }
+            }
+        }
+        // (ananicy-cpp's rule for QEMU sets nice 9 a moment after the start; threads made later are checked too)
+        if kept.elapsed() >= Duration::from_secs(2) {
+            kept = Instant::now();
+            if let Some(said) = keeper.keep() {
+                println!("{said}");
             }
         }
         if asked.elapsed() >= Duration::from_secs(1) {
