@@ -9,6 +9,8 @@
 //! - `run.lock`, `run.owner`: held by its run while it is switched on (runner.rs);
 //! - `console.hold`, `console.holder`: which program has the kernel's console in a terminal (term.rs);
 //! - `laptop.json`: the battery's charge, the lid and the rest a laptop was left with (laptop.rs);
+//! - `tmp/`: its QEMU's temporary files (TMPDIR): the overlays of `snapshot=on` drives, deleted while open (runner.rs);
+//! - `suspend/`: a suspended machine's saved state, and what its drives' temporary files held (suspend.rs);
 //! - `run/`: the sockets and logs of a run (qmp.sock, vnc.sock, serial.sock and serial.log,
 //!   adb.sock, qemu.err; adb-link.json and adb-link.log, how its adb line is: adblink.rs), made
 //!   anew at each start. Elsewhere when its path would be too long for a socket (`run_dir`).
@@ -165,7 +167,7 @@ fn image_format(qemu_img: &Path, image: &Path) -> Result<String> {
     Ok(v["format"].as_str().unwrap_or("raw").to_string())
 }
 
-fn qemu_img() -> Result<PathBuf> {
+pub(crate) fn qemu_img() -> Result<PathBuf> {
     let beside = paths::qemu().ok().and_then(|(q, _)| q.parent().map(|d| d.join("qemu-img"))).filter(|p| p.is_file());
     beside
         .or_else(|| paths::on_path("qemu-img"))
@@ -311,20 +313,34 @@ impl Machine {
         ask(&e, command, args)
     }
 
-    /// "off", "running", "paused", "panicked" (the guest's kernel reported a panic), or QEMU's
-    /// own word for anything else ("shutdown", "internal-error").
+    /// Its state was saved and its QEMU ended (`anthem suspend`): a start resumes it.
+    pub fn suspended(&self) -> bool {
+        crate::suspend::is_suspended(self)
+    }
+
+    /// "off", "suspended" (its state saved, no QEMU: suspend.rs), "running", "paused", "panicked" (the guest's kernel
+    /// reported a panic), "suspending" and "resuming" (its state being saved, read back), or QEMU's own word for
+    /// anything else ("shutdown", "internal-error").
     pub fn state(&self) -> String {
+        let saved = self.suspended();
         if !self.running() {
-            return "off".into();
+            return if saved { "suspended" } else { "off" }.into();
+        }
+        if self.run_dir().join(crate::suspend::SUSPENDING).exists() {
+            return "suspending".into();
         }
         match self.qmp("query-status", Value::Null) {
             Ok(v) => match v["status"].as_str().unwrap_or("running") {
                 "guest-panicked" => "panicked".into(),
+                "paused" if saved => "resuming".into(),
                 "paused" => "paused".into(),
+                "inmigrate" => "resuming".into(),
+                "finish-migrate" | "postmigrate" => "suspending".into(),
                 "running" | "prelaunch" => "running".into(),
                 other => other.to_string(),
             },
-            // (its run lives and QEMU is not answering yet, or is busy)
+            // (its run lives and QEMU is not answering yet, or is busy: reading a saved state back, for one)
+            Err(_) if saved => "resuming".into(),
             Err(_) => "running".into(),
         }
     }
@@ -504,6 +520,12 @@ impl Machine {
         }
         // (a run just stopped by other means than `stop` may still be removing its sockets)
         crate::runner::wait_gone(&self.dir, Duration::from_secs(10));
+        // a suspended machine is resumed: its saved command line, with the ports it had (suspend.rs)
+        let saved = crate::suspend::saved(self);
+        if let Some(s) = &saved {
+            return self.resume_with(s, tied);
+        }
+        crate::suspend::tidy(self);
         // what cannot work is said here, by the program the user started, before anything runs
         let mut ends = Endpoints::new(&self.run_dir());
         crate::qemu::plan(self, &mut ends)?;
@@ -522,12 +544,32 @@ impl Machine {
         }
         self.meta["started"] = json!(now());
         self.save()?;
+        let tie = self.spawn_run(&notes, tied, Duration::from_secs(60), &|m| m.qemu_answers())?;
+        Ok(((!notes.is_empty()).then(|| notes.join("\n")), tie))
+    }
+
+    /// A suspended machine's start: the run reads its state back (suspend::incoming); this returns once the guest
+    /// goes on, or with why it did not (its saved state is kept then).
+    fn resume_with(&mut self, saved: &Value, tied: bool) -> Result<(Option<String>, Option<Tie>)> {
+        let mut notes = crate::suspend::check(self, saved)?;
+        crate::suspend::resume_plan(saved)?;
+        notes.push(format!("Resumed: it was suspended {}", crate::suspend::ago(saved["saved"].as_f64().unwrap_or(0.0))));
+        self.meta["resumed"] = json!(now());
+        self.save()?;
+        let patience = Duration::from_secs(120 + 60 * (saved["memory"].as_u64().unwrap_or(0) >> 31));
+        let tie = self.spawn_run(&notes, tied, patience, &|m| !m.suspended() && m.qemu_answers())?;
+        Ok((Some(notes.join("\n")), tie))
+    }
+
+    /// Starts the machine's run, detached, and waits until `ready` says so or the run has ended (its last words are
+    /// the error then).
+    fn spawn_run(&self, notes: &[String], tied: bool, patience: Duration, ready: &dyn Fn(&Machine) -> bool) -> Result<Option<Tie>> {
         let run = self.run_dir();
         let _ = std::fs::remove_dir_all(&run);
         std::fs::create_dir_all(&run)?;
         let log_path = self.dir.join("launch.log");
         let mut log = std::fs::File::create(&log_path)?;
-        for n in &notes {
+        for n in notes {
             use std::io::Write;
             writeln!(log, "{n}")?;
         }
@@ -540,16 +582,20 @@ impl Machine {
         }
         let mut child = crate::detach::spawn(&mut cmd).with_context(|| format!("starting {}", paths::cli().display()))?;
         let tie = child.stdin.take().map(Tie);
-        let until = Instant::now() + Duration::from_secs(60);
-        while !self.qemu_answers() {
+        let until = Instant::now() + patience;
+        while !ready(self) {
             if child.try_wait()?.is_some() || Instant::now() > until {
                 let _ = child.kill();
                 let text = String::from_utf8_lossy(&tail(&log_path, 2000)).trim().to_string();
-                bail!("the machine did not start: {}", text.lines().last().unwrap_or("no reason given"));
+                let why = text.lines().last().unwrap_or("no reason given");
+                if self.suspended() {
+                    bail!("the machine did not resume: {why} (its saved state is kept)");
+                }
+                bail!("the machine did not start: {why}");
             }
             std::thread::sleep(Duration::from_millis(150));
         }
-        Ok(((!notes.is_empty()).then(|| notes.join("\n")), tie))
+        Ok(tie)
     }
 
     /// Pulls the plug: QEMU is told to quit. What the guest had not written to its disk is lost.
@@ -632,7 +678,17 @@ impl Machine {
         if let Some(l) = crate::laptop::seen(self) {
             v["laptop"] = l;
         }
-        if state != "off" {
+        if let Some(s) = crate::suspend::status(self) {
+            v["suspended"] = s;
+        }
+        let qemu_pid = std::fs::read(run.join(crate::runner::STATE_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .filter(|_| state != "off" && state != "suspended")
+            .and_then(|st| st["qemu_pid"].as_u64())
+            .map(|p| p as u32);
+        v["priority"] = crate::priority::status(set, qemu_pid);
+        if state != "off" && state != "suspended" {
             let ends = self.endpoints();
             let mut sockets = serde_json::Map::new();
             for name in ["qmp", "vnc", "serial", "gdb"] {

@@ -182,12 +182,17 @@ impl Daemon {
 
 /// A link on the daemon's line: the port for clients, and its stop.
 fn link(d: &Daemon, resets: Option<u16>) -> (u16, Arc<AtomicBool>) {
+    link_open(d, resets, false)
+}
+
+/// `link`, for a line the daemon is known to have open (`open`: a resumed guest's).
+fn link_open(d: &Daemon, resets: Option<u16>, open: bool) -> (u16, Arc<AtomicBool>) {
     // (bound here and handed over: a port let go and bound again could be taken in between)
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let stop = Arc::new(AtomicBool::new(false));
     let file = std::env::temp_dir().join(format!("anthem-adblink-test-{}-{port}.json", std::process::id()));
-    serve_on(listener, Endpoint::Tcp(d.line), resets.map(Endpoint::Tcp), file, stop.clone()).unwrap();
+    serve_on(listener, Endpoint::Tcp(d.line), resets.map(Endpoint::Tcp), file, stop.clone(), open).unwrap();
     (port, stop)
 }
 
@@ -410,5 +415,29 @@ fn nothing_is_written_after_a_reset() {
     let c = connect(port);
     assert_eq!(c.run("echo after").unwrap(), b"after\r\n");
     assert!(!d.early.load(Ordering::SeqCst));
+    stop.store(true, Ordering::SeqCst);
+}
+
+/// A guest resumed from a suspend: its daemon is in a session with the run that ended, and says nothing by itself.
+/// The new run's link, told the line is open, greets it after the silent wait; one that is not told waits for ever.
+#[test]
+fn a_resumed_guest() {
+    let d = Daemon::start(b"", false);
+    let (port, stop) = link(&d, None);
+    assert_eq!(connect(port).run("echo before").unwrap(), b"before\r\n");
+    stop.store(true, Ordering::SeqCst);
+    // (the old link lets go of the line)
+    std::thread::sleep(Duration::from_millis(800));
+    let (unaware, stop2) = link(&d, None);
+    std::thread::sleep(Duration::from_millis(4000));
+    assert!(Connection::connect(unaware).is_err(), "a link that does not know the line is open greeted it");
+    stop2.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(800));
+    let at = Instant::now();
+    let (port, stop) = link_open(&d, None, true);
+    let c = connect(port);
+    assert!(at.elapsed() >= Duration::from_millis(2500), "greeted a silent line too soon");
+    assert_eq!(c.run("echo after").unwrap(), b"after\r\n");
+    assert_eq!(d.greeted.load(Ordering::SeqCst), 2);
     stop.store(true, Ordering::SeqCst);
 }

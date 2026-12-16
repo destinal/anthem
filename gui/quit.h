@@ -58,7 +58,8 @@ inline QList<Machine> runningNow()
     const QJsonArray ms = take(anthem_machines_json())["machines"].toArray();
     for (const auto &v : ms) {
         const QJsonObject m = v.toObject();
-        if (m["state"].toString() != QLatin1String("off")) {
+        // (a suspended machine has no QEMU to stop: it stays suspended)
+        if (m["state"].toString() != QLatin1String("off") && m["state"].toString() != QLatin1String("suspended")) {
             Machine p;
             p.id = m["id"].toString();
             p.name = m["name"].toString().isEmpty() ? p.id : m["name"].toString();

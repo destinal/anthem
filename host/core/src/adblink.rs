@@ -226,8 +226,17 @@ fn next(buf: &[u8], limit: u32, only_cnxn: bool) -> Next {
 /// (QEMU's), `port` the port of this computer for the clients, `resets` the monitor that tells
 /// of the guest's resets (None: nothing tells), `state_file` where the link's state is written.
 /// Returns at once; the work is in threads of its own.
-pub fn serve(line: Endpoint, port: u16, resets: Option<Endpoint>, state_file: PathBuf, stop: Arc<AtomicBool>) -> std::io::Result<()> {
-    serve_on(TcpListener::bind(("127.0.0.1", port))?, line, resets, state_file, stop)
+/// `open`: the daemon is known to have the line open already - a guest resumed from a suspend whose link was in a
+/// session (suspend.rs): it said its CNXN to the run before, and will not again by itself.
+pub fn serve(
+    line: Endpoint,
+    port: u16,
+    resets: Option<Endpoint>,
+    state_file: PathBuf,
+    stop: Arc<AtomicBool>,
+    open: bool,
+) -> std::io::Result<()> {
+    serve_on(TcpListener::bind(("127.0.0.1", port))?, line, resets, state_file, stop, open)
 }
 
 /// `serve` on a port already bound (`listener`): one the system chose (port 0) is known before
@@ -238,6 +247,7 @@ pub fn serve_on(
     resets: Option<Endpoint>,
     state_file: PathBuf,
     stop: Arc<AtomicBool>,
+    open: bool,
 ) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
     let sh = Arc::new(Shared {
@@ -271,7 +281,7 @@ pub fn serve_on(
     }
     std::thread::spawn(move || {
         // the daemon has spoken since the guest's last reset: the line is open at its end
-        let mut seen = false;
+        let mut seen = open;
         while !sh.stop.load(Ordering::SeqCst) {
             match line.connect() {
                 Ok(s) => hold_line(s, &sh, &mut seen),

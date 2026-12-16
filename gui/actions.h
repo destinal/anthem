@@ -86,6 +86,35 @@ inline void stopMachine(QWidget *parent, const QString &id, const QString &name,
     });
 }
 
+// Its whole state saved and its QEMU ended (no processor, no memory taken); Start resumes it
+inline void suspendMachine(QWidget *parent, const QString &id, std::function<void()> then)
+{
+    if (id.isEmpty())
+        return;
+    const QByteArray i = id.toUtf8();
+    async(parent, [i] { return take(anthem_suspend_json(i.constData())); }, [parent, then](const QJsonObject &r) {
+        complain(parent, r);
+        if (then)
+            then();
+    });
+}
+
+// A suspended machine's saved state thrown away, asked first: it is off, as if its plug had been pulled then
+inline void discardMachine(QWidget *parent, const QString &id, const QString &name, std::function<void()> then)
+{
+    if (id.isEmpty()
+        || !sure(parent, QObject::tr("Anthem"), QObject::tr("Throw away the saved state of \"%1\"?").arg(name),
+                 QObject::tr("It is suspended. Without its saved state it is off, as if its plug had been pulled when it was suspended: what macOS had not written to its disk is lost."),
+                 QObject::tr("Throw away")))
+        return;
+    const QByteArray i = id.toUtf8();
+    async(parent, [i] { return take(anthem_discard_json(i.constData())); }, [parent, then](const QJsonObject &r) {
+        complain(parent, r);
+        if (then)
+            then();
+    });
+}
+
 // Held still (on) or let go on
 inline void pauseMachine(QWidget *parent, const QString &id, bool on, std::function<void()> then)
 {

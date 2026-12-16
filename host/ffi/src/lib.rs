@@ -215,7 +215,41 @@ pub extern "C" fn anthem_tie_starts(on: c_int) {
 #[no_mangle]
 pub unsafe extern "C" fn anthem_stop_json(id: *const c_char) -> *mut c_char {
     let id = text(id);
-    guarded(move || Machine::open(&id)?.stop().map(|_| json!({})))
+    guarded(move || {
+        let m = Machine::open(&id)?;
+        if m.suspended() && !m.running() {
+            anyhow::bail!("it is suspended: resume it, or throw its saved state away (anthem_discard_json)");
+        }
+        m.stop().map(|_| json!({}))
+    })
+}
+
+/// Saves the running machine's whole state to its folder and ends its QEMU (suspend.rs); anthem_start_json resumes
+/// it. {"said": [lines]}; an error leaves it running as it was.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_suspend_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || {
+        let m = Machine::open(&id)?;
+        let mut said = Vec::new();
+        anthem_core::suspend::suspend(&m, &mut |s| said.push(s.to_string()))?;
+        Ok(json!({ "said": said }))
+    })
+}
+
+/// A suspended machine's saved state thrown away: it is off.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_discard_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || anthem_core::suspend::discard(&Machine::open(&id)?).map(|_| json!({})))
 }
 
 /// # Safety

@@ -77,11 +77,12 @@ fn wait(args: &[String]) -> Result<i32> {
         // (read anew each time: a start gives the machine other ports when its own are taken)
         let m = Machine::open(id)?;
         let status = m.status();
-        let off = status["state"] == "off";
+        // (a suspended machine's QEMU has ended too: nothing more comes from it until it is resumed)
+        let off = status["state"] == "off" || status["state"] == "suspended";
         let panicked = panic(&status);
         let now = match *want {
             "off" if off => {
-                println!("off: \"{name}\" is switched off");
+                println!("off: \"{name}\" is {}", if status["state"] == "suspended" { "suspended" } else { "switched off" });
                 return Ok(0);
             }
             "panic" | "adb" if panicked.is_some() => {

@@ -27,6 +27,8 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 /// The file in the run folder that `Machine::stop` puts there before it tells QEMU to quit.
 pub const STOPPING: &str = "stopping";
+/// The folder of the machine's where its QEMU keeps temporary files (TMPDIR), emptied at every start.
+pub const TMP_DIR: &str = "tmp";
 /// What the run knows of the machine, rewritten as it changes (`Machine::status`'s "run").
 pub const STATE_FILE: &str = "state.json";
 
@@ -216,15 +218,32 @@ pub fn run(m: &Machine) -> Result<()> {
         end(c, Duration::from_secs(3));
     }
     tidy(&m.dir, &run, &mine);
+    let _ = std::fs::remove_dir_all(m.dir.join(TMP_DIR));
+    // a resumed run's overlays go with it, unless it was suspended again
+    crate::suspend::tidy(m);
     result
 }
 
 fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     let mut ends = Endpoints::new(run);
-    // stick_writable=on: the machine's writable copy of its stick, made where there is none yet
-    Machine::open(&m.id)?.prepare_stick(false, &mut |s| println!("{s}"))?;
-    let plan = crate::qemu::plan(m, &mut ends)?;
+    // a suspended machine: the command line it was suspended with, waiting for its state (suspend.rs)
+    let saved = crate::suspend::saved(m);
+    let plan = match &saved {
+        Some(s) => {
+            for note in crate::suspend::check(m, s)? {
+                println!("{note}");
+            }
+            crate::suspend::resume_plan(s)?
+        }
+        None => {
+            crate::suspend::tidy(m);
+            // stick_writable=on: the machine's writable copy of its stick, made where there is none yet
+            Machine::open(&m.id)?.prepare_stick(false, &mut |s| println!("{s}"))?;
+            crate::qemu::plan(m, &mut ends)?
+        }
+    };
     ends.save()?;
+    crate::suspend::write_plan(run, &plan)?;
     if let Some((program, args)) = &plan.virtiofsd {
         let log = std::fs::File::create(run.join("virtiofsd.log"))?;
         let mut c = Command::new(program);
@@ -245,9 +264,42 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     let mut c = Command::new(&plan.program);
     c.args(&plan.args).current_dir(run).stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&err)?);
     c.envs(plan.env.iter().map(|(k, v)| (k, v)));
+    // QEMU's temporary files - the overlay of a drive with snapshot=on (the stick without stick_writable, the disk
+    // with disk_writes=discard), deleted while open and as large as what the guest writes - in the machine's folder,
+    // not in /tmp, which is often a tmpfs that takes them from this computer's memory
+    let tmp = m.dir.join(TMP_DIR);
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)?;
+    c.env("TMPDIR", &tmp);
     ends_with_us(&mut c);
+    // its priority on this computer, whatever this run's is (priority.rs)
+    let nice = crate::priority::wanted(m.settings());
+    crate::priority::at_start(&mut c, nice);
     let mut qemu = c.spawn().with_context(|| format!("starting {}", plan.program.display()))?;
     let started = crate::machine::now();
+    if let Some(s) = &saved {
+        // its state read back before anything else talks to it; the saved files are kept when that fails
+        let resumed = (|| -> Result<()> {
+            let until = Instant::now() + Duration::from_secs(30);
+            let mut q = loop {
+                match Qmp::connect(&ends.get("run-qmp"), Duration::from_secs(300)) {
+                    Ok(q) => break q,
+                    Err(_) if Instant::now() < until && matches!(qemu.try_wait(), Ok(None)) => {
+                        std::thread::sleep(Duration::from_millis(100))
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            crate::suspend::incoming(m, &mut q, s, &mut || matches!(qemu.try_wait(), Ok(None)))
+        })();
+        if let Err(e) = resumed {
+            let _ = std::fs::write(run.join(STOPPING), b"");
+            end(&mut qemu, Duration::from_secs(5));
+            let said = last_line(&err);
+            bail!("its state was not read back: {e:#}{}", if said.is_empty() { String::new() } else { format!(" (QEMU: {said})") });
+        }
+        println!("resumed: the guest goes on where it was suspended");
+    }
     // the guest's adb console: held here while the machine runs, served to every adb client on the machine's port
     let adb_stop = Arc::new(AtomicBool::new(false));
     if let Some(port) = crate::adb::port(m) {
@@ -257,11 +309,16 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
             Some(ends.get(crate::adblink::RESET_QMP)),
             run.join(crate::adblink::STATE_FILE),
             adb_stop.clone(),
+            saved.as_ref().is_some_and(|s| s["adb_open"] == true),
         );
         match served {
             Ok(()) => println!("adb: the guest's console is served on 127.0.0.1:{port}"),
             Err(e) => eprintln!("adb is not served: port {port} of this computer could not be had ({e}); the machine runs without it"),
         }
+    }
+    // a resumed guest's clock stood still while it was suspended: set again over adb, once that answers
+    if saved.is_some() {
+        crate::suspend::set_clock(m, adb_stop.clone());
     }
     // what the settings ask to be done inside the guest, each time it has started (guest.rs)
     crate::guest::watch(m, adb_stop.clone());
@@ -273,6 +330,9 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     let mut written = Value::Null;
     let mut seen = 0u64;
     let mut asked = Instant::now() - Duration::from_secs(5);
+    let mut keeper = crate::priority::Keeper::new(qemu.id(), nice);
+    let mut kept = Instant::now();
+    state["priority"] = json!(nice);
     let result = loop {
         if let Some(st) = qemu.try_wait()? {
             // QEMU ended: asked to (a stop, the guest's own shutdown ends it with 0), or not
@@ -291,6 +351,44 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
             }
             end(&mut qemu, Duration::from_secs(10));
             break Ok(());
+        }
+        // a suspend asked for (suspend.rs): done here, where it cannot be cut off by the program that asked going away
+        if run.join(crate::suspend::REQUEST).exists() {
+            let _ = std::fs::remove_file(run.join(crate::suspend::REQUEST));
+            // (its monitor for the suspend: one client at a time)
+            monitor = None;
+            let log = run.join(crate::suspend::LOG);
+            let mut say = |s: &str| {
+                use std::io::Write;
+                println!("{s}");
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                    let _ = writeln!(f, "{s}");
+                }
+            };
+            let result = run.join(crate::suspend::RESULT);
+            match crate::suspend::save_in_run(m, &mine, &mut say) {
+                Ok(()) => {
+                    end(&mut qemu, Duration::from_secs(30));
+                    // (the state is saved whatever this says)
+                    match crate::suspend::after_quit(m) {
+                        Ok(text) => say(&text),
+                        Err(e) => say(&format!("{e:#}")),
+                    }
+                    let _ = std::fs::write(&result, json!({"ok": true}).to_string());
+                    break Ok(());
+                }
+                Err(e) => {
+                    println!("{e:#}");
+                    let _ = std::fs::write(&result, json!({"ok": false, "error": format!("{e:#}")}).to_string());
+                }
+            }
+        }
+        // (ananicy-cpp's rule for QEMU sets nice 9 a moment after the start; threads made later are checked too)
+        if kept.elapsed() >= Duration::from_secs(2) {
+            kept = Instant::now();
+            if let Some(said) = keeper.keep() {
+                println!("{said}");
+            }
         }
         if asked.elapsed() >= Duration::from_secs(1) {
             asked = Instant::now();

@@ -336,6 +336,8 @@ public:
         pauseAct = new QAction(themed("media-playback-pause", QStyle::SP_MediaPause), tr("&Pause"), this);
         stopAct = new QAction(themed("media-playback-stop", QStyle::SP_MediaStop), tr("S&top…"), this);
         stopAct->setToolTip(tr("Switch the machine off, as by pulling its plug"));
+        suspendAct = new QAction(themed("system-suspend", QStyle::SP_DialogSaveButton), tr("S&uspend"), this);
+        suspendAct->setToolTip(tr("Save the guest's whole state and end its QEMU: no processor and no memory taken. Resume brings it back where it was"));
         shotAct = new QAction(themed("camera-photo", QStyle::SP_DialogSaveButton), tr("Sc&reenshot…"), this);
         shotAct->setToolTip(tr("Save the screen as it is now to a picture file"));
         fitAct = new QAction(themed("zoom-fit-best", QStyle::SP_TitleBarMaxButton), tr("&Fit"), this);
@@ -358,7 +360,7 @@ public:
         pane->setZoom(one ? 1 : 0);
 
         auto *mm = menuBar()->addMenu(tr("&Machine"));
-        mm->addActions({startAct, pauseAct, stopAct});
+        mm->addActions({startAct, pauseAct, suspendAct, stopAct});
         mm->addSeparator();
         mm->addAction(shotAct);
         mm->addSeparator();
@@ -377,7 +379,7 @@ public:
         bar->setObjectName("machine-bar");
         bar->setMovable(false);
         bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        bar->addActions({startAct, pauseAct, stopAct});
+        bar->addActions({startAct, pauseAct, suspendAct, stopAct});
         bar->addSeparator();
         bar->addAction(shotAct);
         bar->addSeparator();
@@ -408,7 +410,13 @@ public:
         connect(pauseAct, &QAction::triggered, this, [this] {
             pauseMachine(this, this->id, !(state.paused || stateWord == "panicked"), [this] { done(); });
         });
-        connect(stopAct, &QAction::triggered, this, [this] { stopMachine(this, this->id, name, [this] { done(); }); });
+        connect(stopAct, &QAction::triggered, this, [this] {
+            if (state.suspended)
+                discardMachine(this, this->id, name, [this] { done(); });
+            else
+                stopMachine(this, this->id, name, [this] { done(); });
+        });
+        connect(suspendAct, &QAction::triggered, this, [this] { suspendMachine(this, this->id, [this] { done(); }); });
         connect(shotAct, &QAction::triggered, this, [this] { screenshot(); });
         connect(fitAct, &QAction::triggered, this, [this] { zoom(0); });
         connect(oneAct, &QAction::triggered, this, [this] { zoom(1); });
@@ -1012,11 +1020,15 @@ private:
         const bool held = state.paused || stateWord == "panicked";
         startAct->setVisible(!state.on);
         startAct->setEnabled(known && !starting);
+        startAct->setText(state.suspended ? tr("&Resume") : tr("&Start"));
+        suspendAct->setVisible(state.on);
+        suspendAct->setEnabled(stateWord == "running" || stateWord == "paused" || stateWord == "panicked");
         pauseAct->setVisible(state.on);
         pauseAct->setText(held ? tr("&Resume") : tr("&Pause"));
         pauseAct->setIcon(held ? themed("media-playback-start", QStyle::SP_MediaPlay) : themed("media-playback-pause", QStyle::SP_MediaPause));
         pauseAct->setToolTip(held ? tr("Let the guest go on") : tr("Hold the guest still"));
-        stopAct->setVisible(state.on);
+        stopAct->setVisible(state.on || state.suspended);
+        stopAct->setText(state.suspended ? tr("&Discard saved state…") : tr("S&top…"));
         shotAct->setEnabled(pane->view()->live());
         pane->setStatus(s, state);
         // the panes: whether the machine runs is what they say while they are not connected
@@ -1086,7 +1098,7 @@ private:
     std::function<void()> changed;
     ScreenPane *pane;
     DisplayChooser *displays;
-    QAction *startAct, *pauseAct, *stopAct, *shotAct, *fitAct, *oneAct, *keysAct;
+    QAction *startAct, *pauseAct, *suspendAct, *stopAct, *shotAct, *fitAct, *oneAct, *keysAct;
     QLabel *stateLine, *keysLine;
     bool busy = false, starting = false;
 
