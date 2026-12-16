@@ -410,7 +410,11 @@ struct Session {
     _listener: zbus::blocking::Connection,
     keyboard: KeyboardProxyBlocking<'static>,
     mouse: MouseProxyBlocking<'static>,
-    absolute: bool,
+    /// the guest's pointer device is absolute now (QEMU says so per console; it changes as the guest takes a
+    /// device up: a tablet is not absolute before the guest's USB has it, so it is asked again, `alive`)
+    absolute: AtomicBool,
+    /// where the pointer was sent last, for the relative moves of a guest without an absolute device
+    last: Mutex<Option<(i32, i32)>>,
 }
 
 impl Session {
@@ -434,7 +438,8 @@ impl Session {
         let console = ConsoleProxyBlocking::builder(&conn).path(path.clone())?.build()?;
         let keyboard = KeyboardProxyBlocking::builder(&conn).path(path.clone())?.build()?;
         let mouse = MouseProxyBlocking::builder(&conn).path(path)?.cache_properties(zbus::proxy::CacheProperties::No).build()?;
-        let absolute = mouse.is_absolute().unwrap_or(false);
+        let absolute = AtomicBool::new(mouse.is_absolute().unwrap_or(false));
+        said!(1, "pointer absolute: {}", absolute.load(Ordering::SeqCst));
         let (ours, theirs) = UnixStream::pair()?;
         console.register_listener(Fd::from(&theirs))?;
         drop(theirs);
@@ -443,12 +448,64 @@ impl Session {
             .serve_at("/org/qemu/Display1/Listener", Listener { shared: shared.clone(), dmabuf })?
             .serve_at("/org/qemu/Display1/Listener", MapListener { shared, map: None })?
             .build()?;
-        Ok(Session { _conn: conn, _listener: listener, keyboard, mouse, absolute })
+        Ok(Session { _conn: conn, _listener: listener, keyboard, mouse, absolute, last: Mutex::new(None) })
     }
 
+    /// QEMU still answers (a property read: an error once QEMU has gone); the pointer's kind taken from the answer
     fn alive(&self) -> bool {
-        // (a property read: an error once QEMU has gone)
-        self.mouse.inner().get_property::<bool>("IsAbsolute").is_ok()
+        match self.mouse.inner().get_property::<bool>("IsAbsolute") {
+            Ok(a) => {
+                if self.absolute.swap(a, Ordering::SeqCst) != a {
+                    said!(1, "pointer absolute: {a}");
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The pointer to the display's pixel x, y: absolute where the guest has an absolute device, else moved by the
+    /// difference from where it was sent last.
+    fn point(&self, x: i32, y: i32) {
+        let mut last = self.last.lock().unwrap();
+        match pointer_move(self.absolute.load(Ordering::SeqCst), *last, x, y) {
+            Move::To(x, y) => {
+                let r = self.mouse.set_abs_position(x, y);
+                said!(2, "SetAbsPosition {x},{y}: {r:?}");
+                if r.is_err() {
+                    // (QEMU took the device for not absolute: asked again at once)
+                    let _ = self.alive();
+                }
+            }
+            Move::By(dx, dy) => {
+                let r = self.mouse.rel_motion(dx, dy);
+                said!(2, "RelMotion {dx},{dy}: {r:?}");
+            }
+            Move::None => {}
+        }
+        *last = Some((x.max(0), y.max(0)));
+    }
+}
+
+/// What the pointer at the display's pixel x, y asks of QEMU's Mouse interface.
+#[derive(Debug, PartialEq)]
+enum Move {
+    /// SetAbsPosition, in the console's pixels
+    To(u32, u32),
+    /// RelMotion
+    By(i32, i32),
+    None,
+}
+
+/// `absolute`: the guest's pointer device is (QEMU's IsAbsolute, now); `last`: where the pointer was sent before.
+fn pointer_move(absolute: bool, last: Option<(i32, i32)>, x: i32, y: i32) -> Move {
+    let (x, y) = (x.max(0), y.max(0));
+    if absolute {
+        return Move::To(x as u32, y as u32);
+    }
+    match last {
+        Some((lx, ly)) if (lx, ly) != (x, y) => Move::By(x - lx, y - ly),
+        _ => Move::None,
     }
 }
 
@@ -666,13 +723,12 @@ impl Screen {
     pub fn pointer(&self, x: i32, y: i32, buttons: u8) {
         let g = self.session.lock().unwrap();
         let Some(s) = g.as_ref() else { return };
-        if s.absolute {
-            let _ = s.mouse.set_abs_position(x.max(0) as u32, y.max(0) as u32);
-        }
+        s.point(x, y);
         let mut held = self.buttons.lock().unwrap();
         for (bit, b) in [(crate::rfb::LEFT, BUTTON_LEFT), (crate::rfb::MIDDLE, BUTTON_MIDDLE), (crate::rfb::RIGHT, BUTTON_RIGHT)] {
             if buttons & bit != *held & bit {
-                let _ = if buttons & bit != 0 { s.mouse.press(b) } else { s.mouse.release(b) };
+                let r = if buttons & bit != 0 { s.mouse.press(b) } else { s.mouse.release(b) };
+                said!(2, "{} {b} at {x},{y}: {r:?}", if buttons & bit != 0 { "Press" } else { "Release" });
             }
         }
         *held = buttons;
@@ -681,9 +737,7 @@ impl Screen {
     pub fn wheel(&self, x: i32, y: i32, steps: i32) {
         let g = self.session.lock().unwrap();
         let Some(s) = g.as_ref() else { return };
-        if s.absolute {
-            let _ = s.mouse.set_abs_position(x.max(0) as u32, y.max(0) as u32);
-        }
+        s.point(x, y);
         let b = if steps > 0 { WHEEL_UP } else { WHEEL_DOWN };
         for _ in 0..steps.unsigned_abs().min(20) {
             let _ = s.mouse.press(b);
@@ -709,5 +763,23 @@ impl Screen {
 impl Drop for Screen {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A guest whose pointer device is not absolute yet (a machine still starting: its USB tablet is taken up by the
+    /// guest later) gets relative moves, and the absolute position once it is; the position is never dropped. (A
+    /// window that kept the answer it had when it connected sent only button presses, at wherever the pointer was:
+    /// the top left corner of a freshly started guest.)
+    #[test]
+    fn the_pointer_follows_the_device_kind() {
+        assert_eq!(pointer_move(false, None, 960, 540), Move::None);
+        assert_eq!(pointer_move(false, Some((960, 540)), 970, 530), Move::By(10, -10));
+        assert_eq!(pointer_move(false, Some((970, 530)), 970, 530), Move::None);
+        assert_eq!(pointer_move(true, Some((970, 530)), 970, 530), Move::To(970, 530));
+        assert_eq!(pointer_move(true, None, -5, 3), Move::To(0, 3));
     }
 }
