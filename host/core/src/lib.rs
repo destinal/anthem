@@ -4,10 +4,14 @@
 pub mod adb;
 pub mod adbfiles;
 pub mod adblink;
+#[cfg(unix)]
+pub mod dbusdisplay;
 pub mod detach;
 pub mod doctor;
 pub mod engine;
 pub mod glob;
+#[cfg(target_os = "linux")]
+pub mod glread;
 pub mod guest;
 pub mod jsonfmt;
 pub mod laptop;
@@ -24,6 +28,8 @@ pub mod suspend;
 pub mod term;
 pub mod tweak;
 pub mod versions;
+#[cfg(unix)]
+pub mod vncserve;
 pub mod vulkan;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

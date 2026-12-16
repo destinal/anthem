@@ -1,0 +1,713 @@
+//! The machine's screen through QEMU's D-Bus display (`-display dbus,p2p=yes`, interface org.qemu.Display1), for
+//! machines whose QEMU runs it (gpu=virtio-3d with a QEMU that has it: `qemu::plan`).
+//!
+//! No bus: each client gets a connection of its own, peer to peer. QEMU is handed one end of a socket pair over
+//! its machine protocol (`getfd` with the descriptor attached, then `add_client` with protocol `@dbus-display`), and
+//! this side speaks D-Bus on the other end. For a display (a console) the client registers a listener: it passes
+//! another socket, and QEMU calls the listener's methods over it.
+//!
+//! With gl=on QEMU hands the listener the guest's scanout as a dma-buf (`ScanoutDMABUF`: a file descriptor and its
+//! layout) and says when it changed (`UpdateDMABUF`): the picture stays in the graphics card's memory and the window
+//! draws it from there (the GUI imports it with EGL). Without GL (gpu=virtio) QEMU shares the picture's memory with
+//! the listener (`Listener.Unix.Map`: `ScanoutMap`, `UpdateMap`), or sends pixels (`Scanout`, `Update`); they are
+//! kept here as `rfb::Screen` keeps its frame.
+//!
+//! Keys and the pointer go back through the console's Keyboard and Mouse interfaces: keys by QEMU's number for them
+//! (the PC scancode, as for VNC's extended key event), the pointer absolute where the guest has an absolute device.
+//!
+//! The interface (method names and signatures) follows the qemu-display crate's declarations (MIT); nothing of
+//! QEMU's own code is used.
+
+use crate::qmp::Endpoint;
+use crate::rfb::evdev_to_scancode;
+use anyhow::{anyhow, bail, Context, Result};
+use std::io::{BufRead, BufReader, Write};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use zbus::zvariant::Fd;
+
+/// ANTHEM_DISPLAY_TRACE=1: what QEMU tells the listener, on standard error (2: every update too)
+fn trace(level: u8) -> bool {
+    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| std::env::var("ANTHEM_DISPLAY_TRACE").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) >= level
+}
+
+static TRACE_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+macro_rules! said {
+    ($level:expr, $($t:tt)*) => {
+        if trace($level) {
+            let t = TRACE_START.get_or_init(Instant::now).elapsed().as_secs_f64();
+            eprintln!("display {t:9.3}: {}", format!($($t)*));
+        }
+    };
+}
+
+/// The guest's scanout as a dma-buf (one plane), as QEMU gave it. `fd` stays this side's until dropped.
+pub struct DmaBuf {
+    pub fd: OwnedFd,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    /// DRM fourcc of the pixels
+    pub fourcc: u32,
+    pub modifier: u64,
+    /// the first row is the top one (else the picture is upside down: GL's order)
+    pub y0_top: bool,
+}
+
+/// The guest's pointer picture, where it gives one (virtio-gpu's cursor: `CursorDefine`).
+pub struct Cursor {
+    pub width: u32,
+    pub height: u32,
+    pub hot_x: i32,
+    pub hot_y: i32,
+    /// 4 bytes a pixel: blue, green, red, alpha (pixman's a8r8g8b8 as bytes, Qt's ARGB32)
+    pub data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Pixels {
+    width: usize,
+    height: usize,
+    /// blue, green, red, nothing per pixel (Qt's RGB32), as `rfb::Screen` keeps them
+    data: Vec<u8>,
+}
+
+/// What the listener was last told, shared with the screen.
+#[derive(Default)]
+struct Shared {
+    pixels: Mutex<Pixels>,
+    dmabuf: Mutex<Option<Arc<DmaBuf>>>,
+    /// goes up with every new dma-buf (a new scanout: another buffer, size or layout)
+    dmabuf_serial: AtomicU64,
+    /// goes up with every change of the picture
+    generation: AtomicU64,
+    /// told after every change (from QEMU's thread): the window schedules a repaint
+    notify: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// updates over the last second, for the frame rate
+    updates: AtomicU64,
+    cursor: Mutex<Option<Arc<Cursor>>>,
+    /// goes up with every new pointer picture
+    cursor_serial: AtomicU64,
+    /// the guest hid its pointer (`MouseSet` with on = 0)
+    cursor_hidden: AtomicBool,
+    /// when QEMU last said `Disable` with nothing since (see `Listener::disable`)
+    disabled: Mutex<Option<Instant>>,
+}
+
+/// How long a `Disable` stands before the picture goes: QEMU without destinal/anthem-qemu's dbus release fix says it
+/// on every page flip between blobs, an update of the new picture right behind it.
+const DISABLE_GRACE: Duration = Duration::from_millis(300);
+
+impl Shared {
+    fn shown(&self) {
+        *self.disabled.lock().unwrap() = None;
+    }
+
+    /// The picture goes, a `Disable` ago that nothing followed.
+    fn blank(&self) {
+        *self.disabled.lock().unwrap() = None;
+        *self.dmabuf.lock().unwrap() = None;
+        self.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
+        *self.pixels.lock().unwrap() = Pixels::default();
+        self.changed();
+    }
+
+    fn changed(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.updates.fetch_add(1, Ordering::Relaxed);
+        if let Some(n) = self.notify.lock().unwrap().as_ref() {
+            n();
+        }
+    }
+}
+
+/// The listener QEMU calls (`/org/qemu/Display1/Listener` on the connection the client handed it).
+struct Listener {
+    shared: Arc<Shared>,
+    /// take dma-bufs (with GL QEMU gives nothing else)
+    dmabuf: bool,
+}
+
+/// The guest's picture in memory QEMU shares (`ScanoutMap`), mapped here for reading.
+struct Mapping {
+    at: *mut libc::c_void,
+    len: usize,
+    offset: usize,
+    stride: usize,
+}
+// (only read, under the listener's lock)
+unsafe impl Send for Mapping {}
+unsafe impl Sync for Mapping {}
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.at, self.len) };
+    }
+}
+
+/// Listener.Unix.Map, for a listener that takes no dma-buf: QEMU reads the picture back into shared memory and
+/// says which part changed. (Only for a reader of pixels: the VNC socket the run serves.)
+struct MapListener {
+    shared: Arc<Shared>,
+    map: Option<Mapping>,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Listener.Unix.Map")]
+impl MapListener {
+    fn scanout_map(&mut self, fd: Fd<'_>, offset: u32, width: u32, height: u32, stride: u32, format: u32) -> zbus::fdo::Result<()> {
+        said!(1, "ScanoutMap {width}x{height} stride {stride} format {format:#x} offset {offset}");
+        if format != PIXMAN_X8R8G8B8 && format != PIXMAN_A8R8G8B8 {
+            return Err(zbus::fdo::Error::NotSupported(format!("pixel format {format:#x}")));
+        }
+        let len = offset as usize + stride as usize * height as usize;
+        let at = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd.as_fd().as_raw_fd(), 0) };
+        if at == libc::MAP_FAILED {
+            return Err(zbus::fdo::Error::Failed(std::io::Error::last_os_error().to_string()));
+        }
+        self.map = Some(Mapping { at, len, offset: offset as usize, stride: stride as usize });
+        self.shared.shown();
+        {
+            let mut p = self.shared.pixels.lock().unwrap();
+            p.width = width as usize;
+            p.height = height as usize;
+            p.data = vec![0; p.width * p.height * 4];
+        }
+        *self.shared.dmabuf.lock().unwrap() = None;
+        self.update_map(0, 0, width as i32, height as i32);
+        Ok(())
+    }
+
+    fn update_map(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        said!(2, "UpdateMap {x},{y} {w}x{h}");
+        let Some(m) = &self.map else { return };
+        if x < 0 || y < 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        let all = unsafe { std::slice::from_raw_parts(m.at as *const u8, m.len) };
+        let from = &all[m.offset + y as usize * m.stride + x as usize * 4..];
+        copy_rows(&mut self.shared.pixels.lock().unwrap(), x as usize, y as usize, w as usize, h as usize, m.stride, from);
+        self.shared.shown();
+        self.shared.changed();
+    }
+}
+
+// pixman's x8r8g8b8 and a8r8g8b8: the pixel layout QEMU's consoles use
+const PIXMAN_X8R8G8B8: u32 = 0x2002_0888;
+const PIXMAN_A8R8G8B8: u32 = 0x2002_8888;
+
+fn copy_rows(p: &mut Pixels, x: usize, y: usize, w: usize, h: usize, stride: usize, data: &[u8]) {
+    for row in 0..h {
+        let (dy, sx) = (y + row, row * stride);
+        if dy >= p.height || sx + w * 4 > data.len() || x + w > p.width {
+            break;
+        }
+        let d = (dy * p.width + x) * 4;
+        p.data[d..d + w * 4].copy_from_slice(&data[sx..sx + w * 4]);
+    }
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Listener")]
+impl Listener {
+    fn scanout(&mut self, width: u32, height: u32, stride: u32, format: u32, data: serde_bytes::ByteBuf) {
+        said!(1, "Scanout {width}x{height} stride {stride} format {format:#x}");
+        if format != PIXMAN_X8R8G8B8 && format != PIXMAN_A8R8G8B8 {
+            return;
+        }
+        {
+            let mut p = self.shared.pixels.lock().unwrap();
+            p.width = width as usize;
+            p.height = height as usize;
+            p.data = vec![0; p.width * p.height * 4];
+            copy_rows(&mut p, 0, 0, width as usize, height as usize, stride as usize, &data);
+        }
+        self.shared.shown();
+        *self.shared.dmabuf.lock().unwrap() = None;
+        self.shared.changed();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update(&mut self, x: i32, y: i32, w: i32, h: i32, stride: u32, format: u32, data: serde_bytes::ByteBuf) {
+        if format != PIXMAN_X8R8G8B8 && format != PIXMAN_A8R8G8B8 || x < 0 || y < 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        copy_rows(&mut self.shared.pixels.lock().unwrap(), x as usize, y as usize, w as usize, h as usize, stride as usize, &data);
+        self.shared.shown();
+        self.shared.changed();
+    }
+
+    #[zbus(name = "ScanoutDMABUF")]
+    #[allow(clippy::too_many_arguments)]
+    fn scanout_dmabuf(
+        &mut self,
+        fd: Fd<'_>,
+        width: u32,
+        height: u32,
+        stride: u32,
+        fourcc: u32,
+        modifier: u64,
+        y0_top: bool,
+    ) -> zbus::fdo::Result<()> {
+        said!(1, "ScanoutDMABUF {width}x{height} stride {stride} fourcc {fourcc:#x} modifier {modifier:#x} y0_top {y0_top}");
+        if !self.dmabuf {
+            return Err(zbus::fdo::Error::NotSupported("this listener takes pixels".into()));
+        }
+        let fd = fd.as_fd().try_clone_to_owned().map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        self.shared.shown();
+        *self.shared.dmabuf.lock().unwrap() = Some(Arc::new(DmaBuf { fd, width, height, stride, fourcc, modifier, y0_top }));
+        self.shared.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
+        self.shared.changed();
+        Ok(())
+    }
+
+    #[zbus(name = "UpdateDMABUF")]
+    fn update_dmabuf(&mut self, x: i32, y: i32, w: i32, h: i32) -> zbus::fdo::Result<()> {
+        said!(2, "UpdateDMABUF {x},{y} {w}x{h}");
+        if !self.dmabuf {
+            return Err(zbus::fdo::Error::NotSupported("this listener takes pixels".into()));
+        }
+        self.shared.shown();
+        self.shared.changed();
+        Ok(())
+    }
+
+    /// The display has no picture now. Not taken at once: a QEMU whose D-Bus display lacks destinal/anthem-qemu's
+    /// fix says it whenever virtio-gpu lets go of the buffer shown before (each page flip of a guest that scans out
+    /// its own buffers), and an update of the picture follows at once; the picture goes when nothing has followed
+    /// for DISABLE_GRACE (`Screen`'s thread).
+    fn disable(&mut self) {
+        said!(1, "Disable");
+        self.shared.disabled.lock().unwrap().get_or_insert_with(Instant::now);
+    }
+
+    /// Where the guest's pointer is and whether it shows. Only its showing is kept: this computer's pointer is where
+    /// the guest's is (absolute input), or grabbed.
+    fn mouse_set(&mut self, x: i32, y: i32, on: i32) {
+        said!(2, "MouseSet {x},{y} {on}");
+        if self.shared.cursor_hidden.swap(on == 0, Ordering::SeqCst) != (on == 0) {
+            self.shared.changed();
+        }
+    }
+
+    /// The guest's pointer picture (a guest that draws its pointer into the picture itself gives none).
+    fn cursor_define(&mut self, width: i32, height: i32, hot_x: i32, hot_y: i32, data: Vec<u8>) {
+        said!(1, "CursorDefine {width}x{height} hot {hot_x},{hot_y}");
+        if width <= 0 || height <= 0 || width > 512 || height > 512 || data.len() < width as usize * height as usize * 4 {
+            return;
+        }
+        let c = Cursor { width: width as u32, height: height as u32, hot_x, hot_y, data };
+        *self.shared.cursor.lock().unwrap() = Some(Arc::new(c));
+        self.shared.cursor_serial.fetch_add(1, Ordering::SeqCst);
+        self.shared.changed();
+    }
+
+    /// Without GL QEMU shares the picture's memory with a listener that has Unix.Map (no copy over the connection);
+    /// with GL it hands dma-bufs whatever this says.
+    #[zbus(property)]
+    fn interfaces(&self) -> Vec<String> {
+        vec!["org.qemu.Display1.Listener.Unix.Map".to_string()]
+    }
+}
+
+#[zbus::proxy(interface = "org.qemu.Display1.Console", default_service = "org.qemu")]
+trait Console {
+    fn register_listener(&self, listener: Fd<'_>) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn head(&self) -> zbus::Result<u32>;
+    #[zbus(property, name = "Type")]
+    fn kind(&self) -> zbus::Result<String>;
+}
+
+#[zbus::proxy(interface = "org.qemu.Display1.Keyboard", default_service = "org.qemu")]
+trait Keyboard {
+    fn press(&self, keycode: u32) -> zbus::Result<()>;
+    fn release(&self, keycode: u32) -> zbus::Result<()>;
+}
+
+#[zbus::proxy(interface = "org.qemu.Display1.Mouse", default_service = "org.qemu")]
+trait Mouse {
+    fn press(&self, button: u32) -> zbus::Result<()>;
+    fn release(&self, button: u32) -> zbus::Result<()>;
+    fn set_abs_position(&self, x: u32, y: u32) -> zbus::Result<()>;
+    fn rel_motion(&self, dx: i32, dy: i32) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn is_absolute(&self) -> zbus::Result<bool>;
+}
+
+// the Mouse interface's buttons
+const BUTTON_LEFT: u32 = 0;
+const BUTTON_MIDDLE: u32 = 1;
+const BUTTON_RIGHT: u32 = 2;
+const WHEEL_UP: u32 = 3;
+const WHEEL_DOWN: u32 = 4;
+
+/// Hands QEMU (its machine protocol at `qmp`) one end of a new socket pair as a D-Bus display client, and gives
+/// back the other end.
+pub fn attach(qmp: &Endpoint) -> Result<UnixStream> {
+    let Endpoint::Unix(path) = qmp else { bail!("the D-Bus display needs the machine protocol on a Unix socket") };
+    let s = UnixStream::connect(path).with_context(|| format!("{} does not answer", path.display()))?;
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut r = BufReader::new(s.try_clone()?);
+    let mut line = String::new();
+    r.read_line(&mut line)?;
+    let mut ask = |msg: &str, fd: Option<RawFd>| -> Result<()> {
+        send_with_fd(&s, msg.as_bytes(), fd)?;
+        loop {
+            line.clear();
+            if r.read_line(&mut line)? == 0 {
+                bail!("QEMU hung up");
+            }
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+            if v.get("return").is_some() {
+                return Ok(());
+            }
+            if let Some(e) = v.get("error") {
+                bail!("{}", e["desc"].as_str().unwrap_or("QEMU refused"));
+            }
+        }
+    };
+    ask("{\"execute\":\"qmp_capabilities\"}\n", None)?;
+    let (ours, theirs) = UnixStream::pair()?;
+    ask("{\"execute\":\"getfd\",\"arguments\":{\"fdname\":\"anthem-display\"}}\n", Some(theirs.as_raw_fd()))?;
+    ask("{\"execute\":\"add_client\",\"arguments\":{\"protocol\":\"@dbus-display\",\"fdname\":\"anthem-display\"}}\n", None)
+        .context("QEMU took no D-Bus display client (is it started with -display dbus,p2p=yes?)")?;
+    Ok(ours)
+}
+
+/// One message with a file descriptor along (SCM_RIGHTS), as `getfd` wants it.
+fn send_with_fd(s: &UnixStream, data: &[u8], fd: Option<RawFd>) -> Result<()> {
+    let Some(fd) = fd else {
+        return (&*s).write_all(data).map_err(Into::into);
+    };
+    unsafe {
+        let mut iov = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() };
+        let space = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as usize;
+        let mut cbuf = vec![0u8; space];
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cbuf.as_mut_ptr() as *mut _;
+        msg.msg_controllen = space as _;
+        let c = libc::CMSG_FIRSTHDR(&msg);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+        std::ptr::write_unaligned(libc::CMSG_DATA(c) as *mut RawFd, fd);
+        if libc::sendmsg(s.as_raw_fd(), &msg, 0) < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
+}
+
+/// A display of the machine (`head`: 0 the first) over D-Bus, while it lasts.
+struct Session {
+    // (the connections are kept: dropping one hangs it up)
+    _conn: zbus::blocking::Connection,
+    _listener: zbus::blocking::Connection,
+    keyboard: KeyboardProxyBlocking<'static>,
+    mouse: MouseProxyBlocking<'static>,
+    absolute: bool,
+}
+
+impl Session {
+    fn open(qmp: &Endpoint, head: u32, shared: Arc<Shared>, dmabuf: bool) -> Result<Session> {
+        let stream = attach(qmp)?;
+        let conn = zbus::blocking::connection::Builder::async_io_unix_stream(stream).p2p().build()?;
+        // the consoles are objects under /org/qemu/Display1: the graphic one with this head
+        let om = zbus::blocking::fdo::ObjectManagerProxy::builder(&conn).destination("org.qemu")?.path("/org/qemu/Display1")?.build()?;
+        let mut path = None;
+        for (p, _) in om.get_managed_objects()? {
+            if !p.as_str().starts_with("/org/qemu/Display1/Console_") {
+                continue;
+            }
+            let c = ConsoleProxyBlocking::builder(&conn).path(p.clone())?.cache_properties(zbus::proxy::CacheProperties::No).build()?;
+            if c.kind().unwrap_or_default() == "Graphic" && c.head().ok() == Some(head) {
+                path = Some(p.to_owned());
+                break;
+            }
+        }
+        let path = path.ok_or_else(|| anyhow!("QEMU has no graphic display {head}"))?;
+        let console = ConsoleProxyBlocking::builder(&conn).path(path.clone())?.build()?;
+        let keyboard = KeyboardProxyBlocking::builder(&conn).path(path.clone())?.build()?;
+        let mouse = MouseProxyBlocking::builder(&conn).path(path)?.cache_properties(zbus::proxy::CacheProperties::No).build()?;
+        let absolute = mouse.is_absolute().unwrap_or(false);
+        let (ours, theirs) = UnixStream::pair()?;
+        console.register_listener(Fd::from(&theirs))?;
+        drop(theirs);
+        let listener = zbus::blocking::connection::Builder::async_io_unix_stream(ours)
+            .p2p()
+            .serve_at("/org/qemu/Display1/Listener", Listener { shared: shared.clone(), dmabuf })?
+            .serve_at("/org/qemu/Display1/Listener", MapListener { shared, map: None })?
+            .build()?;
+        Ok(Session { _conn: conn, _listener: listener, keyboard, mouse, absolute })
+    }
+
+    fn alive(&self) -> bool {
+        // (a property read: an error once QEMU has gone)
+        self.mouse.inner().get_property::<bool>("IsAbsolute").is_ok()
+    }
+}
+
+/// The render node QEMU renders a machine's frames with (its gpu_vulkan's card), where the dma-bufs are read back.
+pub fn render_node(m: &crate::machine::Machine) -> Option<String> {
+    let c = crate::vulkan::for_machine(&crate::settings::text(m.settings(), "gpu_vulkan")).ok()?;
+    Some(c.rendernode?.to_string_lossy().to_string())
+}
+
+/// A dma-buf to read back (with its serial), and where its pixels go.
+#[cfg(target_os = "linux")]
+type ReadJob = (Arc<DmaBuf>, u64, std::sync::mpsc::Sender<Option<Vec<u8>>>);
+
+/// Reads dma-bufs back on a thread of its own (an EGL context is the thread's), for those who want pixels.
+#[cfg(target_os = "linux")]
+struct Readback {
+    ask: std::sync::mpsc::Sender<ReadJob>,
+}
+
+#[cfg(target_os = "linux")]
+impl Readback {
+    fn start(render_node: Option<String>) -> Readback {
+        let (ask, jobs) = std::sync::mpsc::channel::<ReadJob>();
+        std::thread::spawn(move || {
+            let mut reader = None;
+            let mut said = false;
+            for (d, serial, answer) in jobs {
+                if reader.is_none() {
+                    match crate::glread::Reader::new(render_node.as_deref()) {
+                        Ok(r) => reader = Some(r),
+                        Err(e) if !said => {
+                            said = true;
+                            eprintln!("the D-Bus display's picture cannot be read back: {e:#}");
+                        }
+                        Err(_) => {}
+                    }
+                }
+                let px = reader.as_mut().and_then(|r| {
+                    let b = crate::glread::Buf {
+                        fd: d.fd.as_raw_fd(),
+                        width: d.width,
+                        height: d.height,
+                        stride: d.stride,
+                        fourcc: d.fourcc,
+                        modifier: d.modifier,
+                        y0_top: d.y0_top,
+                        serial,
+                    };
+                    let mut px = Vec::new();
+                    match r.read(&b, &mut px) {
+                        Ok(()) => Some(px),
+                        Err(e) => {
+                            if !said {
+                                said = true;
+                                eprintln!("the D-Bus display's picture was not read back: {e:#}");
+                            }
+                            None
+                        }
+                    }
+                });
+                let _ = answer.send(px);
+            }
+        });
+        Readback { ask }
+    }
+
+    fn read(&self, d: Arc<DmaBuf>, serial: u64) -> Option<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.ask.send((d, serial, tx)).ok()?;
+        rx.recv().ok().flatten()
+    }
+}
+
+/// The machine's display `head` through D-Bus: it connects while `find` names QEMU's machine protocol for it, and
+/// again after the machine went off and came back. The surface is `rfb::Screen`'s, plus the dma-buf.
+pub struct Screen {
+    shared: Arc<Shared>,
+    session: Arc<Mutex<Option<Session>>>,
+    connected: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
+    buttons: Mutex<u8>,
+    /// the frame rate the listener sees (updates a second, over the last whole second)
+    rate: Arc<AtomicU64>,
+    render_node: Option<String>,
+    #[cfg(target_os = "linux")]
+    readback: Mutex<Option<Readback>>,
+}
+
+impl Screen {
+    /// `dmabuf`: take the picture as a dma-buf (a window that draws it with the graphics card); else as pixels.
+    /// `render_node`: QEMU's (`render_node`), for reading the dma-buf back where pixels are asked for (`copy`).
+    pub fn open(find: impl Fn() -> Option<Endpoint> + Send + 'static, head: u32, dmabuf: bool, render_node: Option<String>) -> Screen {
+        let shared = Arc::new(Shared::default());
+        let session = Arc::new(Mutex::new(None::<Session>));
+        let connected = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicBool::new(false));
+        let rate = Arc::new(AtomicU64::new(0));
+        let (sh, se, co, cl, ra) = (shared.clone(), session.clone(), connected.clone(), closed.clone(), rate.clone());
+        std::thread::spawn(move || {
+            let mut tick = Instant::now();
+            while !cl.load(Ordering::SeqCst) {
+                if tick.elapsed() >= Duration::from_secs(1) {
+                    ra.store(sh.updates.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+                    tick = Instant::now();
+                }
+                let gone = sh.disabled.lock().unwrap().is_some_and(|t| t.elapsed() >= DISABLE_GRACE);
+                if gone {
+                    sh.blank();
+                }
+                let up = se.lock().unwrap().as_ref().map(Session::alive);
+                match up {
+                    Some(true) => {}
+                    Some(false) => {
+                        *se.lock().unwrap() = None;
+                        co.store(false, Ordering::SeqCst);
+                        *sh.disabled.lock().unwrap() = None;
+                        *sh.dmabuf.lock().unwrap() = None;
+                        sh.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
+                        *sh.pixels.lock().unwrap() = Pixels::default();
+                        *sh.cursor.lock().unwrap() = None;
+                        sh.cursor_serial.fetch_add(1, Ordering::SeqCst);
+                        sh.changed();
+                    }
+                    None => {
+                        if let Some(e) = find() {
+                            if let Ok(s) = Session::open(&e, head, sh.clone(), dmabuf) {
+                                *se.lock().unwrap() = Some(s);
+                                co.store(true, Ordering::SeqCst);
+                                sh.changed();
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            *se.lock().unwrap() = None;
+        });
+        Screen {
+            shared,
+            session,
+            connected,
+            closed,
+            buttons: Mutex::new(0),
+            rate,
+            render_node,
+            #[cfg(target_os = "linux")]
+            readback: Mutex::new(None),
+        }
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+    pub fn generation(&self) -> u64 {
+        self.shared.generation.load(Ordering::SeqCst)
+    }
+    pub fn connected(&self) -> bool {
+        self.connected.load(Ordering::SeqCst)
+    }
+    /// changes of the picture in the last second
+    pub fn rate(&self) -> u64 {
+        self.rate.load(Ordering::Relaxed)
+    }
+    /// `f` is called (on another thread) after every change of the picture
+    pub fn on_change(&self, f: impl Fn() + Send + 'static) {
+        *self.shared.notify.lock().unwrap() = Some(Box::new(f));
+    }
+    pub fn size(&self) -> (usize, usize) {
+        if let Some(d) = self.shared.dmabuf.lock().unwrap().as_ref() {
+            return (d.width as usize, d.height as usize);
+        }
+        let p = self.shared.pixels.lock().unwrap();
+        (p.width, p.height)
+    }
+    /// the pixels into `to` (width * height * 4 bytes, blue, green, red, nothing); false without a picture (or `to`
+    /// too small). A dma-buf is read back for it with the graphics card.
+    pub fn copy(&self, to: &mut [u8]) -> bool {
+        #[cfg(target_os = "linux")]
+        if let (serial, Some(d)) = self.dmabuf() {
+            let need = d.width as usize * d.height as usize * 4;
+            if to.len() < need {
+                return false;
+            }
+            let mut r = self.readback.lock().unwrap();
+            let px = r.get_or_insert_with(|| Readback::start(self.render_node.clone())).read(d, serial);
+            return match px {
+                Some(px) if px.len() == need => {
+                    to[..need].copy_from_slice(&px);
+                    true
+                }
+                _ => false,
+            };
+        }
+        let p = self.shared.pixels.lock().unwrap();
+        if p.data.is_empty() || to.len() < p.data.len() {
+            return false;
+        }
+        to[..p.data.len()].copy_from_slice(&p.data);
+        true
+    }
+    /// the dma-buf now, with the serial it came with (a new serial: import it again)
+    pub fn dmabuf(&self) -> (u64, Option<Arc<DmaBuf>>) {
+        let d = self.shared.dmabuf.lock().unwrap().clone();
+        (self.shared.dmabuf_serial.load(Ordering::SeqCst), d)
+    }
+
+    /// The guest's pointer picture with its serial (a new serial: a new picture), and whether the guest shows it.
+    /// None: the guest gave none (it draws its pointer into the picture).
+    pub fn cursor(&self) -> (u64, Option<Arc<Cursor>>, bool) {
+        let c = self.shared.cursor.lock().unwrap().clone();
+        (self.shared.cursor_serial.load(Ordering::SeqCst), c, !self.shared.cursor_hidden.load(Ordering::SeqCst))
+    }
+
+    /// The pointer at the display's pixel x, y with these buttons held (`rfb::LEFT` ...).
+    pub fn pointer(&self, x: i32, y: i32, buttons: u8) {
+        let g = self.session.lock().unwrap();
+        let Some(s) = g.as_ref() else { return };
+        if s.absolute {
+            let _ = s.mouse.set_abs_position(x.max(0) as u32, y.max(0) as u32);
+        }
+        let mut held = self.buttons.lock().unwrap();
+        for (bit, b) in [(crate::rfb::LEFT, BUTTON_LEFT), (crate::rfb::MIDDLE, BUTTON_MIDDLE), (crate::rfb::RIGHT, BUTTON_RIGHT)] {
+            if buttons & bit != *held & bit {
+                let _ = if buttons & bit != 0 { s.mouse.press(b) } else { s.mouse.release(b) };
+            }
+        }
+        *held = buttons;
+    }
+    /// `steps` notches of the wheel (up: more than 0) at x, y
+    pub fn wheel(&self, x: i32, y: i32, steps: i32) {
+        let g = self.session.lock().unwrap();
+        let Some(s) = g.as_ref() else { return };
+        if s.absolute {
+            let _ = s.mouse.set_abs_position(x.max(0) as u32, y.max(0) as u32);
+        }
+        let b = if steps > 0 { WHEEL_UP } else { WHEEL_DOWN };
+        for _ in 0..steps.unsigned_abs().min(20) {
+            let _ = s.mouse.press(b);
+            let _ = s.mouse.release(b);
+        }
+    }
+    /// A key by QEMU's number for it (the PC scancode, 0xe0 xx as 0x80 | xx); false when there is no display.
+    pub fn key_code(&self, code: u32, down: bool) -> bool {
+        let g = self.session.lock().unwrap();
+        let Some(s) = g.as_ref() else { return false };
+        if down { s.keyboard.press(code) } else { s.keyboard.release(code) }.is_ok()
+    }
+
+    /// A key by Linux's number for it; false when it has no PC scancode or there is no display.
+    pub fn key(&self, evdev: u32, down: bool) -> bool {
+        let Some(code) = evdev_to_scancode(evdev) else { return false };
+        let g = self.session.lock().unwrap();
+        let Some(s) = g.as_ref() else { return false };
+        if down { s.keyboard.press(code) } else { s.keyboard.release(code) }.is_ok()
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
