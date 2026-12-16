@@ -25,6 +25,14 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
   emulated Wi-Fi card, sound, a shared folder (virtio-fs), vsock, pvpanic and what happens on a kernel panic, QEMU's
   gdb stub, extra QEMU arguments. What a setting needs inside the guest is done by Anthem after each start (the
   shared folder mounted, vsock's buffer set): `status` shows it under "guest".
+- **The screen** (`screen=native`, the default for every machine that has not set `screen=vnc`): QEMU shows the
+  machine on its D-Bus display, and Anthem's window takes the picture straight from it - with `gpu=virtio-3d` as the
+  graphics card's own buffer (a dma-buf drawn as a texture, nothing copied by the processor, and a guest's full-screen
+  program scanned out directly); with `gpu=std` and `gpu=virtio` as pixels QEMU shares with the window. The machine's
+  VNC sockets stay for everything else (viewers, scripts, `anthem screenshot`'s fallback): QEMU's own VNC beside the
+  D-Bus display, or with `gpu=virtio-3d` served by the machine's run from the same display. `screen=vnc`, a QEMU
+  without the D-Bus display, or `qemu_window=on` show it over VNC as before; the run's log says which and why
+  (`screen: ...`). Measured and seen: [docs/gpu-3d.md](docs/gpu-3d.md#the-screen).
 - **A laptop** (`laptop=on`, seen on 2026-12-15): a battery, a power adapter, a lid, a sleep button, a screen whose
   brightness macOS sets and a touchpad, changed while the machine runs from its Laptop page or with `anthem laptop`.
   See "A laptop" below for what macOS does with them.
@@ -57,7 +65,8 @@ relative mouse and the pointer is grabbed.
 
 - **The window** (`gui/`, Qt 6 Widgets): the machines on the left; the chosen one's Overview, Screen (the live
   display, with keyboard and mouse), Laptop (for one with `laptop=on`), Settings (made from the same catalogue as `anthem settings`) and Logs; a window
-  per machine; a New machine dialog. Seen on X11; not tried on Wayland. The wheel does not scroll in the guest yet.
+  per machine; a New machine dialog. Seen on X11, and (the screen as a GL view, since the D-Bus display) on Wayland
+  with KDE Plasma at a fractional scale. The wheel does not scroll in the guest yet.
   Set-up has a page of its own there: the steps with their times, a progress bar with an estimate, what the steps
   say, each licence to read with the agreement to type, stop and go on. It runs as a job that goes on when the
   window is closed. Seen with recorded runs played back; not yet with a real one.
