@@ -168,9 +168,8 @@ impl Ctx {
     fn m27aot(&self) -> PathBuf {
         self.target.join("aot/release/m27aot")
     }
-    /// The recompiler's backend, as Anathema's beta1 builds: Cranelift for program code, clang for the glue, vector
-    /// registers in memory, where the checkout's m27aot has the Cranelift backend (its cargo feature); else its C
-    /// backend, as before. ANTHEM_AOT_BACKEND=c goes back to the C backend.
+    /// The recompiler's backend: Cranelift for program code, clang for the glue, m27aot's default vector mode, where
+    /// the checkout's m27aot has the Cranelift backend (its cargo feature); else its C backend, as before. ANTHEM_AOT_BACKEND=c goes back to the C backend.
     fn cranelift(&self) -> bool {
         std::env::var("ANTHEM_AOT_BACKEND").as_deref() != Ok("c") && self.checkout().is_ok_and(has_cranelift)
     }
@@ -230,7 +229,8 @@ impl Ctx {
             // window unless this is set, with a password only the work folder has (older ones do not look at it)
             .env("M27_AUTOLOGIN", "1");
         // the backend for pipelines that choose it (AOT_*, config.sh) and for those that do not (M27AOT_*, read by
-        // m27aot itself). The glue through clang: Cranelift's own glue crashed launchd at boot (Anathema, 2026-12-16)
+        // m27aot itself). The glue through clang: Cranelift's own glue crashed launchd at boot (Anathema, 2026-12-16).
+        // M27AOT_CL_VMEM never reaches a step: with it the Dock ran but was never drawn, and m27aot refuses it
         let cl = self.cranelift();
         for k in [
             "AOT_BACKEND",
@@ -245,12 +245,7 @@ impl Ctx {
             cmd.env_remove(k);
         }
         if cl {
-            cmd.env("AOT_BACKEND", "cranelift")
-                .env("AOT_GLUE", "clang")
-                .env("AOT_VREGS", "memory")
-                .env("M27AOT_BACKEND", "cranelift")
-                .env("M27AOT_CL_CGLUE", "1")
-                .env("M27AOT_CL_VMEM", "1");
+            cmd.env("AOT_BACKEND", "cranelift").env("AOT_GLUE", "clang").env("M27AOT_BACKEND", "cranelift").env("M27AOT_CL_CGLUE", "1");
         } else {
             cmd.env("AOT_BACKEND", "c").env("M27AOT_BACKEND", "c");
         }
@@ -657,7 +652,7 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
             run(c, id, &mut cmd, say)?;
             let have = backends(&c.m27aot());
             say(
-                &json!({"kind": "line", "id": id, "text": format!("The recompiler's backends: {}; translating with {}", if have.is_empty() { "c (it does not list them)".to_string() } else { have.join(", ") }, if c.cranelift() { "Cranelift (glue through clang, vector registers in memory)" } else { "C" })}),
+                &json!({"kind": "line", "id": id, "text": format!("The recompiler's backends: {}; translating with {}", if have.is_empty() { "c (it does not list them)".to_string() } else { have.join(", ") }, if c.cranelift() { "Cranelift (glue through clang)" } else { "C" })}),
             );
             Ok(())
         }
