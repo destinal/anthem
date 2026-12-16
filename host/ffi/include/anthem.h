@@ -72,6 +72,22 @@ int anthem_screen_copy(const anthem_screen *s, uint8_t *to, uint64_t cap);
 void anthem_screen_pointer(const anthem_screen *s, int x, int y, int buttons);
 void anthem_screen_wheel(const anthem_screen *s, int x, int y, int steps);
 int anthem_screen_key(const anthem_screen *s, int evdev, int keysym, int down);
+/* The D-Bus display (screen=native): the picture is a dma-buf the window imports (EGL) and draws. */
+typedef struct anthem_dmabuf {
+    int fd;              /* a new descriptor for the caller, who closes it */
+    uint32_t width, height, stride, fourcc;
+    uint64_t modifier;
+    int y0_top;          /* 0: upside down (GL's row order) */
+    uint64_t serial;     /* goes up with every new buffer */
+} anthem_dmabuf;
+int anthem_screen_native(const anthem_screen *s);
+int anthem_screen_dmabuf(const anthem_screen *s, uint64_t have, anthem_dmabuf *out);
+void anthem_screen_notify(const anthem_screen *s, void (*notify)(void *), void *context);
+int anthem_screen_rate(const anthem_screen *s);
+/* The guest's own pointer picture (D-Bus display, hardware cursor): its serial, 0 when there is none; the picture
+   (width * height * 4 bytes, blue green red alpha) is copied into `to` when cap is enough (to may be NULL). */
+uint64_t anthem_screen_cursor(const anthem_screen *s, int *width, int *height, int *hot_x, int *hot_y, int *visible,
+                              uint8_t *to, uint64_t cap);
 
 /* ---- terminals, adb, files ---- */
 

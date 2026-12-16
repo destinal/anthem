@@ -1111,6 +1111,11 @@ static bool endLauncher(qint64 pid, QLockFile *only, bool force)
 
 int main(int argc, char **argv)
 {
+#ifdef Q_OS_LINUX
+    // GL through EGL on X11 too (Wayland's is EGL already): the screen draws a machine's dma-buf with EGL's import
+    if (qEnvironmentVariableIsEmpty("QT_XCB_GL_INTEGRATION"))
+        qputenv("QT_XCB_GL_INTEGRATION", "xcb_egl");
+#endif
     QApplication app(argc, argv);
     QApplication::setApplicationName("anthem");
     QApplication::setOrganizationName("anthem");

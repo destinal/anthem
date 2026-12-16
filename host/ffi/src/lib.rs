@@ -332,8 +332,26 @@ pub unsafe extern "C" fn anthem_laptop_touch_json(id: *const c_char, fingers_jso
 
 // ---- the screen
 
+/// A machine's display, by whichever way its QEMU shows it: the D-Bus display (screen=native: the picture as a
+/// dma-buf, drawn by the window with the graphics card) or VNC (pixels). Both clients wait for their machine; each
+/// one takes the display only when the machine's run offers its way (display-qmp.sock for D-Bus).
 #[allow(non_camel_case_types)]
-pub struct anthem_screen(rfb::Screen);
+pub struct anthem_screen {
+    vnc: rfb::Screen,
+    #[cfg(unix)]
+    native: anthem_core::dbusdisplay::Screen,
+}
+
+impl anthem_screen {
+    #[cfg(unix)]
+    fn native_up(&self) -> bool {
+        self.native.connected()
+    }
+    #[cfg(not(unix))]
+    fn native_up(&self) -> bool {
+        false
+    }
+}
 
 /// The machine's display number `display` (0: the first), watched from now on; while the machine
 /// is off it keeps trying.
@@ -345,7 +363,30 @@ pub struct anthem_screen(rfb::Screen);
 pub unsafe extern "C" fn anthem_screen_open(id: *const c_char, display: c_int) -> *mut anthem_screen {
     let id = text(id);
     let name = if display <= 0 { "vnc".to_string() } else { format!("vnc-{display}") };
-    Box::into_raw(Box::new(anthem_screen(rfb::Screen::open(move || Machine::open(&id).ok()?.endpoints().find(&name)))))
+    let vid = id.clone();
+    // (a machine on the D-Bus display has VNC sockets too, served by its run for other clients: not this window's)
+    let vnc = rfb::Screen::open(move || {
+        let e = Machine::open(&vid).ok()?.endpoints();
+        if e.find("display-qmp").is_some() {
+            return None;
+        }
+        e.find(&name)
+    });
+    #[cfg(unix)]
+    let native = {
+        let node = Machine::open(&id).ok().and_then(|m| anthem_core::dbusdisplay::render_node(&m));
+        anthem_core::dbusdisplay::Screen::open(
+            move || Machine::open(&id).ok()?.endpoints().find("display-qmp"),
+            display.max(0) as u32,
+            true,
+            node,
+        )
+    };
+    Box::into_raw(Box::new(anthem_screen {
+        vnc,
+        #[cfg(unix)]
+        native,
+    }))
 }
 
 /// # Safety
@@ -356,16 +397,23 @@ pub unsafe extern "C" fn anthem_screen_open(id: *const c_char, display: c_int) -
 pub unsafe extern "C" fn anthem_screen_close(s: *mut anthem_screen) {
     if !s.is_null() {
         let s = Box::from_raw(s);
-        s.0.close();
+        s.vnc.close();
+        #[cfg(unix)]
+        s.native.close();
     }
 }
 
+/// Goes up with every change of the picture (by either way).
+///
 /// # Safety
 ///
 /// `s` is a handle from `anthem_screen_open` that has not been closed.
 #[no_mangle]
 pub unsafe extern "C" fn anthem_screen_generation(s: *const anthem_screen) -> u64 {
-    (*s).0.generation()
+    #[cfg(unix)]
+    return (*s).vnc.generation().wrapping_add((*s).native.generation());
+    #[cfg(not(unix))]
+    (*s).vnc.generation()
 }
 
 /// # Safety
@@ -373,7 +421,160 @@ pub unsafe extern "C" fn anthem_screen_generation(s: *const anthem_screen) -> u6
 /// `s` is a handle from `anthem_screen_open` that has not been closed.
 #[no_mangle]
 pub unsafe extern "C" fn anthem_screen_connected(s: *const anthem_screen) -> c_int {
-    (*s).0.connected() as c_int
+    ((*s).vnc.connected() || (*s).native_up()) as c_int
+}
+
+/// 1: the display is the D-Bus one, and its picture a dma-buf (anthem_screen_dmabuf); 0: pixels (anthem_screen_copy),
+/// VNC's or the D-Bus display's without GL.
+///
+/// # Safety
+///
+/// `s` is a handle from `anthem_screen_open` that has not been closed.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_screen_native(s: *const anthem_screen) -> c_int {
+    #[cfg(unix)]
+    return ((*s).native_up() && (*s).native.dmabuf().1.is_some()) as c_int;
+    #[cfg(not(unix))]
+    0
+}
+
+/// The guest's own pointer picture (QEMU's D-Bus display, a guest that has a hardware cursor): returns its serial,
+/// 0 when there is none (the guest draws its pointer into the picture, or VNC). Fills the size, hot spot and
+/// whether the guest shows it, and copies the picture (width * height * 4 bytes: blue, green, red, alpha) into `to`
+/// when `cap` is enough (`to` may be NULL to ask the size first).
+///
+/// # Safety
+///
+/// `s` is a handle from `anthem_screen_open` that has not been closed; the int pointers are writable; `to` is NULL
+/// or has `cap` writable bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn anthem_screen_cursor(
+    s: *const anthem_screen,
+    width: *mut c_int,
+    height: *mut c_int,
+    hot_x: *mut c_int,
+    hot_y: *mut c_int,
+    visible: *mut c_int,
+    to: *mut u8,
+    cap: u64,
+) -> u64 {
+    #[cfg(unix)]
+    {
+        if !(*s).native_up() {
+            return 0;
+        }
+        let (serial, c, shown) = (*s).native.cursor();
+        let Some(c) = c else { return 0 };
+        *width = c.width as c_int;
+        *height = c.height as c_int;
+        *hot_x = c.hot_x;
+        *hot_y = c.hot_y;
+        *visible = shown as c_int;
+        let need = c.width as usize * c.height as usize * 4;
+        if !to.is_null() && cap as usize >= need {
+            std::ptr::copy_nonoverlapping(c.data.as_ptr(), to, need);
+        }
+        serial
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (s, width, height, hot_x, hot_y, visible, to, cap);
+        0
+    }
+}
+
+/// The picture's dma-buf (one plane), as QEMU's D-Bus display gave it.
+#[repr(C)]
+pub struct anthem_dmabuf {
+    /// a new descriptor for the caller (closed by it), or -1
+    pub fd: c_int,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    /// DRM fourcc
+    pub fourcc: u32,
+    pub modifier: u64,
+    /// 1: the first row is the top one; 0: upside down (GL's order)
+    pub y0_top: c_int,
+    /// goes up with every new buffer: a caller that has this serial's buffer imported keeps it
+    pub serial: u64,
+}
+
+/// The dma-buf now. Returns 1 and fills `out` (with a new descriptor) when there is one whose serial differs from
+/// `have`; 0 when there is none or it is the one with serial `have` (nothing is filled then).
+///
+/// # Safety
+///
+/// `s` is a handle from `anthem_screen_open` that has not been closed; `out` points to a writable anthem_dmabuf.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_screen_dmabuf(s: *const anthem_screen, have: u64, out: *mut anthem_dmabuf) -> c_int {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let (serial, d) = (*s).native.dmabuf();
+        let Some(d) = d else { return 0 };
+        if serial == have {
+            return 0;
+        }
+        let fd = libc::dup(d.fd.as_raw_fd());
+        if fd < 0 {
+            return 0;
+        }
+        *out = anthem_dmabuf {
+            fd,
+            width: d.width,
+            height: d.height,
+            stride: d.stride,
+            fourcc: d.fourcc,
+            modifier: d.modifier,
+            y0_top: d.y0_top as c_int,
+            serial,
+        };
+        1
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (s, have, out);
+        0
+    }
+}
+
+/// `notify(context)` is called (from another thread) after every change of the D-Bus display's picture, so the
+/// window can repaint at once instead of looking every so often. NULL: no more calls.
+///
+/// # Safety
+///
+/// `s` is a handle from `anthem_screen_open` that has not been closed; `notify` stays callable with `context` until
+/// it is replaced or the screen closed.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_screen_notify(s: *const anthem_screen, notify: Option<extern "C" fn(*mut c_void)>, context: *mut c_void) {
+    #[cfg(unix)]
+    {
+        let ctx = context as usize;
+        match notify {
+            Some(f) => (*s).native.on_change(move || f(ctx as *mut c_void)),
+            None => (*s).native.on_change(|| {}),
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (s, notify, context);
+}
+
+/// Changes of the picture the D-Bus display made in the last second (its frame rate); 0 on VNC.
+///
+/// # Safety
+///
+/// `s` is a handle from `anthem_screen_open` that has not been closed.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_screen_rate(s: *const anthem_screen) -> c_int {
+    #[cfg(unix)]
+    return (*s).native.rate() as c_int;
+    #[cfg(not(unix))]
+    {
+        let _ = s;
+        0
+    }
 }
 
 /// # Safety
@@ -382,12 +583,15 @@ pub unsafe extern "C" fn anthem_screen_connected(s: *const anthem_screen) -> c_i
 /// to writable ints.
 #[no_mangle]
 pub unsafe extern "C" fn anthem_screen_size(s: *const anthem_screen, width: *mut c_int, height: *mut c_int) {
-    let (w, h) = (*s).0.size();
+    #[cfg(unix)]
+    let (w, h) = if (*s).native_up() { (*s).native.size() } else { (*s).vnc.size() };
+    #[cfg(not(unix))]
+    let (w, h) = (*s).vnc.size();
     *width = w as c_int;
     *height = h as c_int;
 }
 
-/// The picture, 4 bytes a pixel (blue, green, red, nothing); 0 when `cap` is too small.
+/// The picture, 4 bytes a pixel (blue, green, red, nothing); 0 when `cap` is too small, or the picture is a dma-buf.
 ///
 /// # Safety
 ///
@@ -395,7 +599,12 @@ pub unsafe extern "C" fn anthem_screen_size(s: *const anthem_screen, width: *mut
 /// writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn anthem_screen_copy(s: *const anthem_screen, to: *mut u8, cap: u64) -> c_int {
-    (*s).0.copy(std::slice::from_raw_parts_mut(to, cap as usize)) as c_int
+    let to = std::slice::from_raw_parts_mut(to, cap as usize);
+    #[cfg(unix)]
+    if (*s).native_up() {
+        return (*s).native.copy(to) as c_int;
+    }
+    (*s).vnc.copy(to) as c_int
 }
 
 /// The pointer at x, y in the picture's pixels; buttons: 1 left, 2 middle, 4 right, added.
@@ -405,7 +614,11 @@ pub unsafe extern "C" fn anthem_screen_copy(s: *const anthem_screen, to: *mut u8
 /// `s` is a handle from `anthem_screen_open` that has not been closed.
 #[no_mangle]
 pub unsafe extern "C" fn anthem_screen_pointer(s: *const anthem_screen, x: c_int, y: c_int, buttons: c_int) {
-    (*s).0.pointer(x, y, buttons as u8);
+    #[cfg(unix)]
+    if (*s).native_up() {
+        return (*s).native.pointer(x, y, buttons as u8);
+    }
+    (*s).vnc.pointer(x, y, buttons as u8);
 }
 
 /// # Safety
@@ -413,7 +626,11 @@ pub unsafe extern "C" fn anthem_screen_pointer(s: *const anthem_screen, x: c_int
 /// `s` is a handle from `anthem_screen_open` that has not been closed.
 #[no_mangle]
 pub unsafe extern "C" fn anthem_screen_wheel(s: *const anthem_screen, x: c_int, y: c_int, steps: c_int) {
-    (*s).0.wheel(x, y, steps);
+    #[cfg(unix)]
+    if (*s).native_up() {
+        return (*s).native.wheel(x, y, steps);
+    }
+    (*s).vnc.wheel(x, y, steps);
 }
 
 /// A key pressed (down != 0) or let go. evdev: the key's number as Linux names keys (Qt's
@@ -425,7 +642,11 @@ pub unsafe extern "C" fn anthem_screen_wheel(s: *const anthem_screen, x: c_int, 
 /// `s` is a handle from `anthem_screen_open` that has not been closed.
 #[no_mangle]
 pub unsafe extern "C" fn anthem_screen_key(s: *const anthem_screen, evdev: c_int, keysym: c_int, down: c_int) -> c_int {
-    (*s).0.key(evdev.max(0) as u32, keysym.max(0) as u32, down != 0) as c_int
+    #[cfg(unix)]
+    if (*s).native_up() {
+        return (*s).native.key(evdev.max(0) as u32, down != 0) as c_int;
+    }
+    (*s).vnc.key(evdev.max(0) as u32, keysym.max(0) as u32, down != 0) as c_int
 }
 
 // ---- this computer, the engine, set-up

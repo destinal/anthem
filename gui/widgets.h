@@ -12,6 +12,23 @@
 #include <functional>
 #include "anthem.h"
 #include "env.h"
+#include <QOpenGLWidget>
+#include <QOpenGLFunctions>
+#include <QOpenGLShaderProgram>
+#include <atomic>
+// the D-Bus display's picture as a dma-buf, imported into GL as it is (Linux with EGL; elsewhere the picture is pixels)
+#if defined(Q_OS_LINUX) && __has_include(<EGL/egl.h>)
+#define ANTHEM_DMABUF 1
+#define EGL_NO_X11
+#define MESA_EGL_NO_X11_HEADERS
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#endif
+#ifndef GL_TEXTURE_EXTERNAL_OES
+#define GL_TEXTURE_EXTERNAL_OES 0x8D65
+#endif
 
 inline QJsonObject take(char *s)
 {
@@ -264,13 +281,24 @@ public:
 // keyboard back. Keys are sent as the keys they are (the number Linux has for the key), so the
 // guest's own keyboard layout decides what they type; the Super key is the guest's Command key.
 // Whatever is held when the focus goes - keys, buttons - is let go in the guest.
-class ScreenView : public QWidget
+//
+// A machine on QEMU's D-Bus display (screen=native) gives its picture as a dma-buf in the graphics card's memory:
+// it is imported as a GL texture (EGL_EXT_image_dma_buf_import) and drawn as it is, repainted when QEMU says it
+// changed - no copy through the processor. Over VNC the picture is pixels, drawn as an image.
+class ScreenView : public QOpenGLWidget, protected QOpenGLFunctions
 {
 public:
     // display: 0 the machine's first, 1 its second ... (the place in its status's run.displays)
-    explicit ScreenView(const QString &id, int display = 0, QWidget *parent = nullptr) : QWidget(parent)
+    explicit ScreenView(const QString &id, int display = 0, QWidget *parent = nullptr) : QOpenGLWidget(parent)
     {
         screen = anthem_screen_open(id.toUtf8().constData(), display);
+        stats = envSet("SCREEN_STATS");     // (ANTHEM_SCREEN_STATS: frames drawn a second and their cost, on standard error)
+        // a new frame of the D-Bus display: drawn at once (from QEMU's thread: one repaint queued at a time)
+        anthem_screen_notify(screen, [](void *v) {
+            auto *self = static_cast<ScreenView *>(v);
+            if (!self->framePending.exchange(true))
+                QMetaObject::invokeMethod(self, [self] { self->framePending = false; self->refresh(); }, Qt::QueuedConnection);
+        }, this);
         setMinimumSize(160, 120);
         setFocusPolicy(Qt::ClickFocus);     // (not by Tab, nor at the window's start: it keeps the keys it gets)
         setMouseTracking(true);
@@ -282,7 +310,11 @@ public:
     }
     ~ScreenView() override
     {
+        anthem_screen_notify(screen, nullptr, nullptr);     // (waits for a call under way)
         letGo();
+        makeCurrent();
+        dropAll();
+        doneCurrent();
         anthem_screen_close(screen);
     }
 
@@ -297,7 +329,7 @@ public:
     void setZoom(double z)
     {
         zoom = z;
-        setMinimumSize(z > 0 && !img.isNull() ? img.size() * z : QSize(160, 120));
+        setMinimumSize(z > 0 && live() ? pic * z : QSize(160, 120));
         updateGeometry();
         update();
     }
@@ -325,9 +357,18 @@ public:
         return r.topLeft() + QPointF(x * r.width(), y * r.height());
     }
     bool connected() const { return anthem_screen_connected(screen); }
-    bool live() const { return !img.isNull(); }
-    QImage image() const { return img.copy(); }
-    QSize screenSize() const { return img.isNull() ? fallback : img.size(); }
+    bool live() const { return !pic.isEmpty(); }
+    // the guest's picture as it is (a dma-buf is read back for it)
+    QImage image() const
+    {
+        if (!onGpu())
+            return img.copy();
+        QImage i(pic, QImage::Format_RGB32);
+        return anthem_screen_copy(screen, i.bits(), quint64(i.sizeInBytes())) ? i : QImage();
+    }
+    QSize screenSize() const { return live() ? pic : fallback; }
+    // the picture comes as a dma-buf and is drawn by the graphics card
+    bool onGpu() const { return native && !glFailed; }
     // the keys go to the guest now
     bool hasKeyboard() const { return hasFocus(); }
     void takeKeyboard() { setFocus(Qt::OtherFocusReason); }
@@ -398,7 +439,10 @@ public:
         } else if (what == "unfocus") {
             clearFocus();
         } else if (what == "save") {
-            img.save(arg);
+            image().save(arg);
+        } else if (what == "drawn") {
+            // what the view drew, as drawn (a window's grab() of a GL child is garbled at fractional scales)
+            grabFramebuffer().save(arg);
         }
     }
 
@@ -412,22 +456,32 @@ protected:
         int w = 0, h = 0;
         anthem_screen_size(screen, &w, &h);
         if (!connected() || w <= 0 || h <= 0) {
-            if (!img.isNull()) {
+            if (live()) {
                 letGo();
                 img = QImage();
+                pic = QSize();
                 unsetCursor();
                 update();
             }
             return;
         }
-        const bool resized = img.size() != QSize(w, h);
-        if (resized)
-            img = QImage(w, h, QImage::Format_RGB32);
-        anthem_screen_copy(screen, img.bits(), quint64(img.sizeInBytes()));
+        native = anthem_screen_native(screen);
+        takeCursor();
+        const bool resized = pic != QSize(w, h);
+        pic = QSize(w, h);
+        if (onGpu()) {
+            if (!texUnreadable)
+                img = QImage();     // (drawn from the dma-buf: paintGL)
+        } else {
+            // pixels: VNC's, or the dma-buf read back where it cannot be drawn here (see glFailed)
+            if (img.size() != pic)
+                img = QImage(w, h, QImage::Format_RGB32);
+            anthem_screen_copy(screen, img.bits(), quint64(img.sizeInBytes()));
+        }
         if (resized) {
-            fallback = img.size();      // (the picture's place keeps its shape when the machine goes off)
+            fallback = pic;     // (the picture's place keeps its shape when the machine goes off)
             if (zoom > 0)
-                setMinimumSize(img.size() * zoom);
+                setMinimumSize(pic * zoom);
             updateGeometry();
             if (onResize)
                 onResize();
@@ -445,15 +499,28 @@ protected:
         return QRectF(QPointF((width() - s.width()) / 2, (height() - s.height()) / 2), s);
     }
 
-    void paintEvent(QPaintEvent *) override
+    void initializeGL() override
     {
+        initializeOpenGLFunctions();
+        // (a new context when the view moves to another window: the texture goes with the old one)
+        connect(context(), &QOpenGLContext::aboutToBeDestroyed, this, [this] {
+            makeCurrent();
+            dropAll();
+            doneCurrent();
+        });
+    }
+
+    void paintGL() override
+    {
+        QElapsedTimer took;
+        took.start();
         QPainter p(this);
         // around the screen: dark, or a shade under the window's colour in a light set (the screen itself is as
         // the guest draws it, black while off)
         const QColor around = palette().color(QPalette::Window);
         p.fillRect(rect(), around.lightness() < 128 ? QColor(24, 24, 26) : around.darker(108));
         const QRectF r = target();
-        if (img.isNull()) {
+        if (!live()) {
             p.fillRect(r, Qt::black);
             p.setPen(QColor(150, 150, 155));
             // (within what is in view of the picture's place: the window may show less than all of it)
@@ -462,9 +529,17 @@ protected:
             return;
         }
         // whole multiples stay crisp; anything else is smoothed
-        const double f = r.width() / img.width();
-        p.setRenderHint(QPainter::SmoothPixmapTransform, qAbs(f - qRound(f)) > 0.01);
-        p.drawImage(r, img);
+        const double f = r.width() / pic.width();
+        const bool smooth = qAbs(f - qRound(f)) > 0.01;
+        if (onGpu() && !drawDmabuf(p, r, smooth)) {
+            // (no import here - no EGL, or the driver refused this buffer: pixels from now on, read back for us)
+            glFailed = true;
+            generation = ~quint64(0);
+            QTimer::singleShot(0, this, [this] { refresh(); });
+        }
+
+        if (!onGpu())
+            drawPixels(p, r, smooth);
         if (shut) {
             p.fillRect(r, QColor(0, 0, 0, 190));
             p.setPen(QColor(200, 200, 205));
@@ -476,6 +551,304 @@ protected:
             p.setClipRegion(QRegion(rect()) - QRegion(r.toAlignedRect()));
             p.drawRect(r.adjusted(-1, -1, 1, 1));
         }
+        p.end();
+        if (stats) {
+            drawn++;
+            drawNs += took.nsecsElapsed();
+            if (!statsClock.isValid())
+                statsClock.start();
+            if (statsClock.elapsed() >= 1000) {
+                fprintf(stderr, "screen: %s, %d frames drawn in %.1f s (%.2f ms each), %d frames from the display\n",
+                        onGpu() ? "dma-buf" : "pixels", drawn, statsClock.elapsed() / 1000.0, drawn ? drawNs / 1e6 / drawn : 0.0,
+                        anthem_screen_rate(screen));
+                drawn = 0;
+                drawNs = 0;
+                statsClock.restart();
+            }
+        }
+    }
+
+    // The dma-buf as a texture over r (QEMU's new buffer imported first); false where it cannot be.
+    bool drawDmabuf(QPainter &p, const QRectF &r, bool smooth)
+    {
+#ifdef ANTHEM_DMABUF
+        p.beginNativePainting();
+        anthem_dmabuf d;
+        if (anthem_screen_dmabuf(screen, texSerial, &d)) {
+            dropTexture();
+            const bool ok = importDmabuf(d);
+            ::close(d.fd);      // (EGL holds the buffer itself)
+            texSerial = d.serial;
+            if (!ok) {
+                p.endNativePainting();
+                return false;
+            }
+        }
+        bool ok = true;
+        if (texUnreadable && !texExternal) {
+            // the buffer's pixels (glread.rs reads them back), into a texture of our own
+            if (img.size() != pic)
+                img = QImage(pic, QImage::Format_RGB32);
+            if (anthem_screen_copy(screen, img.bits(), quint64(img.sizeInBytes())))
+                ok = drawQuad(uploadPixels(), false, false, true, r, smooth);
+        } else if (tex) {
+            ok = drawQuad(tex, texExternal, texFlip, false, r, smooth);
+        }       // (else none yet: the next frame brings it)
+        p.endNativePainting();
+        return ok;
+#else
+        Q_UNUSED(p);
+        Q_UNUSED(r);
+        Q_UNUSED(smooth);
+        return false;
+#endif
+    }
+
+    // The picture's pixels (img: blue, green, red, nothing) drawn over r: as a texture of our own, swapped back in the
+    // shader. (Not QPainter::drawImage: Qt's GL painting takes RGB32's fourth byte for alpha, and it is 0 here.)
+    void drawPixels(QPainter &p, const QRectF &r, bool smooth)
+    {
+        p.beginNativePainting();
+        drawQuad(uploadPixels(), false, false, true, r, smooth);
+        p.endNativePainting();
+    }
+
+    // img into pixTex (with the view's context current, in native painting)
+    GLuint uploadPixels()
+    {
+        if (!pixTex)
+            glGenTextures(1, &pixTex);
+        glBindTexture(GL_TEXTURE_2D, pixTex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        if (pixSize != img.size()) {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.width(), img.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, img.constBits());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            pixSize = img.size();
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.width(), img.height(), GL_RGBA, GL_UNSIGNED_BYTE, img.constBits());
+        }
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return pixTex;
+    }
+
+    // Texture t over r (in native painting). external: GL_TEXTURE_EXTERNAL_OES; flip: its first row is the bottom
+    // one; bgr: red and blue swapped (our own pixels). False where the shader cannot be made.
+    bool drawQuad(GLuint t, bool external, bool flip, bool bgr, const QRectF &r, bool smooth)
+    {
+        if (!program) {
+            program = new QOpenGLShaderProgram(this);
+            program->addShaderFromSourceCode(QOpenGLShader::Vertex,
+                "attribute vec2 pos; attribute vec2 uv; varying vec2 v;\n"
+                "void main() { v = uv; gl_Position = vec4(pos, 0.0, 1.0); }\n");
+            program->addShaderFromSourceCode(QOpenGLShader::Fragment,
+                "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
+                "uniform sampler2D tex; uniform float bgr; varying vec2 v;\n"
+                "void main() { vec4 c = texture2D(tex, v); gl_FragColor = vec4(mix(c.rgb, c.bgr, bgr), 1.0); }\n");
+            program->bindAttributeLocation("pos", 0);
+            program->bindAttributeLocation("uv", 1);
+            program->link();
+        }
+        QOpenGLShaderProgram *prog = external ? oesProgram : program;
+        if (!prog || !prog->isLinked())
+            return false;
+        // the widget's rectangle in GL's coordinates (-1 to 1, up), and which way up the buffer is: seen on QEMU's
+        // virgl scanouts, y0_top set and the buffer's first row the picture's bottom one (glread.rs says the same)
+        const float x0 = float(2 * r.left() / width() - 1), x1 = float(2 * r.right() / width() - 1);
+        const float y0 = float(1 - 2 * r.top() / height()), y1 = float(1 - 2 * r.bottom() / height());
+        const float top = flip ? 1.f : 0.f, bottom = flip ? 0.f : 1.f;
+        const GLfloat pos[] = {x0, y0, x1, y0, x0, y1, x1, y1};
+        const GLfloat uv[] = {0, top, 1, top, 0, bottom, 1, bottom};
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        const GLenum kind = external ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
+        prog->bind();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(kind, t);
+        const GLint filter = smooth ? GL_LINEAR : GL_NEAREST;
+        glTexParameteri(kind, GL_TEXTURE_MIN_FILTER, filter);
+        glTexParameteri(kind, GL_TEXTURE_MAG_FILTER, filter);
+        prog->setUniformValue("tex", 0);
+        if (!external)
+            prog->setUniformValue("bgr", bgr ? 1.f : 0.f);
+        prog->enableAttributeArray(0);
+        prog->enableAttributeArray(1);
+        prog->setAttributeArray(0, GL_FLOAT, pos, 2);
+        prog->setAttributeArray(1, GL_FLOAT, uv, 2);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        prog->disableAttributeArray(0);
+        prog->disableAttributeArray(1);
+        prog->release();
+        glBindTexture(kind, 0);
+        return true;
+    }
+
+#ifdef ANTHEM_DMABUF
+    // a buffer imported (EGL) and made a texture
+    struct Imported {
+        quint64 dev, ino;               // the dma-buf
+        quint32 width, height, stride, fourcc;
+        quint64 modifier;
+        EGLImageKHR image;
+        GLuint tex;
+        bool external, unreadable;
+    };
+
+    bool importDmabuf(const anthem_dmabuf &d)
+    {
+        auto *egl = context()->nativeInterface<QNativeInterface::QEGLContext>();
+        auto create = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(context()->getProcAddress("eglCreateImageKHR"));
+        auto target = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(context()->getProcAddress("glEGLImageTargetTexture2DOES"));
+        if (!egl || !create || !target) {
+            fprintf(stderr, "screen: the window's GL has no EGL dma-buf import (%s): the picture is read back\n",
+                    !egl ? "not EGL" : "no eglCreateImageKHR or glEGLImageTargetTexture2DOES");
+            return false;
+        }
+        // the guest flips between a few buffers of its own (direct scanout): each one is imported once and kept, known
+        // by the dma-buf's identity (its inode: one per buffer, and not reused while the import holds it)
+        struct stat st = {};
+        fstat(d.fd, &st);
+        for (int i = 0; i < imports.size(); i++) {
+            const Imported &m = imports[i];
+            if (m.dev == st.st_dev && m.ino == st.st_ino && m.width == d.width && m.height == d.height && m.stride == d.stride
+                && m.fourcc == d.fourcc && m.modifier == d.modifier) {
+                imports.move(i, 0);
+                select(imports[0], d);
+                return true;
+            }
+        }
+        QList<EGLint> a = {EGL_WIDTH, EGLint(d.width), EGL_HEIGHT, EGLint(d.height), EGL_LINUX_DRM_FOURCC_EXT, EGLint(d.fourcc),
+                           EGL_DMA_BUF_PLANE0_FD_EXT, d.fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0, EGL_DMA_BUF_PLANE0_PITCH_EXT, EGLint(d.stride)};
+        if (d.modifier != 0x00ffffffffffffffULL)    // (DRM_FORMAT_MOD_INVALID: none said)
+            a << EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT << EGLint(d.modifier & 0xffffffff) << EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT << EGLint(d.modifier >> 32);
+        a << EGL_NONE;
+        eglDisplay = egl->display();
+        const EGLImageKHR eglImage = create(eglDisplay, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, a.constData());
+        if (eglImage == EGL_NO_IMAGE_KHR) {
+            fprintf(stderr, "screen: the dma-buf (%ux%u, fourcc %08x, modifier %llx) was not imported: the picture is read back\n",
+                    d.width, d.height, d.fourcc, (unsigned long long)d.modifier);
+            return false;
+        }
+        GLuint tex = 0;
+        bool texExternal = false;
+        // A driver may import a buffer it cannot read as a 2D texture: NVIDIA's, with a linear one such as the guest's
+        // own scanout buffer (a Vulkan program's, scanned out directly) - black when drawn. It cannot back a
+        // framebuffer then either, which is what is asked, once for each kind of buffer. Such a buffer is drawn as an
+        // external texture (GL_OES_EGL_image_external), which NVIDIA's driver reads; else from its pixels.
+        const QPair<quint32, quint64> kind(d.fourcc, d.modifier);
+        bool texUnreadable = unreadable.contains(kind);
+        if (!texUnreadable) {
+            glGenTextures(1, &tex);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            target(GL_TEXTURE_2D, eglImage);
+            GLuint fb = 0;
+            glGenFramebuffers(1, &fb);
+            glBindFramebuffer(GL_FRAMEBUFFER, fb);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            texUnreadable = glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE;
+            glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
+            glDeleteFramebuffers(1, &fb);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            if (texUnreadable) {
+                unreadable.insert(kind);
+                fprintf(stderr, "screen: dma-buf fourcc %08x modifier %llx cannot be read as a texture here: drawn as an external one\n",
+                        d.fourcc, (unsigned long long)d.modifier);
+            }
+        }
+        if (texUnreadable) {
+            while (glGetError() != GL_NO_ERROR) {}
+            GLuint t = 0;
+            glGenTextures(1, &t);
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, t);
+            target(GL_TEXTURE_EXTERNAL_OES, eglImage);
+            const GLenum e = glGetError();
+            glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+            if (e == GL_NO_ERROR && oesShader()) {
+                if (tex)
+                    glDeleteTextures(1, &tex);
+                tex = t;
+                texExternal = true;
+            } else {
+                glDeleteTextures(1, &t);
+                if (!saidPixels) {
+                    saidPixels = true;
+                    fprintf(stderr, "screen: no external textures here (GL error %#x): such buffers are drawn from their pixels\n", e);
+                }
+            }
+        }
+        if (trace || stats)
+            fprintf(stderr, "screen: dma-buf %ux%u fourcc %08x modifier %llx imported\n", d.width, d.height, d.fourcc, (unsigned long long)d.modifier);
+        imports.prepend(Imported{quint64(st.st_dev), quint64(st.st_ino), d.width, d.height, d.stride, d.fourcc, d.modifier, eglImage,
+                                 tex, texExternal, texUnreadable});
+        while (imports.size() > 8)
+            forget(imports.takeLast());
+        select(imports[0], d);
+        return true;
+    }
+
+    // the buffer drawn from now on
+    void select(const Imported &m, const anthem_dmabuf &d)
+    {
+        tex = m.tex;
+        texExternal = m.external;
+        texUnreadable = m.unreadable;
+        texFlip = d.y0_top;
+    }
+
+    void forget(const Imported &m)
+    {
+        if (m.tex)
+            glDeleteTextures(1, &m.tex);
+        if (auto destroy = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(context()->getProcAddress("eglDestroyImageKHR")))
+            destroy(eglDisplay, m.image);
+    }
+#endif
+
+    // the program that draws an external texture; false where the GL has none
+    bool oesShader()
+    {
+        if (oesProgram)
+            return oesProgram->isLinked();
+        oesProgram = new QOpenGLShaderProgram(this);
+        oesProgram->addShaderFromSourceCode(QOpenGLShader::Vertex,
+            "attribute vec2 pos; attribute vec2 uv; varying vec2 v;\n"
+            "void main() { v = uv; gl_Position = vec4(pos, 0.0, 1.0); }\n");
+        oesProgram->addShaderFromSourceCode(QOpenGLShader::Fragment,
+            "#extension GL_OES_EGL_image_external : require\n"
+            "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
+            "uniform samplerExternalOES tex; varying vec2 v;\n"
+            "void main() { gl_FragColor = vec4(texture2D(tex, v).rgb, 1.0); }\n");
+        oesProgram->bindAttributeLocation("pos", 0);
+        oesProgram->bindAttributeLocation("uv", 1);
+        return oesProgram->link();
+    }
+
+    // (with the view's context current)
+    void dropAll()
+    {
+        dropTexture();
+#ifdef ANTHEM_DMABUF
+        if (context())
+            for (const Imported &m : imports)
+                forget(m);
+        imports.clear();
+#endif
+        if (pixTex) {
+            glDeleteTextures(1, &pixTex);
+            pixTex = 0;
+            pixSize = QSize();
+        }
+    }
+    // no buffer drawn (the imports stay)
+    void dropTexture()
+    {
+        tex = 0;
+        texUnreadable = false;
+        texExternal = false;
+        texSerial = 0;
     }
 
     // ---- the pointer
@@ -484,9 +857,37 @@ protected:
     QPoint pixelAt(const QPointF &at) const
     {
         const QRectF r = target();
-        const int x = int(std::floor((at.x() - r.x()) * img.width() / r.width()));
-        const int y = int(std::floor((at.y() - r.y()) * img.height() / r.height()));
-        return QPoint(qBound(0, x, img.width() - 1), qBound(0, y, img.height() - 1));
+        const int x = int(std::floor((at.x() - r.x()) * pic.width() / r.width()));
+        const int y = int(std::floor((at.y() - r.y()) * pic.height() / r.height()));
+        return QPoint(qBound(0, x, pic.width() - 1), qBound(0, y, pic.height() - 1));
+    }
+    // The guest's pointer picture, where its display gives one (QEMU's D-Bus display, a guest with a hardware
+    // cursor): over the screen this computer's pointer looks like it, and nothing is drawn twice.
+    void takeCursor()
+    {
+        int w = 0, h = 0, hx = 0, hy = 0, shown = 0;
+        const quint64 serial = anthem_screen_cursor(screen, &w, &h, &hx, &hy, &shown, nullptr, 0);
+        if (serial != cursorSerial && serial && w > 0 && h > 0) {
+            QImage c(w, h, QImage::Format_ARGB32);
+            anthem_screen_cursor(screen, &w, &h, &hx, &hy, &shown, c.bits(), quint64(c.sizeInBytes()));
+            guestCursor = QCursor(QPixmap::fromImage(c), hx, hy);
+            if (trace)
+                fprintf(stderr, "screen: the guest's pointer picture %dx%d, hot spot %d,%d\n", w, h, hx, hy);
+        }
+        const bool changed = serial != cursorSerial || guestCursorShown != (serial && shown);
+        cursorSerial = serial;
+        guestCursorShown = serial && shown;
+        if (hidden && changed)
+            overCursor();
+    }
+    void overCursor()
+    {
+        if (trace)
+            fprintf(stderr, "screen: this computer's pointer over the screen: %s\n", guestCursorShown ? "the guest's picture" : "hidden");
+        if (guestCursorShown)
+            setCursor(guestCursor);
+        else
+            setCursor(Qt::BlankCursor);
     }
     static int mask(Qt::MouseButtons b)
     {
@@ -494,14 +895,15 @@ protected:
     }
     void pointer(QMouseEvent *e)
     {
-        if (img.isNull())
+        if (!live())
             return;
         const int now = mask(e->buttons());
         const bool over = target().contains(e->position());
-        // the guest draws its own pointer: this computer's is hidden over the picture
+        // the guest draws its own pointer: this computer's is hidden over the picture (or is the guest's picture of
+        // it, where the guest gives one: takeCursor)
         if (over != hidden) {
             hidden = over;
-            over ? setCursor(Qt::BlankCursor) : unsetCursor();
+            over ? overCursor() : unsetCursor();
         }
         // (beside the picture with nothing held: not the guest's business; with a button held, a drag that left it)
         if (!over && !now && !buttons)
@@ -526,7 +928,7 @@ protected:
     }
     void wheelEvent(QWheelEvent *e) override
     {
-        if (img.isNull() || !target().contains(e->position()))
+        if (!live() || !target().contains(e->position()))
             return QWidget::wheelEvent(e);
         wheelTurn += e->angleDelta().y();
         const int notches = wheelTurn / 120;
@@ -546,22 +948,22 @@ protected:
 
     // ---- the keyboard
 
-    bool focusNextPrevChild(bool next) override { return img.isNull() ? QWidget::focusNextPrevChild(next) : false; }
+    bool focusNextPrevChild(bool next) override { return !live() ? QWidget::focusNextPrevChild(next) : false; }
 
     bool event(QEvent *e) override
     {
         // the window's shortcuts (Ctrl+Q quits, Alt+F opens a menu) are keys for the guest while
         // the screen has the keyboard
-        if (e->type() == QEvent::ShortcutOverride && !img.isNull()) {
+        if (e->type() == QEvent::ShortcutOverride && live()) {
             e->accept();
             return true;
         }
-        return QWidget::event(e);
+        return QOpenGLWidget::event(e);
     }
 
     void keyPressEvent(QKeyEvent *e) override
     {
-        if (img.isNull())
+        if (!live())
             return QWidget::keyPressEvent(e);
         const Qt::KeyboardModifiers m = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
         if (e->key() == Qt::Key_G && m == (Qt::ControlModifier | Qt::AltModifier)) {      // the way out
@@ -573,7 +975,7 @@ protected:
     void keyReleaseEvent(QKeyEvent *e) override
     {
         // (a held key's repeats come as a release and a press each: the guest is told of the presses only)
-        if (img.isNull() || e->isAutoRepeat())
+        if (!live() || e->isAutoRepeat())
             return;
         key(e, false);
     }
@@ -699,7 +1101,33 @@ private:
     }
 
     anthem_screen *screen;
-    QImage img;
+    QImage img;                         // the picture as pixels (VNC), or nothing while it is a dma-buf
+    QSize pic;                          // the picture's size; empty while there is none
+    bool native = false;                // the display is QEMU's D-Bus one: the picture a dma-buf
+    bool glFailed = false;              // the dma-buf could not be drawn here: read back as pixels instead
+    GLuint tex = 0;                     // the dma-buf drawn, as a texture (one of imports)
+    quint64 texSerial = 0;              // which buffer of QEMU's it is (anthem_dmabuf.serial)
+    bool texFlip = false;               // drawn upside down (y0_top)
+    bool texUnreadable = false;         // the GL imports the buffer but cannot read it: drawn from its pixels
+    GLuint pixTex = 0;                  // those pixels as a texture
+    QSize pixSize;                      // its size
+    quint64 cursorSerial = 0;           // the guest's pointer picture taken (anthem_screen_cursor); 0: none
+    QCursor guestCursor;                // that picture, as this computer's pointer over the screen
+    bool guestCursorShown = false;      // the guest has a pointer picture and shows it
+#ifdef ANTHEM_DMABUF
+    EGLDisplay eglDisplay = EGL_NO_DISPLAY;
+    QList<Imported> imports;            // the buffers imported, the last drawn first (at most 8)
+#endif
+    QOpenGLShaderProgram *program = nullptr;
+    QOpenGLShaderProgram *oesProgram = nullptr;   // draws an external texture
+    bool texExternal = false;           // tex is an external texture (GL_TEXTURE_EXTERNAL_OES)
+    QSet<QPair<quint32, quint64>> unreadable;   // kinds of buffer (fourcc, modifier) found unreadable as 2D textures
+    bool saidPixels = false;
+    std::atomic<bool> framePending{false};
+    bool stats = false;                 // ANTHEM_SCREEN_STATS
+    int drawn = 0;
+    qint64 drawNs = 0;
+    QElapsedTimer statsClock;
     QString note;                       // said in the picture's place while there is none (setNote)
     int wheelTurn = 0;                  // eighths of a degree not yet made a notch of
     QSize fallback{1920, 1080};         // the picture's shape while there is none
