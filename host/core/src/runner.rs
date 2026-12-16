@@ -221,6 +221,8 @@ pub fn run(m: &Machine) -> Result<()> {
 
 fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     let mut ends = Endpoints::new(run);
+    // stick_writable=on: the machine's writable copy of its stick, made where there is none yet
+    Machine::open(&m.id)?.prepare_stick(false, &mut |s| println!("{s}"))?;
     let plan = crate::qemu::plan(m, &mut ends)?;
     ends.save()?;
     if let Some((program, args)) = &plan.virtiofsd {

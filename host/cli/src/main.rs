@@ -67,6 +67,15 @@ usage: anthem <command>
                                      move=RIGHT,DOWN (one finger), scroll=RIGHT,DOWN (two). BUTTON: sleep, power,
                                      brightness-up, brightness-down, tap, tap2 (a right click). macOS does not answer
                                      everything yet: README, \"A laptop\"
+  tweak ID [--json]                  a test machine's tweaks as they are: the stick it starts from and its boot args,
+                                     whether the guest logs in by itself (asked over adb while it runs)
+  tweak ID TWEAK ... [--password-stdin]
+                                     bootargs+=WORD (a word of the same name is replaced), bootargs-=WORD (or NAME:
+                                     every word of it): the boot args on the stick it starts from, with the machine
+                                     off (mtools). stick=fresh: its writable copy made again (stick_writable=on).
+                                     autologin=on|off [user=NAME]: in the guest over adb, the machine running; on
+                                     needs the account's password the first time (--password-stdin); takes effect
+                                     at the guest's next start
   screenshot ID FILE.ppm [--display N]
                                      a picture of a display (QEMU's screendump: PPM; gpu=virtio-3d with a QEMU
                                      whose screendump has no GL: read over its VNC socket), the first unless N
@@ -154,6 +163,31 @@ fn pairs(words: &[String]) -> Result<Value> {
         o.insert(k.to_string(), v.parse::<i64>().map(|n| json!(n)).unwrap_or_else(|_| json!(v)));
     }
     Ok(Value::Object(o))
+}
+
+/// `anthem tweak ID` as text.
+fn tweak_text(v: &Value) {
+    let copy = v["stick_writable"] == true;
+    let made = !v["writable_copy"].is_null();
+    println!(
+        "stick      {}{}",
+        v["stick"].as_str().unwrap_or(""),
+        match (copy, made) {
+            (true, true) => format!(" (writable copy, a {})", v["writable_copy"]["how"].as_str().unwrap_or("copy")),
+            (true, false) => " (stick_writable=on: the writable copy is made from it at the next start or tweak)".to_string(),
+            _ => " (what the guest writes to it is thrown away at every stop)".to_string(),
+        }
+    );
+    match v["boot_args"].as_str() {
+        Some(a) => println!("boot args  {a}"),
+        None => println!("boot args  ? {}", v["boot_args"]["error"].as_str().unwrap_or("")),
+    }
+    let a = &v["autologin"];
+    match a["error"].as_str() {
+        Some(e) => println!("autologin  ? {e}"),
+        None if a["on"] == true => println!("autologin  on, as {}", a["user"].as_str().unwrap_or("")),
+        None => println!("autologin  off{}", if a["user"].is_string() { " (autoLoginUser set, no /etc/kcpassword)" } else { "" }),
+    }
 }
 
 fn show(v: &Value) {
@@ -349,6 +383,29 @@ fn main() {
                 }
             }
             "laptop" => laptop::run(&args)?,
+            "tweak" => {
+                let mut m = machine(&args)?;
+                let words: Vec<String> = args[2.min(args.len())..].iter().filter(|a| !a.starts_with("--")).cloned().collect();
+                if words.is_empty() {
+                    let v = anthem_core::tweak::show(&m)?;
+                    if has(&args, "--json") {
+                        show(&v);
+                    } else {
+                        tweak_text(&v);
+                    }
+                } else {
+                    let mut asked = anthem_core::tweak::Asked::parse(&words)?;
+                    if has(&args, "--password-stdin") {
+                        let mut pw = String::new();
+                        std::io::stdin().read_line(&mut pw)?;
+                        asked.password = Some(pw.trim_end_matches(['\n', '\r']).to_string());
+                    }
+                    let v = anthem_core::tweak::run(&mut m, &asked, &mut |s| println!("{s}"))?;
+                    if has(&args, "--json") {
+                        show(&v);
+                    }
+                }
+            }
             "qmp" => {
                 let m = machine(&args)?;
                 let command = args.get(2).ok_or_else(|| anyhow!("qmp ID COMMAND [JSON]"))?;

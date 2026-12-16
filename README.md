@@ -144,6 +144,27 @@ What macOS 27.3 does with it today:
 - The touchpad moves the pointer, clicks and scrolls as a mouse would. macOS does not see a trackpad: no gestures
   with more fingers.
 
+### Tweaking a test machine
+
+    anthem tweak dev                         # the stick it starts from, its boot args, whether the guest logs in by itself
+    anthem tweak dev bootargs+=cpus=1        # with the machine off: a boot arg on its stick (same name: replaced)
+    anthem tweak dev bootargs-=cpus=1        # taken out again (bootargs-=cpus: every cpus=)
+    anthem tweak dev autologin=off           # with it running, over adb: the login window from its next start
+    anthem tweak dev autologin=on            # back on; the first time with --password-stdin (the account's password)
+    anthem set dev stick_writable=on         # starts from a writable copy of its stick, which keeps what the guest writes
+
+The boot args are the words of `anathema/xargs.txt` on the stick's FAT file system (mtools). The stick a machine
+starts from is `stick.img`, which the guest cannot change: what it writes there is gone at the next stop. With
+`stick_writable=on` it starts from `stick-writable.img` instead, a copy of `stick.img` made at the next start or
+tweak (a reflink on btrfs, XFS and bcachefs, which takes no room until written; a plain copy elsewhere, and Anthem
+says which). Boot args then go onto the copy, and `stick.img` stays as it was built. `anthem tweak dev stick=fresh`
+makes the copy again; `anthem stick dev build` writes a new `stick.img` and leaves the copy alone (a start says so).
+
+Autologin is set inside the guest as Anathema's `--test-autologin` sets it (loginwindow's `autoLoginUser`,
+`autoLoginUserScreenLocked`, `/etc/kcpassword`), so it needs the guest's adb daemon (systems Anthem's set-up made
+have it). `/etc/kcpassword` gives the password away to whoever reads it: test machines only. Off keeps it as
+`/var/db/anthem-kcpassword` (root only), so that on needs no password again.
+
 `anthem help` lists every command; `anthem settings` every setting with what it needs.
 
 ## Which macOS

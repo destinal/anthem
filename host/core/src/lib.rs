@@ -20,6 +20,7 @@ pub mod runner;
 pub mod settings;
 pub mod setup;
 pub mod term;
+pub mod tweak;
 pub mod versions;
 pub mod vulkan;
 

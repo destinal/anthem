@@ -126,6 +126,15 @@ pub const CATALOGUE: &[Setting] = &[
         needs: &[],
     },
     Setting {
+        key: "stick_writable",
+        group: "Storage",
+        label: "The stick",
+        kind: Kind::OnOff,
+        default: OFF,
+        help: "on: the machine starts from a writable copy of its stick (stick-writable.img in its folder; a reflink copy where the file system has them), so a system that runs from the stick keeps what it changes there across restarts, and stick.img stays as it was built. off: what the guest writes to the stick is thrown away at every stop. anthem tweak ID stick=fresh makes the copy again.",
+        needs: &[],
+    },
+    Setting {
         key: "gpu",
         group: "Display",
         label: "Graphics card",

@@ -542,6 +542,12 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
     m.meta["stick"] = about.clone();
     m.save()?;
     say(&format!("The stick is in place; the one before it is {}", m.dir.join("stick.prev.img").display()));
+    if settings::on(m.settings(), "stick_writable") && m.writable_stick().is_file() {
+        say(&format!(
+            "The machine starts from its writable copy of the stick still (stick_writable=on, with the guest's changes): anthem tweak {} stick=fresh copies this one",
+            m.id
+        ));
+    }
     Ok(about)
 }
 

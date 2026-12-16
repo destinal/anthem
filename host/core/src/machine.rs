@@ -108,6 +108,44 @@ pub struct Create {
     pub settings: Value,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CopyKind {
+    Reflink,
+    Copy,
+}
+
+/// `from` copied to `to` (through a file beside it, so `to` is whole or untouched): a reflink where the file system
+/// has them (Linux's FICLONE: btrfs, XFS, bcachefs ...), else a plain copy. Which one it was.
+pub fn clone_file(from: &Path, to: &Path) -> Result<CopyKind> {
+    let part = to.with_extension("part");
+    let _ = std::fs::remove_file(&part);
+    let how = (|| -> Result<CopyKind> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            const FICLONE: libc::c_ulong = 0x4004_9409;
+            let src = std::fs::File::open(from)?;
+            let dst = std::fs::File::create(&part)?;
+            if unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE as _, src.as_raw_fd()) } == 0 {
+                return Ok(CopyKind::Reflink);
+            }
+        }
+        std::fs::copy(from, &part)?;
+        Ok(CopyKind::Copy)
+    })()
+    .with_context(|| format!("copying {} to {}", from.display(), to.display()));
+    match how {
+        Ok(h) => {
+            std::fs::rename(&part, to)?;
+            Ok(h)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
     // (cp: a reflink where the file system has them, holes kept)
     let st = std::process::Command::new("cp").args(["--reflink=auto", "--sparse=always"]).arg(from).arg(to).status();
@@ -194,6 +232,56 @@ impl Machine {
 
     pub fn stick(&self) -> PathBuf {
         self.dir.join("stick.img")
+    }
+
+    /// The stick's writable copy (stick_writable=on): what such a machine starts from, and keeps its changes in.
+    pub fn writable_stick(&self) -> PathBuf {
+        self.dir.join("stick-writable.img")
+    }
+
+    /// What the machine starts from: its writable copy with stick_writable=on, else stick.img (QEMU then
+    /// throws away what the guest writes to it).
+    pub fn boot_stick(&self) -> PathBuf {
+        if settings::on(self.settings(), "stick_writable") {
+            self.writable_stick()
+        } else {
+            self.stick()
+        }
+    }
+
+    /// With stick_writable=on, the writable copy is made where there is none yet (`fresh`: made again in any case),
+    /// and said how; a stick built anew since the copy was made is said too (the copy is kept: it has the
+    /// guest's changes). Nothing with stick_writable=off.
+    pub fn prepare_stick(&mut self, fresh: bool, say: &mut dyn FnMut(&str)) -> Result<()> {
+        if !settings::on(self.settings(), "stick_writable") {
+            return Ok(());
+        }
+        let (from, to) = (self.stick(), self.writable_stick());
+        let stamp = |p: &Path| {
+            std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs())
+        };
+        if to.is_file() && !fresh {
+            if self.meta["stick_writable"]["from_modified"].as_u64() != stamp(&from) {
+                say(&format!(
+                    "The stick was made anew after its writable copy: the machine starts from the copy still (with the guest's changes); anthem tweak {} stick=fresh copies the new one",
+                    self.id
+                ));
+            }
+            return Ok(());
+        }
+        if !from.is_file() {
+            bail!("there is no stick {} to copy", from.display());
+        }
+        let how = clone_file(&from, &to)?;
+        say(&match how {
+            CopyKind::Reflink => {
+                format!("The stick's writable copy: {} (a reflink: it shares its blocks with stick.img until written)", to.display())
+            }
+            CopyKind::Copy => format!("The stick's writable copy: {} (a plain copy: this file system has no reflinks)", to.display()),
+        });
+        self.meta["stick_writable"] =
+            json!({"made": now(), "from_modified": stamp(&from), "how": if how == CopyKind::Reflink { "reflink" } else { "copy" }});
+        self.save()
     }
 
     /// Where a run's sockets and logs go. Socket paths must stay short (about 100 characters),
@@ -530,7 +618,7 @@ impl Machine {
             "created": self.meta["created"], "started": self.meta["started"], "macos": self.macos().json(),
             "folder": self.dir, "run_folder": run,
             "disk": {"file": self.disk(), "bytes": size(&self.disk()), "from": self.meta["disk"]["from"], "base": self.meta["disk"]["base"]},
-            "stick": {"file": self.stick(), "bytes": size(&self.stick())},
+            "stick": {"file": self.stick(), "bytes": size(&self.stick()), "starts_from": self.boot_stick(), "writable": settings::on(self.settings(), "stick_writable")},
             "settings": settings::CATALOGUE.iter().map(|s| (s.key.to_string(), json!(settings::text(set, s.key)))).collect::<serde_json::Map<_, _>>(),
             "changed": set.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
         });
@@ -605,6 +693,20 @@ fn run_dir_among(own: PathBuf, temp: &Path, user: &str, id: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_whatever_the_file_system() {
+        // (the temporary folder is tmpfs here, without reflinks: the plain copy; a reflink on btrfs and XFS)
+        let d = std::env::temp_dir().join(format!("anthem-clone-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
+        std::fs::write(d.join("a.img"), &data).unwrap();
+        let how = clone_file(&d.join("a.img"), &d.join("b.img")).unwrap();
+        assert_eq!(std::fs::read(d.join("b.img")).unwrap(), data, "{how:?}");
+        assert!(!d.join("b.part").exists());
+        assert!(clone_file(&d.join("none.img"), &d.join("c.img")).is_err() && !d.join("c.img").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn socket_paths_stay_short() {
