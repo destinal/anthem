@@ -364,8 +364,13 @@ fn arguments(
     add(&["-drive", &format!("if=pflash,format=raw,readonly=on,file={}", commas(&code.to_string_lossy()))]);
     add(&["-drive", &format!("if=pflash,format=raw,file={}", commas(&vars.to_string_lossy()))]);
     add(&["-device", "qemu-xhci,id=xhci"]);
-    // (the stick is never written to: what the loader keeps is in the UEFI variables)
-    add(&["-drive", &format!("file={},format=raw,if=none,id=stick,snapshot=on", commas(&m.stick().to_string_lossy()))]);
+    // (stick.img is never written to: what the loader keeps is in the UEFI variables. stick_writable=on: the
+    // machine's own copy of it, written, for a system that runs from the stick and keeps its changes there)
+    if on("stick_writable") {
+        add(&["-drive", &format!("file={},format=raw,if=none,id=stick", commas(&m.writable_stick().to_string_lossy()))]);
+    } else {
+        add(&["-drive", &format!("file={},format=raw,if=none,id=stick,snapshot=on", commas(&m.stick().to_string_lossy()))]);
+    }
     add(&["-device", "usb-storage,bus=xhci.0,port=1,drive=stick,bootindex=0"]);
     let discard = text("disk_writes") == "discard";
     add(&[
@@ -513,6 +518,21 @@ mod tests {
             laptop.contains(&"unix:laptop-qmp.sock,server=on,wait=off".to_string())
                 && laptop.iter().any(|a| a.starts_with("acpi-battery,"))
         );
+    }
+
+    /// stick.img is never written; stick_writable=on starts from the machine's writable copy.
+    #[test]
+    fn a_writable_stick() {
+        use serde_json::json;
+        let line = |settings: serde_json::Value| {
+            let dir = PathBuf::from("/w/machines/s");
+            let m = Machine { id: "s".into(), dir: dir.clone(), meta: json!({"name": "s", "settings": settings}) };
+            let mut ends = Endpoints::new(&dir.join("run"));
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None).unwrap().0.join("|")
+        };
+        assert!(line(json!({})).contains("|-drive|file=/w/machines/s/stick.img,format=raw,if=none,id=stick,snapshot=on|"));
+        let w = line(json!({"stick_writable": "on"}));
+        assert!(w.contains("|-drive|file=/w/machines/s/stick-writable.img,format=raw,if=none,id=stick|"), "{w}");
     }
 
     /// gpu=virtio stays as it was; virtio-3d is the GL device with Venus, guest RAM in a memfd, and egl-headless.
