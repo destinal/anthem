@@ -270,7 +270,14 @@ impl Ctx {
             "installer" => self.dmg().is_file() && s.join("dl27/SharedSupport.dmg.ok").is_file(),
             "kdk" => engine::kernel_of(&self.kdk(), &self.kit).is_file(),
             "sdk" => engine::headers_of(&self.sdk()).is_dir(),
-            "runtime" => ["rt.stamp", "aot_rt.c.o", "aot_cxx.cpp.o"].iter().all(|f| s.join("prebuilt/rt").join(f).is_file()),
+            "runtime" => {
+                ["rt.stamp", "aot_rt.c.o", "aot_cxx.cpp.o"].iter().all(|f| s.join("prebuilt/rt").join(f).is_file())
+                    // (and from the recompiler's own sources, where it can say which: an older runtime lacks helpers
+                    // newer code calls, Cranelift's among them)
+                    && rt_stamp(&self.m27aot()).is_none_or(|want| {
+                        std::fs::read_to_string(s.join("prebuilt/rt/rt.stamp")).is_ok_and(|have| have.trim() == want)
+                    })
+            }
             "extract" => s.join("root27/.done").is_file(),
             "exports" => std::fs::metadata(s.join("exports_all.txt")).is_ok_and(|m| m.len() > 0),
             "root" => ["inst.img", "overlay.tar", "signed.tar"].iter().all(|e| self.deb().join(format!("{NAME}.{e}")).is_file()),
@@ -313,6 +320,12 @@ fn backends(m27aot: &Path) -> Vec<String> {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
         .unwrap_or_default()
+}
+
+/// The stamp of the runtime sources an m27aot was built from (`m27aot --rt-stamp`; none from one before that switch).
+fn rt_stamp(m27aot: &Path) -> Option<String> {
+    let o = Command::new(m27aot).arg("--rt-stamp").output().ok().filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// A system disk of a kind ("desktop", "headless") that set-up made: (the disk, its stick).
