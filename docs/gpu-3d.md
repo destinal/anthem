@@ -13,8 +13,16 @@ computer's graphics card, through virglrenderer. Experimental.
   shows what a machine would get. Not with `qemu_window=on`. Needs access to the card's render node (group `render`).
 - **Screenshots.** `anthem screenshot` uses QEMU's screendump, and a VNC grab for 3D displays when the QEMU build has
   no screendump support for them (fork PR #10 adds it).
-- **Guests.** Linux guests with Mesa's Venus driver work today. macOS guests need Anathema's virtio-gpu 3D work: a
-  stick from its branch and its Vulkan package.
+- **Guests.** Linux guests with Mesa's Venus driver work today. macOS guests get Vulkan with no step of their own when
+  the system disk and the stick come from an Anathema checkout that can put it there (`anthem engine` lists `vulkan`):
+  - `setup`'s images step passes `M27_VULKAN` to Anathema's step 92, which puts its Vulkan package in every system
+    disk: Venus (used with `gpu=virtio-3d`) and lavapipe (Vulkan on the processor, any machine). `all` where this
+    computer can build both (lavapipe needs the host's LLVM to be the version Anathema's `build-vulkan.sh` pins),
+    `venus` where it lacks that LLVM, nothing where it lacks meson, ninja, cmake, glslc or LLVM's linker; a line in
+    the step says which.
+  - A `gpu=virtio-3d` machine's stick gets `M27_VULKAN=venus` (AnathemaFB with its virtio-gpu 3D).
+  - System disks made before have no Vulkan: `anthem setup run images` makes them again. Machines that are overlays
+    of the old disks have to be made again as well (their overlay no longer matches).
 
 Measured on an RTX 5060 Ti, Linux and macOS 27.3 guests run Vulkan at near-native speed (render and compute within a
 few percent of the host).

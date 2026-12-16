@@ -264,6 +264,8 @@ pub fn describe(v: &Version) -> Value {
         "extra_kexts": step.contains("M27_KC_EXTRA_ROOTS"),
         "vtd": step.contains("M27_VTD"),
         "laptop": step.contains("M27_LAPTOP"),
+        // system disks with Vulkan in them (Venus for gpu=virtio-3d, lavapipe everywhere): setup's images step
+        "vulkan": std::fs::read_to_string(pipeline.join("92-vm-images.sh")).unwrap_or_default().contains("M27_VULKAN"),
     });
     let mut missing = Vec::new();
     if step.is_empty() {
@@ -335,6 +337,11 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
         // its 3D not used by macOS yet)
         env.push(("M27_FB", "1".into()));
         env.push(("M27_ANFB", "1".into()));
+    }
+    if settings::text(set, "gpu") == "virtio-3d" {
+        // what Vulkan through Venus needs on the stick (AnathemaFB's virtio-gpu 3D; the driver itself is in the
+        // system disk: images made with M27_VULKAN, see setup's images step). Checkouts without it ignore it.
+        env.push(("M27_VULKAN", "venus".into()));
     }
     if settings::on(set, "laptop") {
         // Anathema's drivers for a battery, a lid, the panel's brightness, the touchpad
@@ -568,6 +575,7 @@ mod tests {
         let has = |set: Value, k: &str| stick_switches(&set).iter().any(|(s, _)| *s == k);
         assert!(has(json!({}), "M27_HEADLESS") && !has(json!({}), "M27_FB"));
         assert!(has(json!({"gpu": "virtio"}), "M27_FB") && has(json!({"gpu": "virtio-3d"}), "M27_ANFB"));
+        assert!(has(json!({"gpu": "virtio-3d"}), "M27_VULKAN") && !has(json!({"gpu": "virtio"}), "M27_VULKAN"));
         assert!(has(json!({"laptop": "on"}), "M27_LAPTOP") && !has(json!({"laptop_lid": "on"}), "M27_LAPTOP"));
         assert!(has(json!({"wifi": "ax200"}), "M27_WIFI") && !has(json!({}), "M27_WIFI"));
     }

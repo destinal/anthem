@@ -108,7 +108,8 @@ Two displays on a VirtIO GPU need another stick, which the engine builds:
     anthem start desktop
 
 3D (experimental): the same VirtIO GPU with Vulkan passed through to this computer's graphics card (Venus). Linux
-guests with Mesa's Venus driver use it now; macOS has no driver for its 3D yet. `anthem doctor` says which Vulkan driver
+guests with Mesa's Venus driver use it now, and macOS guests whose system disk was made with Anathema's Vulkan package
+(docs/gpu-3d.md; `anthem engine` lists `vulkan` when the checkout can). `anthem doctor` says which Vulkan driver
 a machine would get (`gpu_vulkan`). `anthem screenshot` takes QEMU's screendump, or reads the picture over VNC with a
 QEMU whose screendump has no GL yet:
 

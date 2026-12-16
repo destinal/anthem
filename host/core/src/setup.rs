@@ -725,9 +725,45 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
             let adbd = sys.join("adbd/nocry-adbd").to_string_lossy().to_string();
             let mut more: Vec<(&str, &str)> = switches.iter().map(|(k, v)| (*k, v.as_str())).collect();
             more.extend([("ADBD", adbd.as_str()), ("FORCE", "1"), ("REBUILD_STICK", "1")]);
+            // Vulkan in every system disk where this computer can build it: Venus (gpu=virtio-3d) and lavapipe (any
+            // machine, on the processor). Without the tools the disks are made as before, with a line that says so.
+            let (drivers, why) = vulkan_drivers(c);
+            if let Some(d) = drivers {
+                more.push(("M27_VULKAN", d));
+            }
+            say(&json!({"kind": "line", "id": id, "text": why}));
             pipeline_step(c, id, "92-vm-images.sh", &[kinds], &more, say)
         }
         other => bail!("there is no step \"{other}\" (anthem setup lists them)"),
+    }
+}
+
+/// Which Vulkan drivers the images step can put in the system disks (its M27_VULKAN), and a line saying so.
+/// Anathema's tools/m27/virtio3d/build-vulkan.sh builds them: Venus with meson, ninja, cmake and glslc; lavapipe also
+/// with an LLVM the same version as the one it builds for macOS (its tblgen and llvm-config run here).
+fn vulkan_drivers(c: &Ctx) -> (Option<&'static str>, String) {
+    let Ok(checkout) = c.checkout() else { return (None, "No Vulkan in the system disks: no checkout".into()) };
+    let script = std::fs::read_to_string(checkout.join("tools/m27/virtio3d/build-vulkan.sh")).unwrap_or_default();
+    let images = std::fs::read_to_string(checkout.join("tools/m27/r273/pipeline/92-vm-images.sh")).unwrap_or_default();
+    if script.is_empty() || !images.contains("M27_VULKAN") {
+        return (None, "No Vulkan in the system disks: this Anathema checkout cannot put it there (no M27_VULKAN)".into());
+    }
+    let lacking: Vec<&str> =
+        ["meson", "ninja", "cmake", "glslc", "clang", "ld64.lld", "llvm-ar"].into_iter().filter(|t| engine::tool(t).is_none()).collect();
+    if !lacking.is_empty() {
+        return (None, format!("No Vulkan in the system disks: building it needs {}", lacking.join(", ")));
+    }
+    // the LLVM build-vulkan.sh pins (LLVM=x.y.z) against the host's
+    let want = script.split_whitespace().find_map(|w| w.strip_prefix("LLVM=")).unwrap_or("").to_string();
+    let have = engine::tool("llvm-config")
+        .and_then(|p| Command::new(p).arg("--version").output().ok())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if !want.is_empty() && have == want && engine::tool("llvm-tblgen").is_some() {
+        (Some("all"), "Vulkan in the system disks: Venus (gpu=virtio-3d) and lavapipe (on the processor)".into())
+    } else {
+        let why = if have.is_empty() { "no llvm-config".to_string() } else { format!("LLVM {have} here, {want} needed") };
+        (Some("venus"), format!("Vulkan in the system disks: Venus only (gpu=virtio-3d); lavapipe needs LLVM {want} ({why})"))
     }
 }
 
