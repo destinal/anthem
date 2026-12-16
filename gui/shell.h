@@ -151,6 +151,7 @@ struct State {
     QString now, more;      // the Overview's Now card
     bool on = false;        // its QEMU runs (whatever the guest does)
     bool paused = false;
+    bool suspended = false; // its state is saved and its QEMU ended: Start resumes it (suspend.rs)
 };
 
 inline QString whenShort(double unixSeconds)
@@ -171,13 +172,43 @@ inline QString kindName(const QString &kind)
     return kind == "desktop" ? QObject::tr("Desktop") : kind == "headless" ? QObject::tr("Headless") : kind;
 }
 
-// state: the library's word for it - off, running, paused, panicked, or else QEMU's own (anthem_machines_json,
+// state: the library's word for it - off, suspended, running, paused, panicked, suspending, resuming, or else QEMU's own (anthem_machines_json,
 // anthem_status_json); status: anthem_status_json's answer where it was read (empty: not yet);
 // starting: its Start was just pressed and its QEMU does not answer yet
 inline State describe(const QString &state, const QJsonObject &status, bool starting)
 {
     State st;
     const QJsonObject run = status["run"].toObject();
+    if (state == "suspended" && !starting) {
+        // no QEMU, no memory taken: its whole state is in a file of its folder
+        const QJsonObject saved = status["suspended"].toObject();
+        st.suspended = true;
+        st.pill = QObject::tr("Suspended");
+        st.words = QObject::tr("suspended");
+        st.now = QObject::tr("Suspended");
+        const QString at = whenShort(saved["at"].toDouble());
+        st.more = at.isEmpty() ? QObject::tr("Resume brings it back where it was")
+                               : QObject::tr("Saved %1 (%2): Resume brings it back where it was").arg(at, human(saved["bytes"].toDouble()));
+        return st;
+    }
+    if (state == "suspended" || state == "resuming") {
+        st.kind = State::Wait;
+        st.on = state == "resuming";
+        st.pill = QObject::tr("Resuming");
+        st.words = QObject::tr("resuming");
+        st.now = QObject::tr("Resuming");
+        st.more = QObject::tr("Its saved state is read back");
+        return st;
+    }
+    if (state == "suspending") {
+        st.kind = State::Wait;
+        st.on = true;
+        st.pill = QObject::tr("Suspending");
+        st.words = QObject::tr("suspending");
+        st.now = QObject::tr("Suspending");
+        st.more = QObject::tr("Its state is saved to its folder; then its QEMU ends");
+        return st;
+    }
     if (state.isEmpty() || state == "off") {
         if (starting) {
             st.kind = State::Wait;

@@ -24,6 +24,10 @@ char *anthem_create_json(const char *options_json, anthem_line_cb line, void *us
 char *anthem_start_json(const char *id);
 char *anthem_stop_json(const char *id);
 char *anthem_pause_json(const char *id, int on);
+/* the guest's whole state saved to the machine's folder, its QEMU ended (no processor, no memory taken); a start
+   resumes it. State "suspended". discard: its saved state thrown away, it is off. */
+char *anthem_suspend_json(const char *id);
+char *anthem_discard_json(const char *id);
 char *anthem_delete_json(const char *id);
 void anthem_keep_running(void);
 void anthem_tie_starts(int on);

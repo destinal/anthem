@@ -29,7 +29,7 @@ The first point Anthem at what they have. The second are taken through it by a w
 
 ## Parts, built or planned
 
-1. **Machines** (built): create from a disk and a stick, settings, start, stop, pause, status, logs, screenshot, QMP.
+1. **Machines** (built): create from a disk and a stick, settings, start, stop, pause, suspend and resume (the whole state to a file), status, logs, screenshot, QMP.
 2. **Reaching the guest** (built): adb through the VirtIO console served by the run itself (scribbler's adb link
    and adb client: shell, push, pull, ls), a terminal on the kernel's console, waiting for a state
    (`anthem wait ID adb|off|panic`), and what settings need done inside the guest after each start (guest.rs).

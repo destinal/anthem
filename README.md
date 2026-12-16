@@ -18,7 +18,7 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
 
 - **Machines.** `anthem create` makes a machine from an existing system disk and stick. By default its disk is an
   overlay: the image it was made from is never written to. `anthem start` boots it to the macOS desktop in the
-  background; `stop`, `pause`, `resume`, `status` (JSON), `logs`, `screenshot`, `qmp` (any QEMU machine-protocol
+  background; `stop`, `pause`, `suspend`, `resume`, `status` (JSON), `logs`, `screenshot`, `qmp` (any QEMU machine-protocol
   command), `qemu-args` (the command line, nothing started).
 - **Settings** with checks and defaults (`anthem settings`): processors, memory, disk controller, graphics card
   (standard VGA, or VirtIO GPU with several displays: two were seen), input devices, network and forwarded ports, an
@@ -167,6 +167,63 @@ have it). `/etc/kcpassword` gives the password away to whoever reads it: test ma
 
 `anthem help` lists every command; `anthem settings` every setting with what it needs.
 
+### Pausing and suspending
+
+Two ways to put a running machine aside without losing what it is doing. Never stop its QEMU with a signal
+(`kill -STOP`): its window then hangs, and whoever closes it loses the machine.
+
+    anthem pause dev on                      # the light pause: QEMU holds the guest still
+    anthem pause dev off                     # ... and lets it go on
+    anthem suspend dev                       # its whole state to its folder, its QEMU ended
+    anthem resume dev                        # back where it was (a start does the same)
+
+| | `pause ID on` | `suspend ID` |
+| --- | --- | --- |
+| Processor | none (the guest's processors are stopped) | none: QEMU has ended |
+| Memory | all of the guest's, still held | none; the state file takes up to the guest's memory on disk |
+| Window | stays open and answers; the screen stands still | closes; `resume` opens it again, on the same screen |
+| Takes | a moment, either way | 1 s per GiB or so of memory in use, either way (8 GiB macOS: 15-20 s out, 5 s in) |
+| Survives | nothing: a stop, a crash or a reboot of this computer ends it | a reboot of this computer, as long as the folder and the disks stay |
+| For | a minute or two: a breakpoint, a look at the screen | longer: the memory is wanted for something else, the test goes on tomorrow |
+
+A suspend saves the guest with QEMU's migration to a file (`suspend/state.mig` in the machine's folder: mapped-ram,
+as large as the memory with holes where it was never written) and ends the run; `anthem list` and `status` say
+`suspended`, and `status` says when, how large and whether its disks have changed since. What the guest had
+written to a drive QEMU keeps only for the run (the stick without `stick_writable`, the disk with
+`disk_writes=discard`) is copied next to it first, and the resumed run goes on writing there: it is thrown away
+at the stop after the resume, as it would have been. The resume starts QEMU with the command line the machine
+was suspended with (settings changed meanwhile are there from the next start after a stop), reads the state
+back, lets the guest go on unless it was paused, sets the guest's clock (it stood still meanwhile) over adb, and
+the adb line comes back by itself. The suspend is done by the machine's run, so a window or terminal closed in
+the middle of it does not leave the guest held still.
+
+What refuses a suspend, before the guest is touched: `gpu=virtio-3d`, a `share`, a USB network card (QEMU cannot
+save these), and anything QEMU itself cannot save (said as QEMU says it; the guest then goes on as it was). The
+VirtIO sound card and the emulated Wi-Fi card (`wifi=ax200`, `ax201`, with the simulated access points and the
+guest's association and keys) are saved by Anthem's QEMU from the pin that has the fork's `anthem/suspend-state`
+on; with an older build `sound=virtio` is refused by QEMU and a Wi-Fi card comes back reset. Set them off with the machine off. A resume is
+refused when a disk, the stick or the UEFI variables were written to since the suspend (their size, time and
+first bytes are kept): the saved guest would damage them. While a machine is suspended its stick cannot be built
+or tweaked and its laptop not changed. `anthem stop ID --discard` throws the saved state away (as pulling the
+plug at the moment of the suspend); `anthem delete` removes it with the machine.
+
+### Priority on this computer
+
+QEMU's threads run at nice 0, as most programs do, whatever the program that started the machine runs at:
+
+    anthem set dev priority=10               # this machine's QEMU behind the rest (-20..19; default: the global one)
+    anthem defaults priority=5               # every machine without a priority of its own
+    anthem defaults priority=default         # back to 0
+
+`anthem status` says it under "priority": what it is to be, where that comes from, and what QEMU runs at now.
+Some systems set it otherwise: ananicy-cpp (CachyOS and others turn it on) has a rule for `qemu-system-x86_64`,
+type `Heavy_CPU`, that sets nice 9 and I/O best-effort 7 within a second or two of QEMU's start, once. A
+machine's run looks at QEMU's threads every two seconds and sets back any that differ (its I/O priority then
+follows the nice value again), and its launch log (`anthem logs ID launch`) says once that it did. Anthem does not
+change the system's rules; to keep ananicy-cpp out of it, take its rule out of
+`/etc/ananicy.d/00-default/Tools/qemu.rules` (a package update may put it back). Below 0 needs the right to raise
+priority (`ulimit -e`, limits.conf).
+
 ## Which macOS
 
 Anathema's loader patches one kernel at fixed addresses, so one Anathema checkout is for one build of macOS. Anthem
@@ -210,6 +267,9 @@ of can be named as well (`anthem engine set checkout=...`).
 | `docs/DESIGN.md` | what Anthem is meant to become, and why it is laid out this way |
 
 A machine is a folder (`<work>/machines/<id>/`) with `machine.json`, its disk, its stick and its UEFI variables.
+Its QEMU runs with `TMPDIR` set to the folder's `tmp/`: the temporary overlays of drives QEMU throws away at the
+stop (the stick, and the disk with `disk_writes=discard`), deleted while open and as large as what the guest writes,
+are there on the disk, not in `/tmp`, which is a tmpfs in memory on many systems (`lsof -p QEMU | grep deleted`).
 The work folder is `$ANTHEM_WORK`, else `~/anthem-work` where that exists, else `~/.local/share/anthem`.
 
 ## Where it comes from

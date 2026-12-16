@@ -237,6 +237,13 @@ pub fn run(m: &mut Machine, a: &Asked, say: &mut dyn FnMut(&str)) -> Result<Valu
         if m.running() {
             bail!("switch the machine off first: the boot args are on its stick, which QEMU has open while it runs");
         }
+        if m.suspended() {
+            bail!(
+                "the machine is suspended, and its saved guest has its stick open: anthem resume {} and stop it, or anthem stop {} --discard",
+                m.id,
+                m.id
+            );
+        }
         if a.fresh_stick {
             if !settings::on(m.settings(), "stick_writable") {
                 bail!("stick=fresh is for a machine with stick_writable=on: without it, every start is from stick.img as it is");

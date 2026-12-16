@@ -17,12 +17,14 @@ use std::path::PathBuf;
 const USAGE: &str = "\
 usage: anthem <command>
   version                            this program's version (also --version, -V)
-  list [--json]                      the machines, each with its state: off, running, paused, panicked
+  list [--json]                      the machines, each with its state: off, running, paused, suspended, panicked
   doctor [--json]                    checks this computer before a first machine: KVM and whether you may use it, the
                                      processor, memory, disk space, QEMU and whether it is Anthem's own, firmware,
                                      and what only some settings need (virtiofsd, /dev/udmabuf, /dev/vhost-vsock, an
                                      IOMMU). Nothing is changed. Exits 0 if ready, 1 on a warning, 2 on a problem
                                      that stops machines
+  defaults [KEY=VALUE]               what every machine has unless its own settings say otherwise; so far
+                                     priority=N: the nice value of QEMU's threads (-20..19, 0 normal; default: 0)
   where [--tools]                    the folder the machines are kept in; --tools: also the QEMU, firmware and
                                      helper programs this program would use, and whether that QEMU is Anthem's own
   settings [ID] [--json]             every setting a machine has: what it is for, its values and its default;
@@ -47,9 +49,21 @@ usage: anthem <command>
                                      next start
   status ID                          what it is and what it is doing, as JSON: state, settings, ports, the run's
                                      sockets and logs, the first line of a kernel panic, how its adb line is (adb.link)
-  start ID | stop ID                 switch a machine on (it keeps running in the background; returns when its
-                                     QEMU answers) or off (QEMU is told to quit: as pulling the plug)
-  pause ID | resume ID               hold the guest still, or let it go on (also after on_panic=pause)
+  start ID | stop ID [--discard]     switch a machine on (it keeps running in the background; returns when its
+                                     QEMU answers; a suspended one is resumed) or off (QEMU is told to quit: as
+                                     pulling the plug). A suspended machine is stopped with --discard: its saved
+                                     state is thrown away
+  pause ID [on|off]                  the light pause: QEMU holds the guest still (on, the default), or lets it go
+                                     on (off; also after on_panic=pause). Its window stays and answers, nothing is
+                                     written, but its QEMU keeps the guest's memory. For minutes; for longer, suspend
+  suspend ID                         saves the guest's whole state (memory, processors, devices, the screen) to its
+                                     folder and ends its QEMU: no processor and no memory taken until resume. What
+                                     the guest wrote to a stick or disk that is thrown away at a stop is kept for the
+                                     resume too. Takes some seconds per GiB of memory and as much disk space at
+                                     most. Not with gpu=virtio-3d, a share or a USB network adapter (QEMU cannot
+                                     save those): set them off first, for its next start
+  resume ID                          a suspended machine back where it was, its window too (as start does); a paused
+                                     one goes on. Refused when its disks were written to since the suspend
   delete ID --yes                    the machine's folder, with its disk (an overlay's or a link's image stays)
   logs ID [serial|qemu|launch] [--bytes N]
                                      the end of a log: serial - the kernel's console (the default); qemu - what
@@ -319,6 +333,14 @@ fn main() {
                     }
                 }
             }
+            "defaults" => {
+                for w in &args[1..] {
+                    let (k, v) = w.split_once('=').ok_or_else(|| anyhow!("defaults KEY=VALUE, not \"{w}\""))?;
+                    anthem_core::priority::check_global_key(k)?;
+                    anthem_core::priority::set_global(v)?;
+                }
+                show(&anthem_core::priority::show_defaults());
+            }
             "settings" => {
                 let m = args.get(1).filter(|a| !a.starts_with("--")).map(|id| Machine::open(id)).transpose()?;
                 if has(&args, "--json") {
@@ -351,9 +373,51 @@ fn main() {
                     println!("{note}");
                 }
             }
-            "stop" => machine(&args)?.stop()?,
-            "pause" => machine(&args)?.pause(true)?,
-            "resume" => machine(&args)?.pause(false)?,
+            "stop" => {
+                let m = machine(&args)?;
+                if m.suspended() && !m.running() {
+                    if !has(&args, "--discard") {
+                        bail!(
+                            "\"{}\" is suspended: anthem resume {} brings it back; anthem stop {} --discard throws its saved state away (as pulling the plug)",
+                            m.name(),
+                            m.id,
+                            m.id
+                        );
+                    }
+                    anthem_core::suspend::discard(&m)?;
+                    println!("The saved state of \"{}\" is thrown away: it is off.", m.name());
+                } else {
+                    m.stop()?;
+                }
+            }
+            "pause" => {
+                let on = match args.get(2).map(String::as_str) {
+                    None | Some("on") => true,
+                    Some("off") => false,
+                    Some(other) => bail!("pause ID on|off, not \"{other}\""),
+                };
+                let m = machine(&args)?;
+                if m.suspended() && !m.running() {
+                    bail!("\"{}\" is suspended, not paused: anthem resume {} brings it back", m.name(), m.id);
+                }
+                m.pause(on)?;
+            }
+            "suspend" => {
+                let m = machine(&args)?;
+                anthem_core::suspend::suspend(&m, &mut |s| println!("{s}"))?;
+            }
+            "resume" => {
+                let mut m = machine(&args)?;
+                if m.suspended() && !m.running() {
+                    if let Some(note) = m.start()? {
+                        println!("{note}");
+                    }
+                } else if m.running() {
+                    m.pause(false)?;
+                } else {
+                    bail!("\"{}\" is switched off, not suspended: anthem start {}", m.name(), m.id);
+                }
+            }
             "delete" => {
                 let m = machine(&args)?;
                 if !has(&args, "--yes") {
