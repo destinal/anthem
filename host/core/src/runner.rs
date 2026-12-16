@@ -320,6 +320,22 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     if saved.is_some() {
         crate::suspend::set_clock(m, adb_stop.clone());
     }
+    // screen=native: the machine's VNC sockets are this run's, served from QEMU's D-Bus display (vncserve.rs)
+    #[cfg(unix)]
+    if plan.native {
+        let node = crate::dbusdisplay::render_node(m);
+        for (head, name) in plan.vnc.iter().enumerate() {
+            match ends.get(name).listen() {
+                Ok(l) => {
+                    let display = ends.get("display-qmp");
+                    let find = move || Some(display.clone());
+                    crate::vncserve::serve(l, find, head as u32, node.clone(), adb_stop.clone());
+                }
+                Err(e) => eprintln!("the display's VNC socket {name} could not be made ({e}): no VNC for it"),
+            }
+        }
+    }
+    println!("screen: {}", plan.screen);
     // what the settings ask to be done inside the guest, each time it has started (guest.rs)
     crate::guest::watch(m, adb_stop.clone());
     // a laptop's state written down as it changes, and its charge moving (laptop.rs)

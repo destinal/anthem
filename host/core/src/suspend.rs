@@ -55,7 +55,7 @@ pub fn is_suspended(m: &Machine) -> bool {
 /// The run's command line, for a suspend later (and for `anthem status`).
 pub fn write_plan(run: &Path, plan: &Plan) -> Result<()> {
     let v = json!({"program": plan.program, "own": plan.own, "args": plan.args, "vnc": plan.vnc, "env": plan.env,
-                   "virtiofsd": plan.virtiofsd.is_some()});
+                   "virtiofsd": plan.virtiofsd.is_some(), "native": plan.native, "screen": plan.screen});
     std::fs::write(run.join(PLAN), serde_json::to_vec_pretty(&v)?)?;
     Ok(())
 }
@@ -82,6 +82,9 @@ pub fn resume_plan(saved: &Value) -> Result<Plan> {
         virtiofsd: None,
         vnc: words(&saved["vnc"]),
         env,
+        // (screen=native: the run serves the VNC sockets from the D-Bus display again)
+        native: saved["native"].as_bool().unwrap_or(false),
+        screen: saved["screen"].as_str().unwrap_or("as when it was suspended").to_string(),
     })
 }
 
@@ -564,7 +567,7 @@ pub(crate) fn save_in_run(m: &Machine, monitor: &crate::qmp::Endpoint, say: &mut
         let program = PathBuf::from(plan["program"].as_str().unwrap_or_default());
         let saved = json!({
             "saved": now(), "was": was, "program": program, "qemu": fingerprint(&program), "own": plan["own"],
-            "args": resume_args, "env": plan["env"], "vnc": plan["vnc"], "memory": mem,
+            "args": resume_args, "env": plan["env"], "vnc": plan["vnc"], "native": plan["native"], "screen": plan["screen"], "memory": mem,
             "state_file": state_file, "bytes": std::fs::metadata(&state_file).map(|m| m.len()).unwrap_or(0),
             "capabilities": caps, "parameters": params, "adb_open": adb_open, "took": started.elapsed().as_secs_f64(),
             "overlays": overlays.iter().map(|(_, id, f)| json!({"drive": id, "file": f})).collect::<Vec<_>>(),

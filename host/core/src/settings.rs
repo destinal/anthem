@@ -209,6 +209,18 @@ pub const CATALOGUE: &[Setting] = &[
         needs: &[],
     },
     Setting {
+        key: "screen",
+        group: "Display",
+        label: "How the screen is shown",
+        kind: Kind::Choice(&[
+            ("native", "QEMU's D-Bus display: Anthem's window takes the picture straight from QEMU (gpu=virtio-3d: from the graphics card, nothing copied, a full-screen program's own frames shown as they are); the VNC socket stays"),
+            ("vnc", "QEMU's VNC: the picture as pixels over the VNC socket (any QEMU)"),
+        ]),
+        default: "native",
+        help: "native needs a QEMU with its D-Bus display (Anthem's own has it) and qemu_window=off; otherwise, and with screen=vnc, the screen is shown over VNC (the run's log says why). With gpu=virtio-3d the VNC socket is then served by Anthem from the same display; with gpu=virtio QEMU's own VNC stays beside it. gpu=std stays on VNC unless screen=native is set by name: QEMU sends its whole frames over the D-Bus display, which costs the window about twice what VNC does.",
+        needs: &[],
+    },
+    Setting {
         key: "qemu_window",
         group: "Display",
         label: "QEMU's own window",

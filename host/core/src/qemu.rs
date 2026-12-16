@@ -34,6 +34,12 @@ pub struct Plan {
     pub vnc: Vec<String>,
     /// QEMU's environment beyond Anthem's own: VK_DRIVER_FILES for gpu=virtio-3d.
     pub env: Vec<(String, String)>,
+    /// QEMU shows the screen on its D-Bus display with GL (screen=native, gpu=virtio-3d): QEMU has no VNC then, and
+    /// the VNC sockets are Anthem's, served by the run from the D-Bus display (runner.rs). (gpu=virtio on the D-Bus
+    /// display keeps QEMU's own VNC: without GL the two go together.)
+    pub native: bool,
+    /// How the screen is shown, and why not natively where it is not (for the run's log).
+    pub screen: String,
 }
 
 fn rw(path: &str) -> bool {
@@ -132,6 +138,12 @@ pub fn nic_device(nic: &str) -> &'static str {
 }
 
 /// What a QEMU says of its devices (`-device help`).
+/// QEMU has its D-Bus display (`-display help` names dbus)
+fn has_dbus_display(program: &Path) -> bool {
+    let out = std::process::Command::new(program).args(["-display", "help"]).output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == "dbus")).unwrap_or(false)
+}
+
 fn device_help(program: &Path) -> String {
     let out = std::process::Command::new(program).args(["-device", "help"]).output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
@@ -252,16 +264,46 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     let (code, vars_from) =
         paths::firmware().ok_or_else(|| anyhow!("no UEFI firmware was found (Debian: the package ovmf; Arch: edk2-ovmf)"))?;
     let vars = m.dir.join("vars.fd");
-    let (args, virtiofsd, vnc) = arguments(m, ends, &program, own, &code, &vars, rendernode.as_deref())?;
+    // screen=native: QEMU's D-Bus display where this QEMU has it, for every graphics card (with GL for virtio-3d,
+    // whose frames are the graphics card's; without for the others, QEMU's VNC beside it), else VNC as before
+    // (gpu=std: the VGA's memory cannot be shared, so QEMU sends each changed frame whole over the connection, where
+    // its VNC sends the changed tiles: about twice the window's processor time for the same frames. Native when asked
+    // for by name only)
+    let asked = m.meta["settings"]["screen"].as_str() == Some("native");
+    let why_not = if text("screen") == "vnc" {
+        Some("screen=vnc")
+    } else if text("gpu") == "std" && !asked {
+        Some("gpu=std: QEMU would send whole frames over its D-Bus display; screen=native asks for it anyway")
+    } else if on("qemu_window") {
+        // (gpu=virtio-3d refuses qemu_window above)
+        Some("QEMU's own window is its display (qemu_window=on)")
+    } else if !cfg!(unix) {
+        Some("no D-Bus display on this system")
+    } else if !has_dbus_display(&program) {
+        Some("this QEMU has no D-Bus display (-display help lists no dbus)")
+    } else {
+        None
+    };
+    let dbus = why_not.is_none();
+    let (args, virtiofsd, vnc) = arguments(m, ends, &program, own, &code, &vars, rendernode.as_deref(), dbus)?;
+    let native = dbus && text("gpu") == "virtio-3d";
+    let screen = match why_not {
+        Some(why) => format!("QEMU's VNC ({why})"),
+        None if native => {
+            "QEMU's D-Bus display with GL (Anthem's window draws the guest's frames from the graphics card; VNC served by this run)"
+                .to_string()
+        }
+        None => "QEMU's D-Bus display (Anthem's window shares the picture's memory with QEMU; QEMU's VNC beside it)".to_string(),
+    };
     // (the variables are the machine's own from its first start on)
     if !vars.is_file() {
         std::fs::copy(&vars_from, &vars)?;
     }
-    Ok(Plan { program, own, args, virtiofsd, vnc, env })
+    Ok(Plan { program, own, args, virtiofsd, vnc, env, native, screen })
 }
 
 /// The command line alone: QEMU's arguments, virtiofsd and its arguments, the VNC sockets' names.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn arguments(
     m: &Machine,
     ends: &mut Endpoints,
@@ -270,6 +312,7 @@ fn arguments(
     code: &Path,
     vars: &Path,
     rendernode: Option<&Path>,
+    dbus: bool,
 ) -> Result<(Vec<String>, Option<(PathBuf, Vec<String>)>, Vec<String>)> {
     let s = m.settings();
     let text = |k: &str| settings::text(s, k);
@@ -277,6 +320,8 @@ fn arguments(
     let sock = |ends: &mut Endpoints, name: &str| ends.get(name).qemu_server();
     let blob = text("gpu") == "virtio" && on("gpu_blob");
     let three_d = text("gpu") == "virtio-3d";
+    // (QEMU's VNC cannot share a GL display: with 3D on the D-Bus display the run serves the VNC sockets instead)
+    let native = dbus && three_d;
     let mut virtiofsd = None;
     let memory = text("memory");
     let share = text("share");
@@ -324,14 +369,36 @@ fn arguments(
         add(&["-vga", "none", "-device", &device]);
         for head in 0..outputs {
             let name = if head == 0 { "vnc".to_string() } else { format!("vnc-{head}") };
-            add(&["-vnc", &format!("{},id={name},display=vgpu,head={head}", ends.get(&name).qemu_client())]);
+            // (native: QEMU's VNC cannot share a GL display; the run serves these sockets from the D-Bus display)
+            if !native {
+                add(&["-vnc", &format!("{},id={name},display=vgpu,head={head}", ends.get(&name).qemu_client())]);
+            } else {
+                ends.get(&name);
+            }
             vnc.push(name);
         }
     } else {
         add(&["-vga", "std", "-vnc", &ends.get("vnc").qemu_client()]);
         vnc.push("vnc".to_string());
     }
-    if three_d {
+    if three_d && native {
+        // QEMU's D-Bus display with GL: each client (Anthem's window, the run's VNC) is handed a connection of its
+        // own over the machine protocol on display-qmp.sock (p2p, no bus); the window takes the picture as a dma-buf
+        let node = rendernode.map(|n| format!(",rendernode={}", commas(&n.to_string_lossy()))).unwrap_or_default();
+        add(&["-display", &format!("dbus,p2p=yes,gl=on{node}")]);
+        add(&["-qmp", &sock(ends, "display-qmp")]);
+        // the guest may scan out its own buffers (a full-screen program's, no copy): this display shows them, with
+        // Anthem's QEMU (destinal/anthem-qemu#12: a stock D-Bus display blanks on every such page flip). Anathema's
+        // loader reads it (boot argument anfb_scanout=1); without it the guest copies its frames as before
+        if own {
+            add(&["-fw_cfg", "name=opt/anthem/scanout,string=1"]);
+        }
+    } else if dbus {
+        // gpu=virtio or std on QEMU's D-Bus display: the picture as pixels in memory QEMU shares with the window
+        // (Listener.Unix.Map), and QEMU's own VNC beside it as before
+        add(&["-display", "dbus,p2p=yes,gl=off"]);
+        add(&["-qmp", &sock(ends, "display-qmp")]);
+    } else if three_d {
         // the GL context for virgl, with no window: it reads each frame back for VNC
         let node = rendernode.map(|n| format!(",rendernode={}", commas(&n.to_string_lossy()))).unwrap_or_default();
         add(&["-display", &format!("egl-headless{node}")]);
@@ -498,7 +565,7 @@ mod tests {
                 meta: json!({"name": "plain", "adb_net_port": 6567, "settings": settings}),
             };
             let mut ends = Endpoints::new(&dir.join("run"));
-            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None).unwrap().0
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None, false).unwrap().0
         };
         let before = "-name|anthem: plain|-machine|q35,accel=kvm,sata=off|-cpu|Haswell-noTSX,stepping=3|-m|6G|-smp|4|-vga|std|-vnc|unix:vnc.sock|\
             -display|none|-qmp|unix:qmp.sock,server=on,wait=off|-qmp|unix:run-qmp.sock,server=on,wait=off|-qmp|unix:adb-qmp.sock,server=on,wait=off|\
@@ -528,7 +595,10 @@ mod tests {
             let dir = PathBuf::from("/w/machines/s");
             let m = Machine { id: "s".into(), dir: dir.clone(), meta: json!({"name": "s", "settings": settings}) };
             let mut ends = Endpoints::new(&dir.join("run"));
-            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None).unwrap().0.join("|")
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None, false)
+                .unwrap()
+                .0
+                .join("|")
         };
         assert!(line(json!({})).contains("|-drive|file=/w/machines/s/stick.img,format=raw,if=none,id=stick,snapshot=on|"));
         let w = line(json!({"stick_writable": "on"}));
@@ -543,7 +613,10 @@ mod tests {
             let dir = PathBuf::from("/w/machines/g");
             let m = Machine { id: "g".into(), dir: dir.clone(), meta: json!({"name": "g", "settings": settings}) };
             let mut ends = Endpoints::new(&dir.join("run"));
-            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), node).unwrap().0.join("|")
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), node, false)
+                .unwrap()
+                .0
+                .join("|")
         };
         let virtio = line(json!({"gpu": "virtio", "displays": 2}), None);
         assert!(virtio.contains("|-machine|q35,accel=kvm,sata=off,memory-backend=mem|"), "{virtio}");
@@ -564,6 +637,40 @@ mod tests {
             "{three_d}"
         );
         assert!(line(json!({"gpu": "virtio-3d"}), None).contains("|-display|egl-headless|"));
+        // screen=native with a QEMU that has the D-Bus display: no QEMU VNC, the display's own machine protocol
+        let dir = PathBuf::from("/w/machines/g");
+        let m = Machine { id: "g".into(), dir: dir.clone(), meta: json!({"name": "g", "settings": {"gpu": "virtio-3d"}}) };
+        let mut ends = Endpoints::new(&dir.join("run"));
+        let (args, _, vnc) =
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), Some(node), true)
+                .unwrap();
+        let native = args.join("|");
+        assert!(
+            native.contains(
+                "|-display|dbus,p2p=yes,gl=on,rendernode=/dev/dri/renderD128|-qmp|unix:display-qmp.sock,server=on,wait=off|-fw_cfg|name=opt/anthem/scanout,string=1|"
+            ),
+            "{native}"
+        );
+        assert!(!native.contains("-vnc") && vnc == ["vnc"], "{native}");
+        // gpu=virtio on the D-Bus display: no GL, QEMU's VNC stays
+        let m = Machine { id: "g".into(), dir: dir.clone(), meta: json!({"name": "g", "settings": {"gpu": "virtio", "displays": 2}}) };
+        let mut ends = Endpoints::new(&dir.join("run"));
+        let (args, _, vnc) =
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None, true).unwrap();
+        let plain = args.join("|");
+        assert!(plain.contains("|-vnc|unix:vnc-1.sock,id=vnc-1,display=vgpu,head=1|-display|dbus,p2p=yes,gl=off|-qmp|unix:display-qmp.sock,server=on,wait=off|"), "{plain}");
+        assert!(vnc == ["vnc", "vnc-1"], "{plain}");
+        // gpu=std on the D-Bus display: the same, one display
+        let m = Machine { id: "g".into(), dir: dir.clone(), meta: json!({"name": "g", "settings": {}}) };
+        let mut ends = Endpoints::new(&dir.join("run"));
+        let (args, _, vnc) =
+            arguments(&m, &mut ends, Path::new("/no/qemu"), true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None, true).unwrap();
+        let std = args.join("|");
+        assert!(
+            std.contains("|-vga|std|-vnc|unix:vnc.sock|-display|dbus,p2p=yes,gl=off|-qmp|unix:display-qmp.sock,server=on,wait=off|"),
+            "{std}"
+        );
+        assert!(vnc == ["vnc"] && !std.contains("fw_cfg"), "{std}");
     }
 
     #[test]
