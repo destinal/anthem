@@ -11,7 +11,7 @@ use anyhow::{bail, Result};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Frame {
@@ -308,6 +308,41 @@ impl Screen {
     }
 }
 
+/// One picture of the screen behind `find` as it is now: (width, height, 4 bytes a pixel: blue, green, red,
+/// nothing). For a display QEMU cannot screendump: with gpu=virtio-3d the frames are GL textures, which
+/// egl-headless reads back for VNC only (QEMU's screendump answers "no surface").
+pub fn grab(find: impl Fn() -> Option<Endpoint> + Send + 'static, timeout: Duration) -> Result<(usize, usize, Vec<u8>)> {
+    let sc = Screen::open(find);
+    let until = Instant::now() + timeout;
+    while !(sc.connected() && sc.generation() > 0) {
+        if Instant::now() > until {
+            sc.close();
+            bail!("the display's VNC socket gave no picture within {} seconds (is the machine running?)", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // (a first picture can come in more than one update, a change of size first)
+    std::thread::sleep(Duration::from_millis(300));
+    let (w, h) = sc.size();
+    let mut pixels = vec![0; w * h * 4];
+    let copied = sc.copy(&mut pixels);
+    sc.close();
+    if !copied {
+        bail!("the display changed its size while it was read: try again");
+    }
+    Ok((w, h, pixels))
+}
+
+/// A picture from `grab` as a PPM file (what QEMU's screendump writes).
+pub fn ppm(w: usize, h: usize, pixels: &[u8]) -> Vec<u8> {
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    out.reserve(w * h * 3);
+    for p in pixels.chunks_exact(4).take(w * h) {
+        out.extend([p[2], p[1], p[0]]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,5 +355,11 @@ mod tests {
         assert_eq!(evdev_to_scancode(125), Some(0xdb)); // left Meta
         assert_eq!(evdev_to_scancode(0), None);
         assert_eq!(evdev_to_scancode(240), None);
+    }
+
+    #[test]
+    fn a_picture_as_ppm() {
+        // two pixels: red, then blue (stored blue, green, red, nothing)
+        assert_eq!(ppm(2, 1, &[0, 0, 255, 0, 255, 0, 0, 0]), b"P6\n2 1\n255\n\xff\0\0\0\0\xff".to_vec());
     }
 }

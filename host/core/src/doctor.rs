@@ -81,6 +81,8 @@ pub struct Facts {
     pub virtiofsd: Option<PathBuf>,
     /// the kernel has an IOMMU switched on (PCI devices can be passed to a machine)
     pub iommu: bool,
+    /// gpu=virtio-3d: the Vulkan driver and render node a machine would get (gpu_vulkan=auto), or why there is none
+    pub vulkan: std::result::Result<String, String>,
     pub versions: Vec<VersionFact>,
 }
 
@@ -298,6 +300,22 @@ pub fn judge(f: &Facts) -> Vec<Check> {
         "Needed for gpu=virtio with gpu_blob=on.",
         "sudo modprobe udmabuf",
     ));
+    out.push(match &f.vulkan {
+        Ok(found) => Check::new(
+            "vulkan",
+            "3D for guests",
+            Level::Ok,
+            format!("a Vulkan driver for a graphics card: {found}"),
+            "Needed for gpu=virtio-3d.".to_string(),
+        ),
+        Err(why) => Check::new(
+            "vulkan",
+            "3D for guests",
+            Level::Info,
+            "no Vulkan driver for a graphics card".to_string(),
+            format!("Needed for gpu=virtio-3d: {why}"),
+        ),
+    });
     out.push(optional(
         "vsock",
         "Host-guest sockets",
@@ -418,6 +436,12 @@ pub fn gather() -> Facts {
         qemu_img: beside.or_else(|| paths::on_path("qemu-img")),
         virtiofsd: paths::helper("virtiofsd"),
         iommu: std::fs::read_dir("/sys/class/iommu").map(|d| d.count() > 0).unwrap_or(false),
+        vulkan: crate::vulkan::for_machine("auto")
+            .map(|c| {
+                let node = c.rendernode.map(|n| format!(", drawing on {}", n.display())).unwrap_or_default();
+                format!("{} ({}){node}", c.kind, c.icd.display())
+            })
+            .map_err(|e| e.to_string()),
         versions: crate::versions::list()
             .iter()
             .map(|v| {
@@ -458,6 +482,7 @@ mod tests {
             qemu_img: Some(PathBuf::from("/usr/bin/qemu-img")),
             virtiofsd: Some(PathBuf::from("/usr/lib/virtiofsd")),
             iommu: true,
+            vulkan: Ok("nvidia (/usr/share/vulkan/icd.d/nvidia_icd.json), drawing on /dev/dri/renderD128".into()),
             versions: vec![
                 VersionFact { label: "macOS 1".into(), ready: true, begun: true, needs_gb: 60 },
                 VersionFact { label: "macOS 2".into(), ready: false, begun: false, needs_gb: 140 },

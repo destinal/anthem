@@ -68,7 +68,8 @@ usage: anthem <command>
                                      brightness-up, brightness-down, tap, tap2 (a right click). macOS does not answer
                                      everything yet: README, \"A laptop\"
   screenshot ID FILE.ppm [--display N]
-                                     a picture of a display (QEMU's screendump: PPM), the first unless N says another
+                                     a picture of a display (QEMU's screendump: PPM; gpu=virtio-3d: read over
+                                     its VNC socket), the first unless N says another
   adb ID [COMMAND ...]               a root shell in the running machine's guest, through its adb daemon, in this
                                      terminal (Ctrl-] leaves). With COMMAND: runs it there - its output on standard
                                      output, its errors on standard error, its exit status this program's. No adb
@@ -342,6 +343,9 @@ fn main() {
                 if let Some((p, a)) = plan.virtiofsd {
                     println!("\n(first) {} {}", p.display(), a.join(" "));
                 }
+                for (k, v) in plan.env {
+                    println!("\n(environment) {k}={v}");
+                }
             }
             "laptop" => laptop::run(&args)?,
             "qmp" => {
@@ -355,15 +359,26 @@ fn main() {
                 let file = args.get(2).filter(|a| !a.starts_with("--")).ok_or_else(|| anyhow!("screenshot ID FILE.ppm [--display N]"))?;
                 let file = std::path::absolute(file)?;
                 let mut a = json!({"filename": file});
+                let gpu = settings::text(m.settings(), "gpu");
+                let mut head = 0;
                 if let Some(n) = value(&args, "--display") {
-                    let n: u64 = n.parse().map_err(|_| anyhow!("--display N: a number from 0"))?;
-                    if settings::text(m.settings(), "gpu") != "virtio" {
+                    head = n.parse().map_err(|_| anyhow!("--display N: a number from 0"))?;
+                    if gpu != "virtio" && gpu != "virtio-3d" {
                         bail!("--display: this machine has one display (gpu=std)");
                     }
                     a["device"] = json!("vgpu");
-                    a["head"] = json!(n);
+                    a["head"] = json!(head);
                 }
-                m.qmp("screendump", a)?;
+                if gpu == "virtio-3d" {
+                    // QEMU's screendump has no picture of a GL display (egl-headless reads it back for VNC alone):
+                    // the picture comes from the display's VNC socket instead
+                    let (id, name) = (m.id.clone(), if head == 0 { "vnc".to_string() } else { format!("vnc-{head}") });
+                    let find = move || Machine::open(&id).ok()?.endpoints().find(&name);
+                    let (w, h, pixels) = anthem_core::rfb::grab(find, std::time::Duration::from_secs(10))?;
+                    std::fs::write(&file, anthem_core::rfb::ppm(w, h, &pixels))?;
+                } else {
+                    m.qmp("screendump", a)?;
+                }
                 println!("{}", file.display());
             }
             "adb" if args.len() > 2 => {

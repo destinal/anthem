@@ -330,8 +330,9 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
         // VT-d instead of dart=0: the stick keeps the DMAR table visible (experimental)
         env.push(("M27_VTD", "1".into()));
     }
-    if settings::text(set, "gpu") == "virtio" {
-        // AnathemaFB takes the display over (anfb=1), which its virtio-gpu backend needs
+    if matches!(settings::text(set, "gpu").as_str(), "virtio" | "virtio-3d") {
+        // AnathemaFB takes the display over (anfb=1), which its virtio-gpu backend needs (virtio-3d: the same GPU,
+        // its 3D not used by macOS yet)
         env.push(("M27_FB", "1".into()));
         env.push(("M27_ANFB", "1".into()));
     }
@@ -447,8 +448,9 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
     if let Some(first) = d["missing"].as_array().and_then(|a| a.first()).and_then(Value::as_str) {
         bail!("the engine cannot build a stick yet: {first} (anthem engine macos={})", v.build);
     }
-    if settings::text(m.settings(), "gpu") == "virtio" && d["can"]["virtio_gpu"] == false {
-        bail!("gpu=virtio needs AnathemaFB's virtio-gpu backend, which this Anathema checkout ({}) does not have", e.checkout.display());
+    let gpu = settings::text(m.settings(), "gpu");
+    if (gpu == "virtio" || gpu == "virtio-3d") && d["can"]["virtio_gpu"] == false {
+        bail!("gpu={gpu} needs AnathemaFB's virtio-gpu backend, which this Anathema checkout ({}) does not have", e.checkout.display());
     }
     if settings::on(m.settings(), "iommu") && d["can"]["vtd"] == false {
         // (its stick would boot with dart=0, and macOS would leave the IOMMU unused without a word)
@@ -565,7 +567,7 @@ mod tests {
     fn switches_follow_the_settings() {
         let has = |set: Value, k: &str| stick_switches(&set).iter().any(|(s, _)| *s == k);
         assert!(has(json!({}), "M27_HEADLESS") && !has(json!({}), "M27_FB"));
-        assert!(has(json!({"gpu": "virtio"}), "M27_FB"));
+        assert!(has(json!({"gpu": "virtio"}), "M27_FB") && has(json!({"gpu": "virtio-3d"}), "M27_ANFB"));
         assert!(has(json!({"laptop": "on"}), "M27_LAPTOP") && !has(json!({"laptop_lid": "on"}), "M27_LAPTOP"));
         assert!(has(json!({"wifi": "ax200"}), "M27_WIFI") && !has(json!({}), "M27_WIFI"));
     }
