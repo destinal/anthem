@@ -153,6 +153,9 @@ fn viewer(mut s: Box<dyn Stream>, head: &Head, screen: Arc<Screen>, stop: &Atomi
         s.write_all(&[1, 1])?;
         let mut kind = [0u8];
         s.read_exact(&mut kind)?;
+        if kind != [1] {
+            return Err(std::io::Error::other("viewer declined the offered security type"));
+        }
         if minor >= 8 {
             s.write_all(&0u32.to_be_bytes())?;
         }
@@ -214,7 +217,7 @@ fn messages(r: &mut dyn Stream, screen: &Screen, asked: &(Mutex<Asked>, Condvar)
                     ],
                     shift: [f[10] as u32, f[11] as u32, f[12] as u32],
                 };
-                if f[3] == 0 || ![1, 2, 4].contains(&fmt.bytes) {
+                if f[3] == 0 || ![8, 16, 32].contains(&f[0]) || fmt.shift.iter().any(|&n| n >= u32::from(f[0])) {
                     return Err(std::io::Error::other("a palette or odd pixel size is not served"));
                 }
                 asked.0.lock().unwrap().format = Some(fmt);
@@ -330,13 +333,14 @@ fn frames(
         let generation = screen.generation();
         let mut rects: Vec<(usize, usize, usize, usize, i32)> = Vec::new();
         let frame = head.frame(screen, generation);
+        let mut resized = false;
         if let Some((w, h, _)) = &frame {
             if (*w, *h) != size {
                 if !desktop_size {
                     return Err(std::io::Error::other("the picture's size changed and the viewer cannot follow"));
                 }
                 size = (*w, *h);
-                rects.push((0, 0, *w, *h, DESKTOP_SIZE));
+                resized = true;
                 shown.clear();
             }
         }
@@ -360,7 +364,11 @@ fn frames(
         }
         let (w, h) = size;
         let px = frame.as_ref().map(|f| f.2.clone());
-        if let Some(px) = &px {
+        if resized {
+            // DesktopSize must end this update. Send new pixels on the
+            // next request even if it is incremental and the guest is idle.
+            rects.push((0, 0, w, h, DESKTOP_SIZE));
+        } else if let Some(px) = &px {
             let full = !incremental || shown.len() != px.len();
             let mut y = 0;
             while y < h {
@@ -380,11 +388,13 @@ fn frames(
             } else {
                 shown.copy_from_slice(px);
             }
-        } else if !incremental {
-            // no picture to be had: black, so that the viewer has an answer
+        } else if !incremental || (!shown.is_empty() && screen.size() == (0, 0)) {
+            // A disabled display goes black even for incremental requests.
+            // Forget the previous picture in case the same one returns.
+            shown.clear();
             rects.push((0, 0, w, h, 0));
         }
-        sent_generation = Some(generation);
+        sent_generation = (!resized).then_some(generation);
         if rects.is_empty() {
             // (the generation went up with nothing new to see: answered when there is something)
             asked.0.lock().unwrap().update.get_or_insert(true);
@@ -422,7 +432,9 @@ fn frames(
 /// The pointer picture now: its serial and whether it shows (0: the guest gave none).
 fn cursor_now(screen: &Screen) -> (u64, bool) {
     let (serial, _, shows) = screen.cursor();
-    (serial, shows)
+    // Serial zero never produces a cursor rectangle. Treat it as hidden
+    // or an incremental request would stay ready and spin until CursorDefine.
+    (serial, serial != 0 && shows)
 }
 
 /// A Cursor pseudo-encoding's data: the pixels in the viewer's format, then a mask of the opaque ones (a bit a pixel,
@@ -520,6 +532,46 @@ fn keysym_to_evdev(sym: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_cursor_yet_is_not_an_update() {
+        let screen = Screen::open(|| None, 0, true, None);
+        assert_eq!(cursor_now(&screen), (0, false));
+    }
+
+    #[test]
+    fn resize_then_pixels_on_an_idle_screen() {
+        use std::os::unix::net::UnixStream;
+        let screen = Screen::open(|| None, 0, true, None);
+        let head = Head {
+            find: Arc::new(|| None),
+            head: 0,
+            render_node: None,
+            inner: Mutex::new(HeadInner { last: Some((0, 2, 1, Arc::new(vec![7; 8]))), ..Default::default() }),
+        };
+        let asked = (Mutex::new(Asked { desktop_size: true, update: Some(false), ..Default::default() }), Condvar::new());
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| frames(&mut server, &head, &screen, &asked, (1, 1), &stop));
+            let mut size = [0; 16];
+            let first = client.read_exact(&mut size);
+            asked.0.lock().unwrap().update = Some(true);
+            asked.1.notify_all();
+            let mut frame = [0; 24];
+            let next = client.read_exact(&mut frame);
+            asked.0.lock().unwrap().gone = true;
+            asked.1.notify_all();
+            worker.join().unwrap().unwrap();
+            first.unwrap();
+            next.unwrap();
+            assert_eq!(size[3], 1);
+            assert_eq!(size[12..], DESKTOP_SIZE.to_be_bytes());
+            assert_eq!(frame[12..16], [0; 4]);
+            assert_eq!(frame[16..], [7; 8]);
+        });
+    }
 
     #[test]
     fn keys_by_symbol() {
