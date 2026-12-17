@@ -260,7 +260,7 @@ impl Buf {
     /// row where the buffer is upside down).
     pub fn first_row(&self) -> u32 {
         if self.y0_top {
-            self.backing_height.saturating_sub(self.y + self.height)
+            self.backing_height.saturating_sub(self.y).saturating_sub(self.height)
         } else {
             self.y
         }
@@ -388,7 +388,11 @@ impl Reader {
                 (g.glFramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
                 self.held = Some(Held { serial: b.serial, image: img, tex, fb, external: false, target: 0 });
                 if (g.glCheckFramebufferStatus)(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE {
-                    self.read_external(b)?;
+                    if let Err(e) = self.read_external(b) {
+                        // Do not cache an incomplete framebuffer for this serial.
+                        self.forget();
+                        return Err(e);
+                    }
                 }
             }
             let g = &self.gl;
@@ -408,6 +412,11 @@ impl Reader {
                 to.as_mut_ptr() as *mut c_void,
             );
             (g.glFinish)();
+            let error = (g.glGetError)();
+            if error != GL_NO_ERROR {
+                self.forget();
+                bail!("the dma-buf read failed (GL error {error:#x})");
+            }
             // red, green, blue, alpha in memory to blue, green, red, nothing; rows in the buffer's order (GL's row 0
             // is the buffer's first). Seen on QEMU's virgl scanouts: y0_top set, and the buffer's first row the
             // picture's bottom one (y0_top names the GL texture's sense: its y = 0, at the bottom in GL, is the top)
@@ -617,4 +626,44 @@ pub fn read_mapped_into(b: &Buf, to: &mut [u8]) -> Result<()> {
 
 pub fn fourcc_name(f: u32) -> String {
     String::from_utf8_lossy(&f.to_le_bytes()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    #[test]
+    fn linear_readback_respects_offset_crop_and_orientation() {
+        let fd = unsafe { libc::memfd_create(c"test".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(fd >= 0);
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(&[0; 4]).unwrap();
+        for row in 0..3 {
+            file.write_all(&[0, 0, 0, 0, row, 2, 3, 255, 0, 0, 0, 0]).unwrap();
+        }
+        let mut b = Buf {
+            fd: file.as_raw_fd(),
+            x: 1,
+            y: 0,
+            width: 1,
+            height: 2,
+            offset: 4,
+            stride: 12,
+            backing_width: 3,
+            backing_height: 3,
+            fourcc: XR24,
+            modifier: DRM_FORMAT_MOD_LINEAR,
+            y0_top: false,
+            serial: 1,
+        };
+        let mut pixels = Vec::new();
+        read_mapped(&b, &mut pixels).unwrap();
+        assert_eq!(pixels, [0, 2, 3, 0, 1, 2, 3, 0]);
+        b.y0_top = true;
+        b.fourcc = XB24;
+        read_mapped(&b, &mut pixels).unwrap();
+        assert_eq!(pixels, [3, 2, 2, 0, 3, 2, 1, 0]);
+    }
 }

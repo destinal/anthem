@@ -807,25 +807,28 @@ impl Readback {
                         Ok(r) => reader = Some(r),
                         Err(e) if !said => {
                             said = true;
-                            eprintln!("the D-Bus display's picture cannot be read back: {e:#}");
+                            eprintln!("EGL could not start for readback, trying a linear mapping: {e:#}");
                         }
                         Err(_) => {}
                     }
                 }
-                let px = reader.as_mut().and_then(|r| {
-                    let b = d.buf(serial);
-                    let mut px = Vec::new();
-                    match r.read(&b, &mut px) {
-                        Ok(()) => Some(px),
-                        Err(e) => {
-                            if !said {
-                                said = true;
-                                eprintln!("the D-Bus display's picture was not read back: {e:#}");
-                            }
-                            None
+                let b = d.buf(serial);
+                let mut px = Vec::new();
+                // A linear scanout can still be read when EGL itself is unavailable.
+                let result = match reader.as_mut() {
+                    Some(r) => r.read(&b, &mut px),
+                    None => crate::glread::read_mapped(&b, &mut px),
+                };
+                let px = match result {
+                    Ok(()) => Some(px),
+                    Err(e) => {
+                        if !said {
+                            said = true;
+                            eprintln!("the D-Bus display's picture was not read back: {e:#}");
                         }
+                        None
                     }
-                });
+                };
                 let _ = answer.send(px);
             }
         });
