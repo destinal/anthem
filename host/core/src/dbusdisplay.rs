@@ -404,12 +404,20 @@ fn send_with_fd(s: &UnixStream, data: &[u8], fd: Option<RawFd>) -> Result<()> {
 }
 
 /// A display of the machine (`head`: 0 the first) over D-Bus, while it lasts.
+///
+/// QEMU's peer-to-peer D-Bus display has ONE client connection at a time: each new client's connection (`add_client`)
+/// replaces the one before, which QEMU closes. What a client registered stays, though: each listener is a connection
+/// of its own, and the picture keeps coming over it. So a display lasts as long as its listener, whatever happens to
+/// the client connection; keys and the pointer go over a client connection made again when one is needed. (Taking the
+/// client connection's end for the display's end made two clients of one machine - Anthem's window and the run's VNC,
+/// or two windows - throw each other out every 0.3 s, and the window black each time: a strobe.)
 struct Session {
-    // (the connections are kept: dropping one hangs it up)
-    _conn: zbus::blocking::Connection,
-    _listener: zbus::blocking::Connection,
-    keyboard: KeyboardProxyBlocking<'static>,
-    mouse: MouseProxyBlocking<'static>,
+    /// the listener's connection: frames come over it; QEMU answers a ping on it while the listener is registered
+    listener: zbus::blocking::Connection,
+    qmp: Endpoint,
+    /// the console's object path
+    path: zbus::zvariant::OwnedObjectPath,
+    input: Mutex<Option<Input>>,
     /// the guest's pointer device is absolute now (QEMU says so per console; it changes as the guest takes a
     /// device up: a tablet is not absolute before the guest's USB has it, so it is asked again, `alive`)
     absolute: AtomicBool,
@@ -417,10 +425,31 @@ struct Session {
     last: Mutex<Option<(i32, i32)>>,
 }
 
+/// A client connection for keys and the pointer.
+struct Input {
+    // (kept: dropping it hangs it up)
+    _conn: zbus::blocking::Connection,
+    keyboard: KeyboardProxyBlocking<'static>,
+    mouse: MouseProxyBlocking<'static>,
+}
+
+impl Input {
+    fn on(conn: zbus::blocking::Connection, path: &zbus::zvariant::OwnedObjectPath) -> Result<Input> {
+        let keyboard = KeyboardProxyBlocking::builder(&conn).path(path.clone())?.build()?;
+        let mouse = MouseProxyBlocking::builder(&conn).path(path.clone())?.cache_properties(zbus::proxy::CacheProperties::No).build()?;
+        Ok(Input { _conn: conn, keyboard, mouse })
+    }
+}
+
+/// A client connection to QEMU's D-Bus display over its machine protocol at `qmp`.
+fn client(qmp: &Endpoint) -> Result<zbus::blocking::Connection> {
+    let stream = attach(qmp)?;
+    Ok(zbus::blocking::connection::Builder::async_io_unix_stream(stream).p2p().build()?)
+}
+
 impl Session {
     fn open(qmp: &Endpoint, head: u32, shared: Arc<Shared>, dmabuf: bool) -> Result<Session> {
-        let stream = attach(qmp)?;
-        let conn = zbus::blocking::connection::Builder::async_io_unix_stream(stream).p2p().build()?;
+        let conn = client(qmp)?;
         // the consoles are objects under /org/qemu/Display1: the graphic one with this head
         let om = zbus::blocking::fdo::ObjectManagerProxy::builder(&conn).destination("org.qemu")?.path("/org/qemu/Display1")?.build()?;
         let mut path = None;
@@ -434,12 +463,8 @@ impl Session {
                 break;
             }
         }
-        let path = path.ok_or_else(|| anyhow!("QEMU has no graphic display {head}"))?;
+        let path: zbus::zvariant::OwnedObjectPath = path.ok_or_else(|| anyhow!("QEMU has no graphic display {head}"))?;
         let console = ConsoleProxyBlocking::builder(&conn).path(path.clone())?.build()?;
-        let keyboard = KeyboardProxyBlocking::builder(&conn).path(path.clone())?.build()?;
-        let mouse = MouseProxyBlocking::builder(&conn).path(path)?.cache_properties(zbus::proxy::CacheProperties::No).build()?;
-        let absolute = AtomicBool::new(mouse.is_absolute().unwrap_or(false));
-        said!(1, "pointer absolute: {}", absolute.load(Ordering::SeqCst));
         let (ours, theirs) = UnixStream::pair()?;
         console.register_listener(Fd::from(&theirs))?;
         drop(theirs);
@@ -448,20 +473,71 @@ impl Session {
             .serve_at("/org/qemu/Display1/Listener", Listener { shared: shared.clone(), dmabuf })?
             .serve_at("/org/qemu/Display1/Listener", MapListener { shared, map: None })?
             .build()?;
-        Ok(Session { _conn: conn, _listener: listener, keyboard, mouse, absolute, last: Mutex::new(None) })
+        let input = Input::on(conn, &path)?;
+        let absolute = AtomicBool::new(input.mouse.is_absolute().unwrap_or(false));
+        said!(1, "pointer absolute: {}", absolute.load(Ordering::SeqCst));
+        Ok(Session { listener, qmp: qmp.clone(), path, input: Mutex::new(Some(input)), absolute, last: Mutex::new(None) })
     }
 
-    /// QEMU still answers (a property read: an error once QEMU has gone); the pointer's kind taken from the answer
+    /// The listener is still QEMU's (it answers a ping over the listener's own connection); the pointer's kind is
+    /// taken again where there is a client connection (one another client took over is let go: made again when
+    /// keys or the pointer need it).
     fn alive(&self) -> bool {
-        match self.mouse.inner().get_property::<bool>("IsAbsolute") {
-            Ok(a) => {
-                if self.absolute.swap(a, Ordering::SeqCst) != a {
-                    said!(1, "pointer absolute: {a}");
-                }
-                true
-            }
-            Err(_) => false,
+        let ping = zbus::blocking::fdo::PeerProxy::builder(&self.listener)
+            .destination("org.qemu")
+            .and_then(|b| b.path("/org/qemu/Display1"))
+            .and_then(|b| b.build())
+            .and_then(|p| p.ping());
+        if let Err(e) = ping {
+            said!(1, "the listener is gone: {e}");
+            return false;
         }
+        let mut input = self.input.lock().unwrap();
+        if let Some(i) = input.as_ref() {
+            match i.mouse.inner().get_property::<bool>("IsAbsolute") {
+                Ok(a) => {
+                    if self.absolute.swap(a, Ordering::SeqCst) != a {
+                        said!(1, "pointer absolute: {a}");
+                    }
+                }
+                Err(e) => {
+                    said!(1, "the client connection is gone ({e}): made again for the next key or move");
+                    *input = None;
+                }
+            }
+        }
+        true
+    }
+
+    /// `f` with a client connection: the one there is, else a new one (QEMU then closes another client's); once
+    /// more with a new one when the call fails on it.
+    fn with_input<T>(&self, f: impl Fn(&Input) -> zbus::Result<T>) -> Option<T> {
+        let mut input = self.input.lock().unwrap();
+        for _ in 0..2 {
+            if input.is_none() {
+                match client(&self.qmp).and_then(|c| Input::on(c, &self.path)) {
+                    Ok(i) => {
+                        let a = i.mouse.is_absolute().unwrap_or(false);
+                        self.absolute.store(a, Ordering::SeqCst);
+                        said!(1, "a new client connection for keys and the pointer (pointer absolute: {a})");
+                        *input = Some(i);
+                    }
+                    Err(e) => {
+                        said!(1, "no client connection: {e:#}");
+                        return None;
+                    }
+                }
+            }
+            match f(input.as_ref().unwrap()) {
+                Ok(v) => return Some(v),
+                Err(zbus::Error::MethodError(..)) | Err(zbus::Error::FDO(_)) => return None,
+                Err(e) => {
+                    said!(1, "the client connection failed ({e}): made again");
+                    *input = None;
+                }
+            }
+        }
+        None
     }
 
     /// The pointer to the display's pixel x, y: absolute where the guest has an absolute device, else moved by the
@@ -470,15 +546,16 @@ impl Session {
         let mut last = self.last.lock().unwrap();
         match pointer_move(self.absolute.load(Ordering::SeqCst), *last, x, y) {
             Move::To(x, y) => {
-                let r = self.mouse.set_abs_position(x, y);
+                let r = self.with_input(|i| i.mouse.set_abs_position(x, y));
                 said!(2, "SetAbsPosition {x},{y}: {r:?}");
-                if r.is_err() {
+                if r.is_none() {
                     // (QEMU took the device for not absolute: asked again at once)
-                    let _ = self.alive();
+                    let a = self.with_input(|i| i.mouse.is_absolute()).unwrap_or(false);
+                    self.absolute.store(a, Ordering::SeqCst);
                 }
             }
             Move::By(dx, dy) => {
-                let r = self.mouse.rel_motion(dx, dy);
+                let r = self.with_input(|i| i.mouse.rel_motion(dx, dy));
                 said!(2, "RelMotion {dx},{dy}: {r:?}");
             }
             Move::None => {}
@@ -727,7 +804,8 @@ impl Screen {
         let mut held = self.buttons.lock().unwrap();
         for (bit, b) in [(crate::rfb::LEFT, BUTTON_LEFT), (crate::rfb::MIDDLE, BUTTON_MIDDLE), (crate::rfb::RIGHT, BUTTON_RIGHT)] {
             if buttons & bit != *held & bit {
-                let r = if buttons & bit != 0 { s.mouse.press(b) } else { s.mouse.release(b) };
+                let down = buttons & bit != 0;
+                let r = s.with_input(|i| if down { i.mouse.press(b) } else { i.mouse.release(b) });
                 said!(2, "{} {b} at {x},{y}: {r:?}", if buttons & bit != 0 { "Press" } else { "Release" });
             }
         }
@@ -740,15 +818,14 @@ impl Screen {
         s.point(x, y);
         let b = if steps > 0 { WHEEL_UP } else { WHEEL_DOWN };
         for _ in 0..steps.unsigned_abs().min(20) {
-            let _ = s.mouse.press(b);
-            let _ = s.mouse.release(b);
+            s.with_input(|i| i.mouse.press(b).and_then(|_| i.mouse.release(b)));
         }
     }
     /// A key by QEMU's number for it (the PC scancode, 0xe0 xx as 0x80 | xx); false when there is no display.
     pub fn key_code(&self, code: u32, down: bool) -> bool {
         let g = self.session.lock().unwrap();
         let Some(s) = g.as_ref() else { return false };
-        if down { s.keyboard.press(code) } else { s.keyboard.release(code) }.is_ok()
+        s.with_input(|i| if down { i.keyboard.press(code) } else { i.keyboard.release(code) }).is_some()
     }
 
     /// A key by Linux's number for it; false when it has no PC scancode or there is no display.
@@ -756,7 +833,7 @@ impl Screen {
         let Some(code) = evdev_to_scancode(evdev) else { return false };
         let g = self.session.lock().unwrap();
         let Some(s) = g.as_ref() else { return false };
-        if down { s.keyboard.press(code) } else { s.keyboard.release(code) }.is_ok()
+        s.with_input(|i| if down { i.keyboard.press(code) } else { i.keyboard.release(code) }).is_some()
     }
 }
 
