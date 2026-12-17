@@ -8,7 +8,7 @@ computer's graphics card, through virglrenderer. Experimental.
   and configures QEMU with virglrenderer and OpenGL. Build dependencies: epoxy, gbm, libdrm and the Vulkan loader.
   `ANTHEM_3D=off` skips it. Rebuild older installations before using native scanout.
   A custom QEMU needs the scanout and flush changes in
-  [fork PR #15](https://github.com/destinal/anthem-qemu/pull/15). The presence of
+  [fork PR #15](https://github.com/destinal/anthem-qemu/pull/15) (merged into the fork's anthem/v11.1.4). The presence of
   `dbus` in `-display help` alone does not establish support for those changes.
 - **Settings.** `gpu=virtio-3d`, and `gpu_vulkan=auto|nvidia|amd|intel|lavapipe` for the one host Vulkan driver the
   guest sees (`auto`: the graphics card's, never lavapipe). Both are in the command line and the GUI's machine

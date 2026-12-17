@@ -620,7 +620,7 @@ mod tests {
             let dir = PathBuf::from("/w/machines/v");
             let m = Machine { id: "v".into(), dir: dir.clone(), meta: json!({"name": "v", "settings": {"input": input, "sound": "off"}}) };
             let mut ends = Endpoints::new(&dir.join("run"));
-            arguments(&m, &mut ends, program, true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None).unwrap().0
+            arguments(&m, &mut ends, program, true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None, false).unwrap().0
         };
         let dir = std::env::temp_dir().join(format!("anthem-test-buttons-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
