@@ -102,3 +102,34 @@ A guest hardware cursor (an AnathemaFB with virtio-gpu's cursor plane, on a test
 pointer pictures (arrow, I-beam, crosshair, hands, resize arrows) became this computer's pointer over the window,
 also over a full-screen program's directly scanned-out frames; the run's VNC sends them with the Cursor
 pseudo-encoding. Not yet seen: the relative pointer when grabbed.
+
+## High-priority GPU queues (`gpu_priority=high`)
+
+A guest's Vulkan can ask for a queue's priority (VK_KHR_global_priority; Anathema's Metal layer asks HIGH for
+WindowServer). Venus passes the request to this computer's driver, in virglrenderer's render server - the process
+QEMU starts for Venus, which makes the host's Vulkan device. NVIDIA's driver grants HIGH and REALTIME only to a
+process with CAP_SYS_NICE in effect; without it the guest is refused (VK_ERROR_NOT_PERMITTED) and sees MEDIUM only.
+
+`gpu_priority=high` (off by default; gpu=virtio-3d) starts the render server with that one capability:
+
+- `anthem install-qemu` (once, and again after each build of virglrenderer; `--dry-run` says the commands) puts a
+  copy of the render server and `anthem-render-server` (`qemu/render-server-launch.c`, built by `build.sh`) in
+  `/opt/anthem/qemu/libexec`, root-owned, with sudo, and gives the launcher the file capability `cap_sys_nice+p`.
+  Nothing else changes; `sudo rm -rf /opt/anthem` undoes it. It refuses a program with a library path of its own.
+- QEMU's virglrenderer starts the render server through the launcher (`RENDER_SERVER_EXEC_PATH`). The launcher runs
+  only the render server beside it, and only when it and every folder above it are root's alone; it keeps
+  CAP_SYS_NICE alone (passed on as an ambient capability), sets no_new_privs, runs as the user, and makes the
+  render server's environment from a short list (no `LD_*`, no Vulkan layer or loader paths, HOME and the XDG
+  folders an empty root-owned folder; the Vulkan driver list Anthem gives only where every file is root's).
+- QEMU itself has no capability, and nothing the user can write decides what runs with it.
+
+The trade-off: CAP_SYS_NICE lets its holder change the nice value, real-time scheduling, CPU affinity and I/O
+priority of any process of this computer, and move any process's memory between NUMA nodes (no file, network or
+root powers). A guest that broke into the render server could use that to slow this computer down, and the guest's
+high-priority GPU work goes before the desktop's. NVIDIA's shader disk cache is off in the render server (no home).
+
+Seen (RTX 5060 Ti, macOS 27.3 guest, `vkprio` through Venus): with `gpu_priority=high` the queue family advertises
+LOW, MEDIUM, HIGH and REALTIME and all four devices are made; the render server runs as the user with only
+CAP_SYS_NICE (CapEff 0x800000, NoNewPrivs 1) and QEMU with none. With `normal` (and before the install): MEDIUM only,
+HIGH and REALTIME refused, as before. The launcher left out a Vulkan driver list in the user's folder, and refused to
+start as a copy outside the root-owned folder.

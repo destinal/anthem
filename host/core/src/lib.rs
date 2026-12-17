@@ -12,6 +12,8 @@ pub mod engine;
 pub mod glob;
 #[cfg(target_os = "linux")]
 pub mod glread;
+#[cfg(target_os = "linux")]
+pub mod gpuprio;
 pub mod guest;
 pub mod jsonfmt;
 pub mod laptop;

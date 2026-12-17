@@ -29,6 +29,9 @@ usage: anthem <command>
                                      what gpu=virtio-3d's zero copy needs of this computer (udmabuf, its limits,
                                      /dev/udmabuf), checked, and the fixes run with sudo after showing them (frames
                                      up to WxH, default 3840x2160). --dry-run: shows them only
+  install-qemu [--dry-run]           for gpu_priority=high: puts virglrenderer's render server and a launcher that
+                                     gives it CAP_SYS_NICE (nothing else) in /opt/anthem/qemu, root-owned, with sudo;
+                                     again after each build of virglrenderer. --dry-run: says the commands only
   where [--tools]                    the folder the machines are kept in; --tools: also the QEMU, firmware and
                                      helper programs this program would use, and whether that QEMU is Anthem's own
   settings [ID] [--json]             every setting a machine has: what it is for, its values and its default;
@@ -552,6 +555,7 @@ fn main() {
                 };
                 anthem_core::zerocopy::host_setup(w, h, has(&args, "--dry-run"), has(&args, "--yes"))?
             }
+            "install-qemu" => anthem_core::gpuprio::install(has(&args, "--dry-run"))?,
             "run" => runner::run(&machine(&args)?)?,
             _ => {
                 eprint!("anthem: there is no command \"{cmd}\"\n\n{USAGE}");

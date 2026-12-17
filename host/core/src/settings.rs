@@ -166,6 +166,18 @@ pub const CATALOGUE: &[Setting] = &[
         ],
     },
     Setting {
+        key: "gpu_priority",
+        group: "Display",
+        label: "GPU queue priority the guest may have",
+        kind: Kind::Choice(&[
+            ("normal", "normal: what any program of this computer gets"),
+            ("high", "high and realtime where the guest asks (Venus's render server started with CAP_SYS_NICE)"),
+        ]),
+        default: "normal",
+        help: "gpu=virtio-3d: whether the guest's Vulkan may have high-priority queues on this computer's graphics card (the driver grants them only to a process with CAP_SYS_NICE). high needs anthem install-qemu once (sudo): a root-owned launcher with that one capability, which starts only virglrenderer's render server; QEMU itself gets none. CAP_SYS_NICE also lets that process renice or real-time schedule any process of this computer (no file, network or root powers), and the guest's high-priority work goes before the desktop's.",
+        needs: &[],
+    },
+    Setting {
         key: "gpu_vulkan",
         group: "Display",
         label: "Vulkan driver for 3D",

@@ -125,6 +125,14 @@ QEMU whose screendump has no GL yet:
     anthem set linux gpu=virtio-3d                    # gpu_vulkan=auto: the graphics card's driver, never lavapipe
     anthem start linux
 
+High-priority GPU queues for a guest's Vulkan (`gpu_priority=high`, off by default) need a root-owned launcher
+that gives virglrenderer's render server CAP_SYS_NICE; `anthem install-qemu` installs it with sudo (what that allows
+and why it is built so: docs/gpu-3d.md):
+
+    anthem install-qemu --dry-run                   # the commands it would run with sudo
+    anthem install-qemu
+    anthem set linux gpu_priority=high
+
 ### A laptop
 
     anthem set desktop laptop=on gpu=virtio

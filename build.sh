@@ -67,3 +67,9 @@ cd "$WORK/build"
 # (the keyboard maps: -vnc does not start without the one it is told, en-us by default)
 ninja qemu-system-x86_64 qemu-img $(ninja -t targets all | sed -n 's|^\(pc-bios/keymaps/[a-z-]*\):.*|\1|p' | sort -u)
 echo "built $WORK/build/qemu-system-x86_64"
+# gpu_priority=high: the launcher that gives Venus's render server CAP_SYS_NICE (anthem install-qemu installs it,
+# root-owned, with virglrenderer's render server beside it)
+if [ ${#three_d[@]} -gt 0 ]; then
+    ${CC:-cc} -O2 -Wall -o "$WORK/build/anthem-render-server" "$HERE/qemu/render-server-launch.c"
+    echo "built $WORK/build/anthem-render-server (anthem install-qemu puts it in place, for gpu_priority=high)"
+fi
