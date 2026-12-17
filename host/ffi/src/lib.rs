@@ -576,18 +576,20 @@ pub unsafe extern "C" fn anthem_screen_notify(s: *const anthem_screen, notify: O
     let _ = (s, notify, context);
 }
 
-/// The window has drawn the frames it was given, and the graphics card is done reading them: QEMU may show the next
-/// one (and tell the guest its buffers are free).
+/// The window finished drawing through the generation sampled before reading the picture.
+/// Updates that arrived while painting still need a draw of their own.
 ///
 /// # Safety
 ///
 /// `s` is a handle from `anthem_screen_open` that has not been closed.
 #[no_mangle]
-pub unsafe extern "C" fn anthem_screen_drawn(s: *const anthem_screen) {
+pub unsafe extern "C" fn anthem_screen_drawn(s: *const anthem_screen, generation: u64) {
     #[cfg(unix)]
-    (*s).native.drawn();
+    // Undo the VNC contribution to anthem_screen_generation. A later VNC
+    // change can only make this bound more conservative.
+    (*s).native.drawn(generation.saturating_sub((*s).vnc.generation()));
     #[cfg(not(unix))]
-    let _ = s;
+    let _ = (s, generation);
 }
 
 /// Changes of the picture the D-Bus display made in the last second (its frame rate); 0 on VNC.

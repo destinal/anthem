@@ -68,6 +68,7 @@ pub struct DmaBuf {
 
 impl DmaBuf {
     /// As glread reads it.
+    #[cfg(target_os = "linux")]
     pub fn buf(&self, serial: u64) -> crate::glread::Buf {
         crate::glread::Buf {
             fd: self.fd.as_raw_fd(),
@@ -137,8 +138,7 @@ impl Dmabuf2Listener {
             modifier,
             y0_top,
         };
-        *self.shared.dmabuf.lock().unwrap() = Some(Arc::new(d));
-        self.shared.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
+        self.shared.dmabuf.replace(Some(d));
         self.shared.changed();
         Ok(())
     }
@@ -162,22 +162,39 @@ struct Pixels {
     data: Vec<u8>,
 }
 
+// The serial identifies the exact resource cached by GL or Qt. Publishing
+// or reading the two separately could tag an old resource with a new serial.
+struct Slot<T>(Mutex<(u64, Option<Arc<T>>)>);
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self(Mutex::new((0, None)))
+    }
+}
+
+impl<T> Slot<T> {
+    fn replace(&self, value: Option<T>) {
+        let mut current = self.0.lock().unwrap();
+        *current = (current.0.wrapping_add(1), value.map(Arc::new));
+    }
+
+    fn snapshot(&self) -> (u64, Option<Arc<T>>) {
+        self.0.lock().unwrap().clone()
+    }
+}
+
 /// What the listener was last told, shared with the screen.
 #[derive(Default)]
 struct Shared {
     pixels: Mutex<Pixels>,
-    dmabuf: Mutex<Option<Arc<DmaBuf>>>,
-    /// goes up with every new dma-buf (a new scanout: another buffer, size or layout)
-    dmabuf_serial: AtomicU64,
+    dmabuf: Slot<DmaBuf>,
     /// goes up with every change of the picture
     generation: AtomicU64,
     /// told after every change (from QEMU's thread): the window schedules a repaint
     notify: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// updates over the last second, for the frame rate
     updates: AtomicU64,
-    cursor: Mutex<Option<Arc<Cursor>>>,
-    /// goes up with every new pointer picture
-    cursor_serial: AtomicU64,
+    cursor: Slot<Cursor>,
     /// the guest hid its pointer (`MouseSet` with on = 0)
     cursor_hidden: AtomicBool,
     /// when QEMU last said `Disable` with nothing since (see `Listener::disable`)
@@ -187,7 +204,7 @@ struct Shared {
     /// the window has drawn since an answer last waited in vain for it
     painting: AtomicBool,
     /// the answers waiting for that
-    waiting: Mutex<Vec<async_channel::Sender<()>>>,
+    waiting: Mutex<Vec<(u64, async_channel::Sender<()>)>>,
 }
 
 /// ms an update's answer waits for a window that has been painting (below the 50 ms after which destinal/anthem-qemu
@@ -213,9 +230,15 @@ impl Shared {
                 ms = ms.max(HOLD_PAINTING);
             }
             let mut w = self.waiting.lock().unwrap();
-            w.retain(|tx| !tx.is_closed()); // (those that waited their time out, with a window that does not paint)
-            w.push(tx);
+            w.retain(|(_, tx)| !tx.is_closed());
+            // Publish the generation and register its waiter under one lock.
+            // Even a paint already in progress can only answer through its own generation.
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            w.push((generation, tx));
+        } else {
+            self.generation.fetch_add(1, Ordering::SeqCst);
         }
+        self.notify_change();
         let shared = self.clone();
         async move {
             if ms == 0 {
@@ -235,11 +258,15 @@ impl Shared {
         }
     }
 
-    fn drawn(&self) {
+    fn drawn(&self, through: u64) {
         self.painting.store(true, Ordering::Relaxed);
-        for tx in self.waiting.lock().unwrap().drain(..) {
+        self.waiting.lock().unwrap().retain(|(generation, tx)| {
+            if *generation > through {
+                return true;
+            }
             let _ = tx.try_send(());
-        }
+            false
+        });
     }
 
     fn shown(&self) {
@@ -247,16 +274,24 @@ impl Shared {
     }
 
     /// The picture goes, a `Disable` ago that nothing followed.
-    fn blank(&self) {
-        *self.disabled.lock().unwrap() = None;
-        *self.dmabuf.lock().unwrap() = None;
-        self.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
+    fn blank_if_due(&self) {
+        let mut disabled = self.disabled.lock().unwrap();
+        if !disabled.is_some_and(|t| t.elapsed() >= DISABLE_GRACE) {
+            return;
+        }
+        *disabled = None;
+        self.dmabuf.replace(None);
         *self.pixels.lock().unwrap() = Pixels::default();
+        drop(disabled);
         self.changed();
     }
 
     fn changed(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.notify_change();
+    }
+
+    fn notify_change(&self) {
         self.updates.fetch_add(1, Ordering::Relaxed);
         if let Some(n) = self.notify.lock().unwrap().as_ref() {
             n();
@@ -314,7 +349,7 @@ impl MapListener {
             p.height = height as usize;
             p.data = vec![0; p.width * p.height * 4];
         }
-        *self.shared.dmabuf.lock().unwrap() = None;
+        self.shared.dmabuf.replace(None);
         self.update_map(0, 0, width as i32, height as i32);
         Ok(())
     }
@@ -325,9 +360,14 @@ impl MapListener {
         if x < 0 || y < 0 || w <= 0 || h <= 0 {
             return;
         }
+        let mut pixels = self.shared.pixels.lock().unwrap();
+        if x as usize >= pixels.width || y as usize >= pixels.height {
+            return;
+        }
         let all = unsafe { std::slice::from_raw_parts(m.at as *const u8, m.len) };
-        let from = &all[m.offset + y as usize * m.stride + x as usize * 4..];
-        copy_rows(&mut self.shared.pixels.lock().unwrap(), x as usize, y as usize, w as usize, h as usize, m.stride, from);
+        let Some(from) = all.get(m.offset + y as usize * m.stride + x as usize * 4..) else { return };
+        copy_rows(&mut pixels, x as usize, y as usize, w as usize, h as usize, m.stride, from);
+        drop(pixels);
         self.shared.shown();
         self.shared.changed();
     }
@@ -356,6 +396,7 @@ impl Listener {
         if format != PIXMAN_X8R8G8B8 && format != PIXMAN_A8R8G8B8 {
             return;
         }
+        self.shared.shown();
         {
             let mut p = self.shared.pixels.lock().unwrap();
             p.width = width as usize;
@@ -363,8 +404,7 @@ impl Listener {
             p.data = vec![0; p.width * p.height * 4];
             copy_rows(&mut p, 0, 0, width as usize, height as usize, stride as usize, &data);
         }
-        self.shared.shown();
-        *self.shared.dmabuf.lock().unwrap() = None;
+        self.shared.dmabuf.replace(None);
         self.shared.changed();
     }
 
@@ -410,8 +450,7 @@ impl Listener {
             modifier,
             y0_top,
         };
-        *self.shared.dmabuf.lock().unwrap() = Some(Arc::new(d));
-        self.shared.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
+        self.shared.dmabuf.replace(Some(d));
         self.shared.changed();
         Ok(())
     }
@@ -423,9 +462,7 @@ impl Listener {
             return Err(zbus::fdo::Error::NotSupported("this listener takes pixels".into()));
         }
         self.shared.shown();
-        let drawn = self.shared.when_drawn();
-        self.shared.changed();
-        drawn.await;
+        self.shared.when_drawn().await;
         Ok(())
     }
 
@@ -454,8 +491,7 @@ impl Listener {
             return;
         }
         let c = Cursor { width: width as u32, height: height as u32, hot_x, hot_y, data };
-        *self.shared.cursor.lock().unwrap() = Some(Arc::new(c));
-        self.shared.cursor_serial.fetch_add(1, Ordering::SeqCst);
+        self.shared.cursor.replace(Some(c));
         self.shared.changed();
     }
 
@@ -835,10 +871,7 @@ impl Screen {
                     ra.store(sh.updates.swap(0, Ordering::Relaxed), Ordering::Relaxed);
                     tick = Instant::now();
                 }
-                let gone = sh.disabled.lock().unwrap().is_some_and(|t| t.elapsed() >= DISABLE_GRACE);
-                if gone {
-                    sh.blank();
-                }
+                sh.blank_if_due();
                 let up = se.lock().unwrap().as_ref().map(Session::alive);
                 match up {
                     Some(true) => {}
@@ -846,11 +879,9 @@ impl Screen {
                         *se.lock().unwrap() = None;
                         co.store(false, Ordering::SeqCst);
                         *sh.disabled.lock().unwrap() = None;
-                        *sh.dmabuf.lock().unwrap() = None;
-                        sh.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
+                        sh.dmabuf.replace(None);
                         *sh.pixels.lock().unwrap() = Pixels::default();
-                        *sh.cursor.lock().unwrap() = None;
-                        sh.cursor_serial.fetch_add(1, Ordering::SeqCst);
+                        sh.cursor.replace(None);
                         sh.changed();
                     }
                     None => {
@@ -882,7 +913,8 @@ impl Screen {
 
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        self.drawn();
+        *self.shared.notify.lock().unwrap() = None;
+        self.drawn(u64::MAX);
     }
 
     /// An update's answer to QEMU waits until `drawn` is called, `ms` at most (a window: the guest then gets its
@@ -891,9 +923,9 @@ impl Screen {
         self.shared.hold.store(ms, Ordering::Relaxed);
     }
 
-    /// The frames given so far are drawn (and the graphics card is done reading the ones before): answered.
-    pub fn drawn(&self) {
-        self.shared.drawn();
+    /// The frames through this generation are drawn (and the graphics card is done reading the ones before): answered.
+    pub fn drawn(&self, through: u64) {
+        self.shared.drawn(through);
     }
 
     pub fn generation(&self) -> u64 {
@@ -911,7 +943,7 @@ impl Screen {
         *self.shared.notify.lock().unwrap() = Some(Box::new(f));
     }
     pub fn size(&self) -> (usize, usize) {
-        if let Some(d) = self.shared.dmabuf.lock().unwrap().as_ref() {
+        if let Some(d) = self.shared.dmabuf.snapshot().1 {
             return (d.width as usize, d.height as usize);
         }
         let p = self.shared.pixels.lock().unwrap();
@@ -945,15 +977,14 @@ impl Screen {
     }
     /// the dma-buf now, with the serial it came with (a new serial: import it again)
     pub fn dmabuf(&self) -> (u64, Option<Arc<DmaBuf>>) {
-        let d = self.shared.dmabuf.lock().unwrap().clone();
-        (self.shared.dmabuf_serial.load(Ordering::SeqCst), d)
+        self.shared.dmabuf.snapshot()
     }
 
     /// The guest's pointer picture with its serial (a new serial: a new picture), and whether the guest shows it.
     /// None: the guest gave none (it draws its pointer into the picture).
     pub fn cursor(&self) -> (u64, Option<Arc<Cursor>>, bool) {
-        let c = self.shared.cursor.lock().unwrap().clone();
-        (self.shared.cursor_serial.load(Ordering::SeqCst), c, !self.shared.cursor_hidden.load(Ordering::SeqCst))
+        let (serial, c) = self.shared.cursor.snapshot();
+        (serial, c, !self.shared.cursor_hidden.load(Ordering::SeqCst))
     }
 
     /// The pointer at the display's pixel x, y with these buttons held (`rfb::LEFT` ...).
@@ -1020,6 +1051,54 @@ mod tests {
         assert_eq!(pointer_move(true, None, -5, 3), Move::To(0, 3));
     }
 
+    #[test]
+    fn a_new_scanout_cancels_pending_blanking() {
+        let shared = Arc::new(Shared::default());
+        let listener = Listener { shared: shared.clone(), dmabuf: true };
+        *shared.disabled.lock().unwrap() = Some(Instant::now() - DISABLE_GRACE);
+        listener.scanout(1, 1, 4, PIXMAN_X8R8G8B8, vec![1, 2, 3, 4].into());
+        shared.blank_if_due();
+        assert_eq!(shared.pixels.lock().unwrap().data, [1, 2, 3, 4]);
+        *shared.disabled.lock().unwrap() = Some(Instant::now() - DISABLE_GRACE);
+        shared.blank_if_due();
+        assert!(shared.pixels.lock().unwrap().data.is_empty());
+    }
+
+    #[test]
+    fn a_paint_cannot_answer_a_later_update() {
+        let s = Arc::new(Shared::default());
+        s.hold.store(10_000, Ordering::Relaxed);
+        let first = s.when_drawn();
+        let painting = s.generation.load(Ordering::SeqCst);
+        let second = s.when_drawn();
+        s.drawn(painting);
+        assert_eq!(s.waiting.lock().unwrap().len(), 1);
+        assert!(async_io::block_on(futures_lite::future::poll_once(first)).is_some());
+        s.drawn(painting + 1);
+        assert!(async_io::block_on(futures_lite::future::poll_once(second)).is_some());
+    }
+
+    #[test]
+    fn cache_serial_stays_with_the_published_resource() {
+        let slot = Arc::new(Slot::default());
+        let writer = slot.clone();
+        let worker = std::thread::spawn(move || {
+            for n in 1..=1000 {
+                writer.replace(Some(n));
+            }
+        });
+        loop {
+            let (serial, value) = slot.snapshot();
+            assert_eq!(value.as_deref().copied().unwrap_or(0), serial);
+            if serial == 1000 {
+                break;
+            }
+        }
+        worker.join().unwrap();
+        slot.replace(None);
+        assert_eq!(slot.snapshot(), (1001, None));
+    }
+
     /// An update is answered when the window has drawn it, and without a window that paints after the bound: a guest
     /// waiting for its buffer is never held longer. A reader that holds nothing (VNC) answers at once.
     #[test]
@@ -1036,7 +1115,7 @@ mod tests {
         // drawn before the answer is awaited, as by a window told of the change: not missed
         s.hold.store(10_000, Ordering::Relaxed);
         let answer = s.when_drawn();
-        s.drawn();
+        s.drawn(s.generation.load(Ordering::SeqCst));
         let t = Instant::now();
         async_io::block_on(answer);
         assert!(t.elapsed() < Duration::from_secs(5));

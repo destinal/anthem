@@ -312,6 +312,9 @@ public:
     {
         anthem_screen_notify(screen, nullptr, nullptr);     // (waits for a call under way)
         letGo();
+        // The base widget may destroy the context after our members are gone.
+        if (context())
+            disconnect(context(), &QOpenGLContext::aboutToBeDestroyed, this, nullptr);
         makeCurrent();
         dropAll();
         doneCurrent();
@@ -476,7 +479,8 @@ protected:
             // pixels: VNC's, or the dma-buf read back where it cannot be drawn here (see glFailed)
             if (img.size() != pic)
                 img = QImage(w, h, QImage::Format_RGB32);
-            anthem_screen_copy(screen, img.bits(), quint64(img.sizeInBytes()));
+            if (!anthem_screen_copy(screen, img.bits(), quint64(img.sizeInBytes())))
+                img.fill(Qt::black);
         }
         if (resized) {
             fallback = pic;     // (the picture's place keeps its shape when the machine goes off)
@@ -531,6 +535,7 @@ protected:
         // whole multiples stay crisp; anything else is smoothed
         const double f = r.width() / pic.width();
         const bool smooth = qAbs(f - qRound(f)) > 0.01;
+        const quint64 painting = generation;
         const bool fromGpu = onGpu();
         if (onGpu() && !drawDmabuf(p, r, smooth)) {
             // (no import here - no EGL, or the driver refused this buffer: pixels from now on, read back for us)
@@ -555,10 +560,11 @@ protected:
         p.end();
         if (native) {
             // the guest takes its previous buffer back only once this frame is drawn and the graphics card no longer
-            // reads that one (it waits 16 ms for that at most, anthem_screen_open)
+            // reads that one (it waits up to 40 ms, anthem_screen_open)
             if (fromGpu)
                 glFinish();
-            anthem_screen_drawn(screen);
+            if (fromGpu == onGpu() && painting != ~quint64(0))
+                anthem_screen_drawn(screen, painting);
         }
         if (stats) {
             drawn++;
@@ -847,7 +853,12 @@ protected:
     void dropAll()
     {
         dropTexture();
+        delete program;
+        program = nullptr;
+        delete oesProgram;
+        oesProgram = nullptr;
 #ifdef ANTHEM_DMABUF
+        unreadable.clear();
         if (context())
             for (const Imported &m : imports)
                 forget(m);
@@ -886,7 +897,9 @@ protected:
         const quint64 serial = anthem_screen_cursor(screen, &w, &h, &hx, &hy, &shown, nullptr, 0);
         if (serial != cursorSerial && serial && w > 0 && h > 0) {
             QImage c(w, h, QImage::Format_ARGB32);
-            anthem_screen_cursor(screen, &w, &h, &hx, &hy, &shown, c.bits(), quint64(c.sizeInBytes()));
+            // A newer cursor may have a different size. Its notification will retry.
+            if (anthem_screen_cursor(screen, &w, &h, &hx, &hy, &shown, c.bits(), quint64(c.sizeInBytes())) != serial)
+                return;
             guestCursor = QCursor(QPixmap::fromImage(c), hx, hy);
             if (trace)
                 fprintf(stderr, "screen: the guest's pointer picture %dx%d, hot spot %d,%d\n", w, h, hx, hy);
