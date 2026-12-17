@@ -531,6 +531,7 @@ protected:
         // whole multiples stay crisp; anything else is smoothed
         const double f = r.width() / pic.width();
         const bool smooth = qAbs(f - qRound(f)) > 0.01;
+        const bool fromGpu = onGpu();
         if (onGpu() && !drawDmabuf(p, r, smooth)) {
             // (no import here - no EGL, or the driver refused this buffer: pixels from now on, read back for us)
             glFailed = true;
@@ -552,6 +553,13 @@ protected:
             p.drawRect(r.adjusted(-1, -1, 1, 1));
         }
         p.end();
+        if (native) {
+            // the guest takes its previous buffer back only once this frame is drawn and the graphics card no longer
+            // reads that one (it waits 16 ms for that at most, anthem_screen_open)
+            if (fromGpu)
+                glFinish();
+            anthem_screen_drawn(screen);
+        }
         if (stats) {
             drawn++;
             drawNs += took.nsecsElapsed();

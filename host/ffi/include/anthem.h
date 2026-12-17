@@ -86,6 +86,8 @@ int anthem_screen_native(const anthem_screen *s);
 int anthem_screen_dmabuf(const anthem_screen *s, uint64_t have, anthem_dmabuf *out);
 void anthem_screen_notify(const anthem_screen *s, void (*notify)(void *), void *context);
 int anthem_screen_rate(const anthem_screen *s);
+/* The window drew the frames it was given and the GL is done reading them: QEMU's next frame may come. */
+void anthem_screen_drawn(const anthem_screen *s);
 /* The guest's own pointer picture (D-Bus display, hardware cursor): its serial, 0 when there is none; the picture
    (width * height * 4 bytes, blue green red alpha) is copied into `to` when cap is enough (to may be NULL). */
 uint64_t anthem_screen_cursor(const anthem_screen *s, int *width, int *height, int *hot_x, int *hot_y, int *visible,

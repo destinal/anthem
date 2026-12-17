@@ -375,12 +375,15 @@ pub unsafe extern "C" fn anthem_screen_open(id: *const c_char, display: c_int) -
     #[cfg(unix)]
     let native = {
         let node = Machine::open(&id).ok().and_then(|m| anthem_core::dbusdisplay::render_node(&m));
-        anthem_core::dbusdisplay::Screen::open(
+        let s = anthem_core::dbusdisplay::Screen::open(
             move || Machine::open(&id).ok()?.endpoints().find("display-qmp"),
             display.max(0) as u32,
             true,
             node,
-        )
+        );
+        // (a window: the guest gets its previous buffer back once it drew this frame, or after a host frame)
+        s.hold_answers(16);
+        s
     };
     Box::into_raw(Box::new(anthem_screen {
         vnc,
@@ -571,6 +574,20 @@ pub unsafe extern "C" fn anthem_screen_notify(s: *const anthem_screen, notify: O
     }
     #[cfg(not(unix))]
     let _ = (s, notify, context);
+}
+
+/// The window has drawn the frames it was given, and the graphics card is done reading them: QEMU may show the next
+/// one (and tell the guest its buffers are free).
+///
+/// # Safety
+///
+/// `s` is a handle from `anthem_screen_open` that has not been closed.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_screen_drawn(s: *const anthem_screen) {
+    #[cfg(unix)]
+    (*s).native.drawn();
+    #[cfg(not(unix))]
+    let _ = s;
 }
 
 /// Changes of the picture the D-Bus display made in the last second (its frame rate); 0 on VNC.

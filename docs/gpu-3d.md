@@ -48,6 +48,11 @@ console of each head (`host/core/src/dbusdisplay.rs`; the interface's names foll
   event), reading the picture back with EGL (`host/core/src/glread.rs`) once per change, for all its viewers, and only
   while one is connected. Anthem's QEMU adds `-fw_cfg name=opt/anthem/scanout,string=1`: Anathema's loader turns it
   into `anfb_scanout=1`, and the guest then scans out a full-screen program's own buffers (direct scanout).
+  The window answers `UpdateDMABUF` once it has drawn the frame and the graphics card is done reading, after 40 ms
+  at most (16 ms while it does not paint: hidden, minimized). Anthem's QEMU answers the fence of the guest's
+  `RESOURCE_FLUSH` only then (destinal/anthem-qemu#15), so a guest that flips between its own buffers can draw into
+  the previous one when that fence comes: no display reads it any more. The run's VNC answers at once, as it reads
+  the picture only now and then; its pictures may tear.
 - **gpu=virtio**: `gl=off`. QEMU shares the picture's memory with the window where it can (`Listener.Unix.Map`)
   and sends the changed pixels otherwise (`Scanout`, `Update`); QEMU's own VNC stays beside it.
 - **gpu=std** stays on VNC unless `screen=native` is set by name: QEMU cannot share the VGA's memory and sends each

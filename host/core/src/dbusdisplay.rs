@@ -182,13 +182,66 @@ struct Shared {
     cursor_hidden: AtomicBool,
     /// when QEMU last said `Disable` with nothing since (see `Listener::disable`)
     disabled: Mutex<Option<Instant>>,
+    /// ms a new frame's answer may wait for the window to have drawn it (0: answered at once); see `drawn`
+    hold: AtomicU64,
+    /// the window has drawn since an answer last waited in vain for it
+    painting: AtomicBool,
+    /// the answers waiting for that
+    waiting: Mutex<Vec<async_channel::Sender<()>>>,
 }
+
+/// ms an update's answer waits for a window that has been painting (below the 50 ms after which destinal/anthem-qemu
+/// stops waiting for a display).
+const HOLD_PAINTING: u64 = 40;
 
 /// How long a `Disable` stands before the picture goes: QEMU without destinal/anthem-qemu's dbus release fix says it
 /// on every page flip between blobs, an update of the new picture right behind it.
 const DISABLE_GRACE: Duration = Duration::from_millis(300);
 
 impl Shared {
+    /// An update's answer to QEMU, once the window has drawn it (`Screen::drawn`) or after `hold` ms at most. QEMU
+    /// takes the guest's next commands, and answers the fence of the guest's flush (destinal/anthem-qemu), only after
+    /// every display has answered or 50 ms: so a guest that reuses its previous buffer then has no display reading it.
+    /// A window that paints may take HOLD_PAINTING (two frames of a 60 Hz screen and more: `hold` alone, about one
+    /// frame, would run out just before it paints); once it let that pass it counts as not painting until it does.
+    /// (Asked for before the window is told of the update, so that one that draws at once is not missed.)
+    fn when_drawn(self: &Arc<Self>) -> impl std::future::Future<Output = ()> + Send {
+        let mut ms = self.hold.load(Ordering::Relaxed);
+        let (tx, rx) = async_channel::bounded(1);
+        if ms > 0 {
+            if self.painting.load(Ordering::Relaxed) {
+                ms = ms.max(HOLD_PAINTING);
+            }
+            let mut w = self.waiting.lock().unwrap();
+            w.retain(|tx| !tx.is_closed()); // (those that waited their time out, with a window that does not paint)
+            w.push(tx);
+        }
+        let shared = self.clone();
+        async move {
+            if ms == 0 {
+                return;
+            }
+            let from = Instant::now();
+            let drawn = async { rx.recv().await.is_ok() };
+            let late = async {
+                async_io::Timer::after(Duration::from_millis(ms)).await;
+                false
+            };
+            let drawn = futures_lite::future::or(drawn, late).await;
+            if !drawn {
+                shared.painting.store(false, Ordering::Relaxed);
+            }
+            said!(2, "update answered after {:.1} ms, {}", from.elapsed().as_secs_f64() * 1e3, if drawn { "drawn" } else { "not drawn" });
+        }
+    }
+
+    fn drawn(&self) {
+        self.painting.store(true, Ordering::Relaxed);
+        for tx in self.waiting.lock().unwrap().drain(..) {
+            let _ = tx.try_send(());
+        }
+    }
+
     fn shown(&self) {
         *self.disabled.lock().unwrap() = None;
     }
@@ -295,9 +348,10 @@ fn copy_rows(p: &mut Pixels, x: usize, y: usize, w: usize, h: usize, stride: usi
     }
 }
 
+// (&self in all of them: zbus lets calls run side by side then, and the pointer does not wait for an update's answer)
 #[zbus::interface(name = "org.qemu.Display1.Listener")]
 impl Listener {
-    fn scanout(&mut self, width: u32, height: u32, stride: u32, format: u32, data: serde_bytes::ByteBuf) {
+    fn scanout(&self, width: u32, height: u32, stride: u32, format: u32, data: serde_bytes::ByteBuf) {
         said!(1, "Scanout {width}x{height} stride {stride} format {format:#x}");
         if format != PIXMAN_X8R8G8B8 && format != PIXMAN_A8R8G8B8 {
             return;
@@ -315,7 +369,7 @@ impl Listener {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn update(&mut self, x: i32, y: i32, w: i32, h: i32, stride: u32, format: u32, data: serde_bytes::ByteBuf) {
+    fn update(&self, x: i32, y: i32, w: i32, h: i32, stride: u32, format: u32, data: serde_bytes::ByteBuf) {
         if format != PIXMAN_X8R8G8B8 && format != PIXMAN_A8R8G8B8 || x < 0 || y < 0 || w <= 0 || h <= 0 {
             return;
         }
@@ -327,7 +381,7 @@ impl Listener {
     #[zbus(name = "ScanoutDMABUF")]
     #[allow(clippy::too_many_arguments)]
     fn scanout_dmabuf(
-        &mut self,
+        &self,
         fd: Fd<'_>,
         width: u32,
         height: u32,
@@ -363,13 +417,15 @@ impl Listener {
     }
 
     #[zbus(name = "UpdateDMABUF")]
-    fn update_dmabuf(&mut self, x: i32, y: i32, w: i32, h: i32) -> zbus::fdo::Result<()> {
+    async fn update_dmabuf(&self, x: i32, y: i32, w: i32, h: i32) -> zbus::fdo::Result<()> {
         said!(2, "UpdateDMABUF {x},{y} {w}x{h}");
         if !self.dmabuf {
             return Err(zbus::fdo::Error::NotSupported("this listener takes pixels".into()));
         }
         self.shared.shown();
+        let drawn = self.shared.when_drawn();
         self.shared.changed();
+        drawn.await;
         Ok(())
     }
 
@@ -377,14 +433,14 @@ impl Listener {
     /// fix says it whenever virtio-gpu lets go of the buffer shown before (each page flip of a guest that scans out
     /// its own buffers), and an update of the picture follows at once; the picture goes when nothing has followed
     /// for DISABLE_GRACE (`Screen`'s thread).
-    fn disable(&mut self) {
+    fn disable(&self) {
         said!(1, "Disable");
         self.shared.disabled.lock().unwrap().get_or_insert_with(Instant::now);
     }
 
     /// Where the guest's pointer is and whether it shows. Only its showing is kept: this computer's pointer is where
     /// the guest's is (absolute input), or grabbed.
-    fn mouse_set(&mut self, x: i32, y: i32, on: i32) {
+    fn mouse_set(&self, x: i32, y: i32, on: i32) {
         said!(2, "MouseSet {x},{y} {on}");
         if self.shared.cursor_hidden.swap(on == 0, Ordering::SeqCst) != (on == 0) {
             self.shared.changed();
@@ -392,7 +448,7 @@ impl Listener {
     }
 
     /// The guest's pointer picture (a guest that draws its pointer into the picture itself gives none).
-    fn cursor_define(&mut self, width: i32, height: i32, hot_x: i32, hot_y: i32, data: Vec<u8>) {
+    fn cursor_define(&self, width: i32, height: i32, hot_x: i32, hot_y: i32, data: Vec<u8>) {
         said!(1, "CursorDefine {width}x{height} hot {hot_x},{hot_y}");
         if width <= 0 || height <= 0 || width > 512 || height > 512 || data.len() < width as usize * height as usize * 4 {
             return;
@@ -826,7 +882,20 @@ impl Screen {
 
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.drawn();
     }
+
+    /// An update's answer to QEMU waits until `drawn` is called, `ms` at most (a window: the guest then gets its
+    /// previous buffer back only once the window drew this one). 0: answered at once (VNC).
+    pub fn hold_answers(&self, ms: u64) {
+        self.shared.hold.store(ms, Ordering::Relaxed);
+    }
+
+    /// The frames given so far are drawn (and the graphics card is done reading the ones before): answered.
+    pub fn drawn(&self) {
+        self.shared.drawn();
+    }
+
     pub fn generation(&self) -> u64 {
         self.shared.generation.load(Ordering::SeqCst)
     }
@@ -949,5 +1018,37 @@ mod tests {
         assert_eq!(pointer_move(false, Some((970, 530)), 970, 530), Move::None);
         assert_eq!(pointer_move(true, Some((970, 530)), 970, 530), Move::To(970, 530));
         assert_eq!(pointer_move(true, None, -5, 3), Move::To(0, 3));
+    }
+
+    /// An update is answered when the window has drawn it, and without a window that paints after the bound: a guest
+    /// waiting for its buffer is never held longer. A reader that holds nothing (VNC) answers at once.
+    #[test]
+    fn an_update_is_answered_once_drawn_or_after_the_bound() {
+        let s = Arc::new(Shared::default());
+        let took = |s: &Arc<Shared>| {
+            let t = Instant::now();
+            async_io::block_on(s.when_drawn());
+            t.elapsed()
+        };
+        assert!(took(&s) < Duration::from_millis(50));
+        s.hold.store(60, Ordering::Relaxed);
+        assert!(took(&s) >= Duration::from_millis(60));
+        // drawn before the answer is awaited, as by a window told of the change: not missed
+        s.hold.store(10_000, Ordering::Relaxed);
+        let answer = s.when_drawn();
+        s.drawn();
+        let t = Instant::now();
+        async_io::block_on(answer);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        // a window that was painting gets longer, once: then it counts as not painting
+        s.hold.store(5, Ordering::Relaxed);
+        assert!(took(&s) >= Duration::from_millis(HOLD_PAINTING));
+        assert!(!s.painting.load(Ordering::Relaxed));
+        // nothing is kept for answers that went out by the bound
+        s.hold.store(1, Ordering::Relaxed);
+        for _ in 0..20 {
+            took(&s);
+        }
+        assert!(s.waiting.lock().unwrap().len() <= 1);
     }
 }
