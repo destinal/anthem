@@ -9,8 +9,8 @@
 //!   3840x2160 about 8100; the kernel's default is 1024) and size_limit_mb at least a frame's size;
 //! - read and write access to the graphics card's render node.
 //!
-//! How Venus takes the guest's memory depends on the card: AMD's and Intel's drivers import the dma-buf, NVIDIA's
-//! does not and maps it as host memory (VK_EXT_external_memory_host).
+//! These checks cover scanout prerequisites. A vendor ID cannot establish whether Venus and the selected
+//! Vulkan memory type can import a particular dma-buf.
 //!
 //! Without these the guest is told nothing (fw_cfg opt/anthem/guestblob is left out) and copies its frames, as
 //! before: never a broken display. `judge` is kept apart from `gather` so that it can be tested from made-up facts;
@@ -174,8 +174,8 @@ pub fn judge(f: &Facts, width: u32, height: u32) -> Vec<Check> {
             "zc-route",
             what,
             Level::Info,
-            "NVIDIA: as host memory (VK_EXT_external_memory_host; its driver imports no udmabuf)",
-            "",
+            "NVIDIA dma-buf import depends on the driver and memory type",
+            "The RTX 5060 Ti accepted an imported udmabuf. This check does not test Vulkan import.",
         ),
         Some(0x1002) => Check::new("zc-route", what, Level::Info, "AMD: by its dma-buf", ""),
         Some(0x8086) => Check::new("zc-route", what, Level::Info, "Intel: by its dma-buf", ""),
@@ -210,9 +210,16 @@ fn fix(why: &str, command: &[&str], input: Option<String>) -> Fix {
 pub fn fixes(f: &Facts, width: u32, height: u32) -> Vec<Fix> {
     let mut out = Vec::new();
     let (list, size) = wanted(width, height);
+    // Persisting one change must not shrink the other limit at the next boot.
+    let list = list.max(f.list_limit.unwrap_or_default());
+    let size = size.max(f.size_limit_mb.unwrap_or_default());
     let module = matches!(f.udmabuf, Udmabuf::Loaded | Udmabuf::NotLoaded);
     if f.udmabuf == Udmabuf::NotLoaded {
-        out.push(fix("load udmabuf now", &["modprobe", "udmabuf"], None));
+        out.push(fix(
+            "load udmabuf now with the requested limits",
+            &["modprobe", "udmabuf", &format!("list_limit={list}"), &format!("size_limit_mb={size}")],
+            None,
+        ));
         out.push(fix(
             "load udmabuf at every start",
             &["tee", "/etc/modules-load.d/anthem-udmabuf.conf"],
@@ -340,7 +347,7 @@ mod tests {
         assert!(usable(&f, 3840, 2160));
         assert!(judge(&f, 3840, 2160).iter().all(|c| c.level <= Level::Info));
         assert!(fixes(&f, 3840, 2160).is_empty());
-        assert!(judge(&f, 1920, 1080).iter().any(|c| c.id == "zc-route" && c.says.contains("external_memory_host")));
+        assert!(judge(&f, 1920, 1080).iter().any(|c| c.id == "zc-route" && c.says.contains("dma-buf import")));
     }
 
     #[test]
@@ -355,11 +362,21 @@ mod tests {
     }
 
     #[test]
+    fn raising_one_limit_preserves_the_other() {
+        let f = Facts { list_limit: Some(1024), size_limit_mb: Some(256), ..good() };
+        let x = fixes(&f, 1920, 1080);
+        assert!(x[0].input.as_ref().unwrap().contains("size_limit_mb - - - - 256"));
+        let f = Facts { udmabuf: Udmabuf::Loaded, list_limit: Some(65536), size_limit_mb: Some(1), ..good() };
+        let x = fixes(&f, 1920, 1080);
+        assert!(x[0].input.as_ref().unwrap().contains("list_limit=65536 size_limit_mb=64"));
+    }
+
+    #[test]
     fn a_module() {
         let f = Facts { udmabuf: Udmabuf::NotLoaded, dev: Device::Absent, list_limit: None, size_limit_mb: None, ..good() };
         assert!(!usable(&f, 1920, 1080));
         let x = fixes(&f, 1920, 1080);
-        assert_eq!(x[0].command, ["modprobe", "udmabuf"]);
+        assert_eq!(x[0].command, ["modprobe", "udmabuf", "list_limit=16384", "size_limit_mb=64"]);
         assert!(x.iter().any(|x| x.command == ["tee", "/etc/modprobe.d/anthem-udmabuf.conf"]
             && x.input.as_ref().unwrap().contains("list_limit=16384 size_limit_mb=64")));
         assert!(!x.iter().any(|x| x.command[1].starts_with("/etc/tmpfiles.d")));

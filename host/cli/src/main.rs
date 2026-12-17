@@ -543,7 +543,13 @@ fn main() {
             "stick" => return engine::stick(&args),
             #[cfg(target_os = "linux")]
             "host-setup" => {
-                let (w, h) = value(&args, "--size").and_then(anthem_core::settings::resolution).unwrap_or((3840, 2160));
+                let (w, h) = if has(&args, "--size") {
+                    value(&args, "--size")
+                        .and_then(settings::resolution)
+                        .ok_or_else(|| anyhow!("--size needs a resolution such as 3840x2160"))?
+                } else {
+                    (3840, 2160)
+                };
                 anthem_core::zerocopy::host_setup(w, h, has(&args, "--dry-run"), has(&args, "--yes"))?
             }
             "run" => runner::run(&machine(&args)?)?,
