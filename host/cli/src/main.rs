@@ -25,6 +25,9 @@ usage: anthem <command>
                                      that stops machines
   defaults [KEY=VALUE]               what every machine has unless its own settings say otherwise; so far
                                      priority=N: the nice value of QEMU's threads (-20..19, 0 normal; default: 0)
+  install-qemu [--dry-run]           for gpu_priority=high: puts virglrenderer's render server and a launcher that
+                                     gives it CAP_SYS_NICE (nothing else) in /opt/anthem/qemu, root-owned, with sudo;
+                                     again after each build of virglrenderer. --dry-run: says the commands only
   where [--tools]                    the folder the machines are kept in; --tools: also the QEMU, firmware and
                                      helper programs this program would use, and whether that QEMU is Anthem's own
   settings [ID] [--json]             every setting a machine has: what it is for, its values and its default;
@@ -537,6 +540,8 @@ fn main() {
             "versions" => return engine::versions(&args),
             "engine" => return engine::engine(&args, &pairs),
             "stick" => return engine::stick(&args),
+            #[cfg(target_os = "linux")]
+            "install-qemu" => anthem_core::gpuprio::install(has(&args, "--dry-run"))?,
             "run" => runner::run(&machine(&args)?)?,
             _ => {
                 eprint!("anthem: there is no command \"{cmd}\"\n\n{USAGE}");

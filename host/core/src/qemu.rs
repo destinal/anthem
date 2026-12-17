@@ -244,6 +244,11 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
             }
         }
         env.push(("VK_DRIVER_FILES".to_string(), c.icd.to_string_lossy().to_string()));
+        // gpu_priority=high: Venus's render server started with CAP_SYS_NICE (gpuprio.rs)
+        #[cfg(target_os = "linux")]
+        if let Some(e) = crate::gpuprio::env_for(s)? {
+            env.push(e);
+        }
         rendernode = c.rendernode;
     }
     if blob && !rw("/dev/udmabuf") {
