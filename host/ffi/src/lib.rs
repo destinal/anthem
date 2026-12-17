@@ -489,9 +489,16 @@ pub unsafe extern "C" fn anthem_screen_cursor(
 pub struct anthem_dmabuf {
     /// a new descriptor for the caller (closed by it), or -1
     pub fd: c_int,
+    /// the picture: this rectangle of the buffer
     pub width: u32,
     pub height: u32,
+    pub x: u32,
+    pub y: u32,
+    /// the buffer: its first row's place in the dma-buf, its row length in bytes, its size in pixels
+    pub offset: u32,
     pub stride: u32,
+    pub backing_width: u32,
+    pub backing_height: u32,
     /// DRM fourcc
     pub fourcc: u32,
     pub modifier: u64,
@@ -525,7 +532,12 @@ pub unsafe extern "C" fn anthem_screen_dmabuf(s: *const anthem_screen, have: u64
             fd,
             width: d.width,
             height: d.height,
+            x: d.x,
+            y: d.y,
+            offset: d.offset,
             stride: d.stride,
+            backing_width: d.backing_width,
+            backing_height: d.backing_height,
             fourcc: d.fourcc,
             modifier: d.modifier,
             y0_top: d.y0_top as c_int,

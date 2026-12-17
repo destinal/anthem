@@ -287,7 +287,8 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     let dbus = why_not.is_none();
     let (args, virtiofsd, vnc) = arguments(m, ends, &program, own, &code, &vars, rendernode.as_deref(), dbus)?;
     let native = dbus && text("gpu") == "virtio-3d";
-    let screen = match why_not {
+    #[allow(unused_mut)]
+    let mut screen = match why_not {
         Some(why) => format!("QEMU's VNC ({why})"),
         None if native => {
             "QEMU's D-Bus display with GL (Anthem's window draws the guest's frames from the graphics card; VNC served by this run)"
@@ -298,6 +299,10 @@ pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     // (the variables are the machine's own from its first start on)
     if !vars.is_file() {
         std::fs::copy(&vars_from, &vars)?;
+    }
+    #[cfg(target_os = "linux")]
+    if native && own && !args.iter().any(|a| a == "name=opt/anthem/guestblob,string=1") {
+        screen.push_str("; the guest's own frames are copied, not shared (anthem doctor says why, anthem host-setup fixes it)");
     }
     Ok(Plan { program, own, args, virtiofsd, vnc, env, native, screen })
 }
@@ -320,6 +325,7 @@ fn arguments(
     let sock = |ends: &mut Endpoints, name: &str| ends.get(name).qemu_server();
     let blob = text("gpu") == "virtio" && on("gpu_blob");
     let three_d = text("gpu") == "virtio-3d";
+    let w_h = settings::resolution(&text("resolution")).unwrap_or((1920, 1080));
     // (QEMU's VNC cannot share a GL display: with 3D on the D-Bus display the run serves the VNC sockets instead)
     let native = dbus && three_d;
     let mut virtiofsd = None;
@@ -392,6 +398,12 @@ fn arguments(
         // loader reads it (boot argument anfb_scanout=1); without it the guest copies its frames as before
         if own {
             add(&["-fw_cfg", "name=opt/anthem/scanout,string=1"]);
+            // and its own memory too, where this computer can make dma-bufs of it (zerocopy.rs); otherwise the
+            // guest copies its frames as before
+            #[cfg(target_os = "linux")]
+            if crate::zerocopy::usable(&crate::zerocopy::gather(rendernode), w_h.0, w_h.1) {
+                add(&["-fw_cfg", "name=opt/anthem/guestblob,string=1"]);
+            }
         }
     } else if dbus {
         // gpu=virtio or std on QEMU's D-Bus display: the picture as pixels in memory QEMU shares with the window

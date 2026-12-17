@@ -25,6 +25,10 @@ usage: anthem <command>
                                      that stops machines
   defaults [KEY=VALUE]               what every machine has unless its own settings say otherwise; so far
                                      priority=N: the nice value of QEMU's threads (-20..19, 0 normal; default: 0)
+  host-setup [--dry-run] [--yes] [--size WxH]
+                                     what gpu=virtio-3d's zero copy needs of this computer (udmabuf, its limits,
+                                     /dev/udmabuf), checked, and the fixes run with sudo after showing them (frames
+                                     up to WxH, default 3840x2160). --dry-run: shows them only
   where [--tools]                    the folder the machines are kept in; --tools: also the QEMU, firmware and
                                      helper programs this program would use, and whether that QEMU is Anthem's own
   settings [ID] [--json]             every setting a machine has: what it is for, its values and its default;
@@ -537,6 +541,11 @@ fn main() {
             "versions" => return engine::versions(&args),
             "engine" => return engine::engine(&args, &pairs),
             "stick" => return engine::stick(&args),
+            #[cfg(target_os = "linux")]
+            "host-setup" => {
+                let (w, h) = value(&args, "--size").and_then(anthem_core::settings::resolution).unwrap_or((3840, 2160));
+                anthem_core::zerocopy::host_setup(w, h, has(&args, "--dry-run"), has(&args, "--yes"))?
+            }
             "run" => runner::run(&machine(&args)?)?,
             _ => {
                 eprint!("anthem: there is no command \"{cmd}\"\n\n{USAGE}");

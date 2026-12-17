@@ -75,7 +75,9 @@ int anthem_screen_key(const anthem_screen *s, int evdev, int keysym, int down);
 /* The D-Bus display (screen=native): the picture is a dma-buf the window imports (EGL) and draws. */
 typedef struct anthem_dmabuf {
     int fd;              /* a new descriptor for the caller, who closes it */
-    uint32_t width, height, stride, fourcc;
+    uint32_t width, height, x, y;    /* the picture: this rectangle of the buffer */
+    uint32_t offset, stride, backing_width, backing_height;   /* the buffer in the dma-buf */
+    uint32_t fourcc;
     uint64_t modifier;
     int y0_top;          /* 0: upside down (GL's row order) */
     uint64_t serial;     /* goes up with every new buffer */

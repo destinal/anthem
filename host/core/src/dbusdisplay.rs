@@ -49,14 +49,99 @@ macro_rules! said {
 /// The guest's scanout as a dma-buf (one plane), as QEMU gave it. `fd` stays this side's until dropped.
 pub struct DmaBuf {
     pub fd: OwnedFd,
+    /// the picture: a rectangle of the buffer (x, y, width, height; all of it but where the guest shows part)
+    pub x: u32,
+    pub y: u32,
     pub width: u32,
     pub height: u32,
+    /// the buffer: where its first row begins in the dma-buf, its row length in bytes, its size in pixels
+    pub offset: u32,
     pub stride: u32,
+    pub backing_width: u32,
+    pub backing_height: u32,
     /// DRM fourcc of the pixels
     pub fourcc: u32,
     pub modifier: u64,
     /// the first row is the top one (else the picture is upside down: GL's order)
     pub y0_top: bool,
+}
+
+impl DmaBuf {
+    /// As glread reads it.
+    pub fn buf(&self, serial: u64) -> crate::glread::Buf {
+        crate::glread::Buf {
+            fd: self.fd.as_raw_fd(),
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+            offset: self.offset,
+            stride: self.stride,
+            backing_width: self.backing_width,
+            backing_height: self.backing_height,
+            fourcc: self.fourcc,
+            modifier: self.modifier,
+            y0_top: self.y0_top,
+            serial,
+        }
+    }
+}
+
+/// Listener.Unix.ScanoutDMABUF2: the scanout with where it begins in the dma-buf and which part of it is shown (a
+/// guest's own buffer at an offset in its blob; QEMU sends it this way to a listener that has it, ScanoutDMABUF
+/// otherwise, which has no offset).
+struct Dmabuf2Listener {
+    shared: Arc<Shared>,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Listener.Unix.ScanoutDMABUF2")]
+impl Dmabuf2Listener {
+    #[zbus(name = "ScanoutDMABUF2")]
+    #[allow(clippy::too_many_arguments)]
+    fn scanout_dmabuf2(
+        &mut self,
+        dmabuf: Vec<Fd<'_>>,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        offset: Vec<u32>,
+        stride: Vec<u32>,
+        num_planes: u32,
+        fourcc: u32,
+        backing_width: u32,
+        backing_height: u32,
+        modifier: u64,
+        y0_top: bool,
+    ) -> zbus::fdo::Result<()> {
+        said!(
+            1,
+            "ScanoutDMABUF2 {width}x{height} at {x},{y} of {backing_width}x{backing_height}, offset {offset:?} stride {stride:?}, {num_planes} plane(s), fourcc {fourcc:#x} modifier {modifier:#x} y0_top {y0_top}"
+        );
+        if num_planes != 1 || dmabuf.is_empty() || offset.is_empty() || stride.is_empty() {
+            return Err(zbus::fdo::Error::NotSupported(format!("{num_planes} planes")));
+        }
+        let fd = dmabuf[0].as_fd().try_clone_to_owned().map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        self.shared.shown();
+        let d = DmaBuf {
+            fd,
+            x,
+            y,
+            width,
+            height,
+            offset: offset[0],
+            stride: stride[0],
+            backing_width,
+            backing_height,
+            fourcc,
+            modifier,
+            y0_top,
+        };
+        *self.shared.dmabuf.lock().unwrap() = Some(Arc::new(d));
+        self.shared.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
+        self.shared.changed();
+        Ok(())
+    }
 }
 
 /// The guest's pointer picture, where it gives one (virtio-gpu's cursor: `CursorDefine`).
@@ -257,7 +342,21 @@ impl Listener {
         }
         let fd = fd.as_fd().try_clone_to_owned().map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         self.shared.shown();
-        *self.shared.dmabuf.lock().unwrap() = Some(Arc::new(DmaBuf { fd, width, height, stride, fourcc, modifier, y0_top }));
+        let d = DmaBuf {
+            fd,
+            x: 0,
+            y: 0,
+            width,
+            height,
+            offset: 0,
+            stride,
+            backing_width: width,
+            backing_height: height,
+            fourcc,
+            modifier,
+            y0_top,
+        };
+        *self.shared.dmabuf.lock().unwrap() = Some(Arc::new(d));
         self.shared.dmabuf_serial.fetch_add(1, Ordering::SeqCst);
         self.shared.changed();
         Ok(())
@@ -308,7 +407,7 @@ impl Listener {
     /// with GL it hands dma-bufs whatever this says.
     #[zbus(property)]
     fn interfaces(&self) -> Vec<String> {
-        vec!["org.qemu.Display1.Listener.Unix.Map".to_string()]
+        vec!["org.qemu.Display1.Listener.Unix.Map".to_string(), "org.qemu.Display1.Listener.Unix.ScanoutDMABUF2".to_string()]
     }
 }
 
@@ -471,7 +570,8 @@ impl Session {
         let listener = zbus::blocking::connection::Builder::async_io_unix_stream(ours)
             .p2p()
             .serve_at("/org/qemu/Display1/Listener", Listener { shared: shared.clone(), dmabuf })?
-            .serve_at("/org/qemu/Display1/Listener", MapListener { shared, map: None })?
+            .serve_at("/org/qemu/Display1/Listener", MapListener { shared: shared.clone(), map: None })?
+            .serve_at("/org/qemu/Display1/Listener", Dmabuf2Listener { shared })?
             .build()?;
         let input = Input::on(conn, &path)?;
         let absolute = AtomicBool::new(input.mouse.is_absolute().unwrap_or(false));
@@ -621,16 +721,7 @@ impl Readback {
                     }
                 }
                 let px = reader.as_mut().and_then(|r| {
-                    let b = crate::glread::Buf {
-                        fd: d.fd.as_raw_fd(),
-                        width: d.width,
-                        height: d.height,
-                        stride: d.stride,
-                        fourcc: d.fourcc,
-                        modifier: d.modifier,
-                        y0_top: d.y0_top,
-                        serial,
-                    };
+                    let b = d.buf(serial);
                     let mut px = Vec::new();
                     match r.read(&b, &mut px) {
                         Ok(()) => Some(px),

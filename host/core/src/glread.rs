@@ -238,14 +238,33 @@ struct Held {
 /// The layout of a dma-buf to read (one plane).
 pub struct Buf {
     pub fd: RawFd,
+    /// the part read: x, y, width, height of the buffer (y in the buffer's row order)
+    pub x: u32,
+    pub y: u32,
     pub width: u32,
     pub height: u32,
+    /// the buffer: its first row's place in the dma-buf, its row length, its size in pixels
+    pub offset: u32,
     pub stride: u32,
+    pub backing_width: u32,
+    pub backing_height: u32,
     pub fourcc: u32,
     pub modifier: u64,
     pub y0_top: bool,
     /// the same number for the same buffer: imported once
     pub serial: u64,
+}
+
+impl Buf {
+    /// The part's first row in the buffer's own order (its y counts from the picture's top: from the buffer's last
+    /// row where the buffer is upside down).
+    pub fn first_row(&self) -> u32 {
+        if self.y0_top {
+            self.backing_height.saturating_sub(self.y + self.height)
+        } else {
+            self.y
+        }
+    }
 }
 
 impl Reader {
@@ -335,15 +354,15 @@ impl Reader {
                 let g = &self.gl;
                 let mut a = vec![
                     EGL_WIDTH,
-                    b.width as EGLint,
+                    b.backing_width as EGLint,
                     EGL_HEIGHT,
-                    b.height as EGLint,
+                    b.backing_height as EGLint,
                     EGL_LINUX_DRM_FOURCC_EXT,
                     b.fourcc as EGLint,
                     EGL_DMA_BUF_PLANE0_FD_EXT,
                     b.fd,
                     EGL_DMA_BUF_PLANE0_OFFSET_EXT,
-                    0,
+                    b.offset as EGLint,
                     EGL_DMA_BUF_PLANE0_PITCH_EXT,
                     b.stride as EGLint,
                 ];
@@ -379,7 +398,15 @@ impl Reader {
             }
             to.resize(w * h * 4, 0);
             (g.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
-            (g.glReadPixels)(0, 0, w as i32, h as i32, GL_RGBA, GL_UNSIGNED_BYTE, to.as_mut_ptr() as *mut c_void);
+            (g.glReadPixels)(
+                b.x as i32,
+                b.first_row() as i32,
+                w as i32,
+                h as i32,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                to.as_mut_ptr() as *mut c_void,
+            );
             (g.glFinish)();
             // red, green, blue, alpha in memory to blue, green, red, nothing; rows in the buffer's order (GL's row 0
             // is the buffer's first). Seen on QEMU's virgl scanouts: y0_top set, and the buffer's first row the
@@ -419,7 +446,17 @@ impl Reader {
         let e = (g.glGetError)();
         (g.glGenTextures)(1, &mut h.target);
         (g.glBindTexture)(GL_TEXTURE_2D, h.target);
-        (g.glTexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA as i32, b.width as i32, b.height as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, std::ptr::null());
+        (g.glTexImage2D)(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA as i32,
+            b.backing_width as i32,
+            b.backing_height as i32,
+            0,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            std::ptr::null(),
+        );
         (g.glFramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, h.target, 0);
         h.external = true;
         if e != GL_NO_ERROR || (g.glCheckFramebufferStatus)(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE {
@@ -435,7 +472,7 @@ impl Reader {
         let Some(h) = self.held.as_ref() else { return };
         // two triangles over the whole framebuffer: x, y, then the texture's s, t
         static QUAD: [f32; 16] = [-1., -1., 0., 0., 1., -1., 1., 0., -1., 1., 0., 1., 1., 1., 1., 1.];
-        (g.glViewport)(0, 0, b.width as i32, b.height as i32);
+        (g.glViewport)(0, 0, b.backing_width as i32, b.backing_height as i32);
         (g.glUseProgram)(self.external);
         (g.glBindTexture)(GL_TEXTURE_EXTERNAL_OES, h.tex);
         (g.glUniform1i)((g.glGetUniformLocation)(self.external, c"tex".as_ptr()), 0);
@@ -542,10 +579,11 @@ pub fn read_mapped_into(b: &Buf, to: &mut [u8]) -> Result<()> {
         bail!("only linear 32-bit buffers are read through a mapping");
     }
     let (w, h, stride) = (b.width as usize, b.height as usize, b.stride as usize);
-    if stride < w * 4 {
-        bail!("a stride of {stride} for {w} pixels");
+    let (x, first) = (b.x as usize, b.first_row() as usize);
+    if stride < (x + w) * 4 {
+        bail!("a stride of {stride} for {} pixels", x + w);
     }
-    let len = stride * h;
+    let len = b.offset as usize + stride * (first + h);
     if to.len() < w * h * 4 {
         bail!("no room for the picture");
     }
@@ -556,12 +594,12 @@ pub fn read_mapped_into(b: &Buf, to: &mut [u8]) -> Result<()> {
         }
         let sync = |flags: u64| libc::ioctl(b.fd, DMA_BUF_IOCTL_SYNC as _, &flags);
         sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
-        let src = std::slice::from_raw_parts(at as *const u8, len);
+        let src = &std::slice::from_raw_parts(at as *const u8, len)[b.offset as usize..];
         // XR24 and AR24 are blue, green, red, x in memory already; XB24 and AB24 red first
         let swap = b.fourcc == XB24 || b.fourcc == AB24;
         for y in 0..h {
-            let from = if b.y0_top { h - 1 - y } else { y };
-            let row = &src[from * stride..from * stride + w * 4];
+            let from = first + if b.y0_top { h - 1 - y } else { y };
+            let row = &src[from * stride + x * 4..from * stride + (x + w) * 4];
             let dst = &mut to[y * w * 4..(y + 1) * w * 4];
             dst.copy_from_slice(row);
             for px in dst.chunks_exact_mut(4) {

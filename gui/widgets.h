@@ -592,7 +592,7 @@ protected:
             if (anthem_screen_copy(screen, img.bits(), quint64(img.sizeInBytes())))
                 ok = drawQuad(uploadPixels(), false, false, true, r, smooth);
         } else if (tex) {
-            ok = drawQuad(tex, texExternal, texFlip, false, r, smooth);
+            ok = drawQuad(tex, texExternal, texFlip, false, r, smooth, texPart);
         }       // (else none yet: the next frame brings it)
         p.endNativePainting();
         return ok;
@@ -634,7 +634,8 @@ protected:
 
     // Texture t over r (in native painting). external: GL_TEXTURE_EXTERNAL_OES; flip: its first row is the bottom
     // one; bgr: red and blue swapped (our own pixels). False where the shader cannot be made.
-    bool drawQuad(GLuint t, bool external, bool flip, bool bgr, const QRectF &r, bool smooth)
+    // part: which of the texture is the picture, in its own coordinates (0 to 1; t from the texture's first row)
+    bool drawQuad(GLuint t, bool external, bool flip, bool bgr, const QRectF &r, bool smooth, const QRectF &part = QRectF(0, 0, 1, 1))
     {
         if (!program) {
             program = new QOpenGLShaderProgram(this);
@@ -656,9 +657,10 @@ protected:
         // virgl scanouts, y0_top set and the buffer's first row the picture's bottom one (glread.rs says the same)
         const float x0 = float(2 * r.left() / width() - 1), x1 = float(2 * r.right() / width() - 1);
         const float y0 = float(1 - 2 * r.top() / height()), y1 = float(1 - 2 * r.bottom() / height());
-        const float top = flip ? 1.f : 0.f, bottom = flip ? 0.f : 1.f;
+        const float s0 = float(part.left()), s1 = float(part.right());
+        const float top = float(flip ? part.bottom() : part.top()), bottom = float(flip ? part.top() : part.bottom());
         const GLfloat pos[] = {x0, y0, x1, y0, x0, y1, x1, y1};
-        const GLfloat uv[] = {0, top, 1, top, 0, bottom, 1, bottom};
+        const GLfloat uv[] = {s0, top, s1, top, s0, bottom, s1, bottom};
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
@@ -688,7 +690,7 @@ protected:
     // a buffer imported (EGL) and made a texture
     struct Imported {
         quint64 dev, ino;               // the dma-buf
-        quint32 width, height, stride, fourcc;
+        quint32 width, height, stride, fourcc, offset;
         quint64 modifier;
         EGLImageKHR image;
         GLuint tex;
@@ -711,15 +713,16 @@ protected:
         fstat(d.fd, &st);
         for (int i = 0; i < imports.size(); i++) {
             const Imported &m = imports[i];
-            if (m.dev == st.st_dev && m.ino == st.st_ino && m.width == d.width && m.height == d.height && m.stride == d.stride
+            if (m.dev == st.st_dev && m.ino == st.st_ino && m.width == d.backing_width && m.height == d.backing_height && m.stride == d.stride && m.offset == d.offset
                 && m.fourcc == d.fourcc && m.modifier == d.modifier) {
                 imports.move(i, 0);
                 select(imports[0], d);
                 return true;
             }
         }
-        QList<EGLint> a = {EGL_WIDTH, EGLint(d.width), EGL_HEIGHT, EGLint(d.height), EGL_LINUX_DRM_FOURCC_EXT, EGLint(d.fourcc),
-                           EGL_DMA_BUF_PLANE0_FD_EXT, d.fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0, EGL_DMA_BUF_PLANE0_PITCH_EXT, EGLint(d.stride)};
+        // (the whole buffer; the picture is the part of it drawn, select)
+        QList<EGLint> a = {EGL_WIDTH, EGLint(d.backing_width), EGL_HEIGHT, EGLint(d.backing_height), EGL_LINUX_DRM_FOURCC_EXT, EGLint(d.fourcc),
+                           EGL_DMA_BUF_PLANE0_FD_EXT, d.fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGLint(d.offset), EGL_DMA_BUF_PLANE0_PITCH_EXT, EGLint(d.stride)};
         if (d.modifier != 0x00ffffffffffffffULL)    // (DRM_FORMAT_MOD_INVALID: none said)
             a << EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT << EGLint(d.modifier & 0xffffffff) << EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT << EGLint(d.modifier >> 32);
         a << EGL_NONE;
@@ -781,7 +784,7 @@ protected:
         }
         if (trace || stats)
             fprintf(stderr, "screen: dma-buf %ux%u fourcc %08x modifier %llx imported\n", d.width, d.height, d.fourcc, (unsigned long long)d.modifier);
-        imports.prepend(Imported{quint64(st.st_dev), quint64(st.st_ino), d.width, d.height, d.stride, d.fourcc, d.modifier, eglImage,
+        imports.prepend(Imported{quint64(st.st_dev), quint64(st.st_ino), d.backing_width, d.backing_height, d.stride, d.fourcc, d.offset, d.modifier, eglImage,
                                  tex, texExternal, texUnreadable});
         while (imports.size() > 8)
             forget(imports.takeLast());
@@ -796,6 +799,12 @@ protected:
         texExternal = m.external;
         texUnreadable = m.unreadable;
         texFlip = d.y0_top;
+        // the picture's rectangle in the buffer, in texture coordinates (its y from the picture's top, the buffer's
+        // last row where the buffer is upside down: drawQuad turns t round then)
+        const double bw = qMax(1u, d.backing_width), bh = qMax(1u, d.backing_height);
+        texPart = QRectF(d.x / bw, d.y / bh, d.width / bw, d.height / bh);
+        if (d.y0_top)
+            texPart = QRectF(texPart.x(), 1 - texPart.bottom(), texPart.width(), texPart.height());
     }
 
     void forget(const Imported &m)
@@ -1108,6 +1117,7 @@ private:
     GLuint tex = 0;                     // the dma-buf drawn, as a texture (one of imports)
     quint64 texSerial = 0;              // which buffer of QEMU's it is (anthem_dmabuf.serial)
     bool texFlip = false;               // drawn upside down (y0_top)
+    QRectF texPart{0, 0, 1, 1};         // the picture's part of the buffer, in texture coordinates
     bool texUnreadable = false;         // the GL imports the buffer but cannot read it: drawn from its pixels
     GLuint pixTex = 0;                  // those pixels as a texture
     QSize pixSize;                      // its size

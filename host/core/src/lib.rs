@@ -31,5 +31,7 @@ pub mod versions;
 #[cfg(unix)]
 pub mod vncserve;
 pub mod vulkan;
+#[cfg(target_os = "linux")]
+pub mod zerocopy;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

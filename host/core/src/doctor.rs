@@ -43,7 +43,7 @@ pub struct Check {
 }
 
 impl Check {
-    fn new(id: &'static str, what: &'static str, level: Level, says: impl Into<String>, detail: impl Into<String>) -> Check {
+    pub(crate) fn new(id: &'static str, what: &'static str, level: Level, says: impl Into<String>, detail: impl Into<String>) -> Check {
         Check { id, what, level, says: says.into(), detail: detail.into() }
     }
 
@@ -454,7 +454,13 @@ pub fn gather() -> Facts {
 
 /// {"checks": [...], "exit": 0 | 1 | 2}
 pub fn run() -> Value {
-    let checks = judge(&gather());
+    let mut checks = judge(&gather());
+    // zero copy for gpu=virtio-3d, for 1920x1080 frames (zerocopy.rs)
+    #[cfg(target_os = "linux")]
+    {
+        let node = crate::vulkan::for_machine("auto").ok().and_then(|c| c.rendernode);
+        checks.extend(crate::zerocopy::judge(&crate::zerocopy::gather(node.as_deref()), 1920, 1080));
+    }
     json!({"checks": checks.iter().map(Check::json).collect::<Vec<_>>(), "exit": exit_code(&checks)})
 }
 
