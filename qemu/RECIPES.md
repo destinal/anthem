@@ -201,6 +201,12 @@ Desktop guest with only the virtio devices, no USB input:
 
 Not tried: scrolling, and trackpad gestures (QEMU has no way to send them).
 
+Buttons: `AppleVirtIOInput` gives BTN_RIGHT to the middle button and BTN_MIDDLE to the secondary click. Anthem's
+QEMU has `macos-buttons=on` on `virtio-tablet-pci` and `virtio-mouse-pci`, which sends the two swapped, and Anthem
+sets it for `input=virtio` and `input=virtio-mouse` where the QEMU has it. With it a right click is
+`rightMouseDown`; without it, `otherMouseDown` (button 2). Side and extra buttons and the horizontal wheel reach
+nothing: the HID report `AppleVirtIOInput` makes for the guest has five buttons, X, Y and a vertical wheel only.
+
 ### Driving them from QMP
 
 `input-send-event` without `device` routes each event to the one device of its kind: keys to the keyboard,

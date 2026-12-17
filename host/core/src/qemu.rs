@@ -149,6 +149,13 @@ fn device_help(program: &Path) -> String {
     out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
 }
 
+/// Whether that QEMU's device has that property (`-device DEVICE,help`).
+fn device_has(program: &Path, device: &str, property: &str) -> bool {
+    let out = std::process::Command::new(program).args(["-device", &format!("{device},help")]).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    text.lines().any(|l| l.trim_start().starts_with(&format!("{property}=")))
+}
+
 /// QEMU's `-name`, `file=` and such take commas as separators: one in a value is written twice.
 fn commas(text: &str) -> String {
     text.replace(',', ",,")
@@ -485,18 +492,17 @@ fn arguments(
     if text("sound") == "virtio" {
         add(&["-audiodev", &format!("{},id=a0", audio(program, &text("audio"))?), "-device", "virtio-sound-pci,audiodev=a0"]);
     }
-    match text("input").as_str() {
+    // Apple's AppleVirtIOInput takes BTN_RIGHT for the middle button and BTN_MIDDLE for the secondary click: the
+    // fork's macos-buttons=on swaps the two, so a right click is one. A QEMU without the property keeps them as sent.
+    let input = text("input");
+    let buttons =
+        if input.starts_with("virtio") && device_has(program, "virtio-tablet-pci", "macos-buttons") { ",macos-buttons=on" } else { "" };
+    let (tablet, mouse) = (format!("virtio-tablet-pci,id=vtab{buttons}"), format!("virtio-mouse-pci,id=vmouse{buttons}"));
+    match input.as_str() {
         "usb" => add(&["-device", "usb-kbd,bus=xhci.0,port=3", "-device", "usb-tablet,bus=xhci.0,port=4"]),
-        "virtio" => add(&["-device", "virtio-keyboard-pci,id=vkbd", "-device", "virtio-tablet-pci,id=vtab"]),
+        "virtio" => add(&["-device", "virtio-keyboard-pci,id=vkbd", "-device", &tablet]),
         // the mouse before the tablet: QEMU sends the pointer to the device added last, and the tablet needs no grab
-        "virtio-mouse" => add(&[
-            "-device",
-            "virtio-keyboard-pci,id=vkbd",
-            "-device",
-            "virtio-mouse-pci,id=vmouse",
-            "-device",
-            "virtio-tablet-pci,id=vtab",
-        ]),
+        "virtio-mouse" => add(&["-device", "virtio-keyboard-pci,id=vkbd", "-device", &mouse, "-device", &tablet]),
         _ => {}
     }
 
@@ -597,6 +603,37 @@ mod tests {
             laptop.contains(&"unix:laptop-qmp.sock,server=on,wait=off".to_string())
                 && laptop.iter().any(|a| a.starts_with("acpi-battery,"))
         );
+    }
+
+    /// input=virtio: the tablet and the mouse get macos-buttons=on where the QEMU has the property, and nothing
+    /// changes where it does not.
+    #[test]
+    fn virtio_input_buttons_for_macos() {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        let line = |program: &Path, input: &str| {
+            let dir = PathBuf::from("/w/machines/v");
+            let m = Machine { id: "v".into(), dir: dir.clone(), meta: json!({"name": "v", "settings": {"input": input, "sound": "off"}}) };
+            let mut ends = Endpoints::new(&dir.join("run"));
+            arguments(&m, &mut ends, program, true, Path::new("/fw/CODE.fd"), &dir.join("vars.fd"), None).unwrap().0
+        };
+        let dir = std::env::temp_dir().join(format!("anthem-test-buttons-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("qemu");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\n[ \"$2\" = virtio-tablet-pci,help ] && echo '  macos-buttons=<bool>   - on/off (default: off)'\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let has = |a: &[String], d: &str| a.iter().any(|x| x == d);
+        let with = line(&fake, "virtio-mouse");
+        assert!(has(&with, "virtio-tablet-pci,id=vtab,macos-buttons=on") && has(&with, "virtio-mouse-pci,id=vmouse,macos-buttons=on"));
+        assert!(has(&line(&fake, "virtio"), "virtio-tablet-pci,id=vtab,macos-buttons=on"));
+        assert!(!line(&fake, "usb").iter().any(|a| a.contains("macos-buttons")));
+        let without = line(Path::new("/no/qemu"), "virtio");
+        assert!(has(&without, "virtio-tablet-pci,id=vtab"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// stick.img is never written; stick_writable=on starts from the machine's writable copy.
