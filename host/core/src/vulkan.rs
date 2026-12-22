@@ -5,13 +5,14 @@
 //! well, and a guest takes the first it is given. So QEMU is started with VK_DRIVER_FILES naming the
 //! one driver the machine is to have: a graphics card's (`gpu_vulkan=auto`: the first of NVIDIA,
 //! AMD, Intel, then any other card, whose kernel driver has a render node here), or the one the
-//! setting names. lavapipe only when it is asked for.
+//! setting names. lavapipe only when it is asked for. Intel has two Mesa drivers, one per half of its cards: the
+//! one that drives the card is picked by its PCI ID (intel-anv / intel-hasvk name one outright).
 
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
 /// A driver's manifest (an ICD file) and what it is for.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Icd {
     pub file: PathBuf,
     /// nvidia, amd, intel, lavapipe or other
@@ -21,6 +22,8 @@ pub struct Icd {
     /// Which of those cards (by PCI device ID) it drives, where one kernel driver's cards are split between
     /// two Vulkan drivers: Mesa's Intel ones. None: all of them.
     pub drives: Option<fn(u16) -> bool>,
+    /// Which one of a kind it is where a kind has several: "anv" or "hasvk" for Intel, else "".
+    pub flavor: &'static str,
 }
 
 /// What the machine gets: VK_DRIVER_FILES and the render node for `-display egl-headless`.
@@ -56,18 +59,19 @@ fn intel_gen7_8(id: u16) -> bool {
 
 /// What a driver library is, by its name. None: not one a machine can be given (Mesa's Venus and
 /// other guest-side drivers, Windows' dzn).
-fn classify(library: &str) -> Option<(&'static str, &'static [&'static str], Option<fn(u16) -> bool>)> {
+fn classify(library: &str) -> Option<Icd> {
     let name = Path::new(library).file_name()?.to_string_lossy().to_lowercase();
-    Some(match name.as_str() {
-        n if n.contains("nvidia") => ("nvidia", &["nvidia"], None),
-        n if n.contains("nouveau") => ("nvidia", &["nouveau"], None),
-        n if n.contains("radeon") || n.contains("amdvlk") => ("amd", &["amdgpu", "radeon"], None),
-        n if n.contains("intel_hasvk") => ("intel", &["i915"], Some(intel_gen7_8)),
-        n if n.contains("intel") => ("intel", &["i915", "xe"], Some(|id| !intel_gen7_8(id))),
-        n if n.contains("lvp") => ("lavapipe", &[], None),
+    let (kind, kernel, drives, flavor): (_, &'static [&'static str], Option<fn(u16) -> bool>, _) = match name.as_str() {
+        n if n.contains("nvidia") => ("nvidia", &["nvidia"], None, ""),
+        n if n.contains("nouveau") => ("nvidia", &["nouveau"], None, ""),
+        n if n.contains("radeon") || n.contains("amdvlk") => ("amd", &["amdgpu", "radeon"], None, ""),
+        n if n.contains("intel_hasvk") => ("intel", &["i915"], Some(intel_gen7_8), "hasvk"),
+        n if n.contains("intel") => ("intel", &["i915", "xe"], Some(|id| !intel_gen7_8(id)), "anv"),
+        n if n.contains("lvp") => ("lavapipe", &[], None, ""),
         n if n.contains("virtio") || n.contains("gfxstream") || n.contains("dzn") => return None,
-        _ => ("other", &[], None),
-    })
+        _ => ("other", &[], None, ""),
+    };
+    Some(Icd { file: PathBuf::new(), kind, kernel, drives, flavor })
 }
 
 /// The drivers in these folders, 64-bit ones only, each file once (the first folder that has a name wins).
@@ -91,8 +95,8 @@ pub fn icds(dirs: &[PathBuf]) -> Vec<Icd> {
             if lib.contains("lib32") || lib.contains("i386") || f.to_string_lossy().contains("i686") {
                 continue;
             }
-            if let Some((kind, kernel, drives)) = classify(lib) {
-                out.push(Icd { file: f, kind, kernel, drives });
+            if let Some(i) = classify(lib) {
+                out.push(Icd { file: f, ..i });
             }
         }
     }
@@ -131,9 +135,16 @@ pub fn choose(wanted: &str, icds: &[Icd], nodes: &[(PathBuf, String, Option<u16>
             .map(|(p, _, _)| p.clone())
     };
     let cards = || icds.iter().filter(|i| i.kind != "lavapipe");
+    // the card of a kernel driver, whatever its ID (an Intel driver named outright: the owner knows better)
+    let node_any = |i: &Icd| nodes.iter().find(|(_, d, _)| i.kernel.contains(&d.as_str())).map(|(p, _, _)| p.clone());
+    let mut forced = false;
     let found = match wanted {
         "auto" => ["nvidia", "amd", "intel", "other"].iter().find_map(|k| cards().find(|i| i.kind == *k && node_of(i).is_some())),
         "lavapipe" => icds.iter().find(|i| i.kind == "lavapipe"),
+        "intel-anv" | "intel-hasvk" => {
+            forced = true;
+            cards().find(|i| i.kind == "intel" && wanted.ends_with(i.flavor) && !i.flavor.is_empty())
+        }
         k => cards().find(|i| i.kind == k && node_of(i).is_some()).or_else(|| cards().find(|i| i.kind == k)),
     };
     let Some(i) = found else {
@@ -145,11 +156,12 @@ pub fn choose(wanted: &str, icds: &[Icd], nodes: &[(PathBuf, String, Option<u16>
                  Install your card's Vulkan driver, or set gpu_vulkan=lavapipe (the processor draws: slow, for tests)"
             ),
             "lavapipe" => bail!("gpu_vulkan=lavapipe: Mesa's lavapipe is not installed (Debian: mesa-vulkan-drivers; Arch: vulkan-swrast)"),
+            "intel-anv" | "intel-hasvk" => bail!("gpu_vulkan={wanted}: that Intel driver (Mesa's {}) is not installed here", &wanted[6..]),
             k => bail!("gpu_vulkan={k}: no Vulkan driver of that kind is installed here (drivers found: {have})"),
         }
     };
     // lavapipe draws on the processor: the display may use any render node (QEMU takes the first then)
-    let rendernode = if i.kind == "lavapipe" { None } else { node_of(i) };
+    let rendernode = if i.kind == "lavapipe" { None } else if forced { node_any(i) } else { node_of(i) };
     Ok(Choice { icd: i.file.clone(), kind: i.kind, rendernode })
 }
 
@@ -163,17 +175,16 @@ mod tests {
     use super::*;
 
     fn icd(file: &str, lib: &str) -> Icd {
-        let (kind, kernel, drives) = classify(lib).unwrap();
-        Icd { file: file.into(), kind, kernel, drives }
+        Icd { file: file.into(), ..classify(lib).unwrap() }
     }
 
     #[test]
     fn drivers_are_told_apart_by_their_library() {
-        assert_eq!(classify("libGLX_nvidia.so.0").unwrap().0, "nvidia");
-        assert_eq!(classify("/usr/lib/libvulkan_radeon.so").unwrap().0, "amd");
-        assert_eq!(classify("/usr/lib/libvulkan_intel.so").unwrap().0, "intel");
-        assert_eq!(classify("/usr/lib/libvulkan_lvp.so").unwrap().0, "lavapipe");
-        assert_eq!(classify("/usr/lib/libvulkan_asahi.so").unwrap().0, "other");
+        assert_eq!(classify("libGLX_nvidia.so.0").unwrap().kind, "nvidia");
+        assert_eq!(classify("/usr/lib/libvulkan_radeon.so").unwrap().kind, "amd");
+        assert_eq!(classify("/usr/lib/libvulkan_intel.so").unwrap().kind, "intel");
+        assert_eq!(classify("/usr/lib/libvulkan_lvp.so").unwrap().kind, "lavapipe");
+        assert_eq!(classify("/usr/lib/libvulkan_asahi.so").unwrap().kind, "other");
         assert!(classify("/usr/lib/libvulkan_virtio.so").is_none());
     }
 
@@ -229,6 +240,11 @@ mod tests {
         let xe = vec![(PathBuf::from("/dev/dri/renderD128"), "xe".to_string(), Some(0x64a0))];
         assert_eq!(choose("auto", &icds, &xe).unwrap().icd, PathBuf::from("/i/intel_icd.json"));
         assert!(intel_gen7_8(0x0f31) && !intel_gen7_8(0x3e92) && !intel_gen7_8(0x5917));
+        // the override: one Intel driver named outright, whatever the card's generation
+        let c = choose("intel-hasvk", &icds, &node(0x9bc5)).unwrap();
+        assert_eq!((c.icd, c.rendernode), (PathBuf::from("/i/intel_hasvk_icd.json"), Some(PathBuf::from("/dev/dri/renderD128"))));
+        assert_eq!(choose("intel-anv", &icds, &node(0x0412)).unwrap().icd, PathBuf::from("/i/intel_icd.json"));
+        assert!(choose("intel-hasvk", &icds[1..], &node(0x0412)).is_err());
     }
 
     #[test]
