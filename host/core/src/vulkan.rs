@@ -18,6 +18,9 @@ pub struct Icd {
     pub kind: &'static str,
     /// The kernel drivers of the cards it drives (a render node's device/driver), none for lavapipe.
     pub kernel: &'static [&'static str],
+    /// Which of those cards (by PCI device ID) it drives, where one kernel driver's cards are split between
+    /// two Vulkan drivers: Mesa's Intel ones. None: all of them.
+    pub drives: Option<fn(u16) -> bool>,
 }
 
 /// What the machine gets: VK_DRIVER_FILES and the render node for `-display egl-headless`.
@@ -40,18 +43,30 @@ pub fn icd_dirs() -> Vec<PathBuf> {
     dirs.into_iter().map(|d| d.join("vulkan/icd.d")).collect()
 }
 
+/// Intel's Gen 7 and 8 graphics (Ivy Bridge, Bay Trail, Haswell, Broadwell, Cherry View), by PCI device ID:
+/// the cards Mesa's hasvk drives. ANV (libvulkan_intel) drives Gen 9 (Skylake) and newer and refuses these;
+/// hasvk refuses the newer ones, so the two manifests, which sit side by side on most systems, each fit
+/// one half. (Mesa's include/pci_ids: i965 / crocus lists.)
+fn intel_gen7_8(id: u16) -> bool {
+    matches!(id >> 8, 0x01 | 0x04 | 0x0c | 0x0d | 0x0f | 0x16)
+        // (0x0a84 is Broxton, Gen 9; the other 0x0axx are Haswell ULT)
+        || (id >> 8 == 0x0a && id != 0x0a84)
+        || (0x22b0..=0x22b3).contains(&id)
+}
+
 /// What a driver library is, by its name. None: not one a machine can be given (Mesa's Venus and
 /// other guest-side drivers, Windows' dzn).
-fn classify(library: &str) -> Option<(&'static str, &'static [&'static str])> {
+fn classify(library: &str) -> Option<(&'static str, &'static [&'static str], Option<fn(u16) -> bool>)> {
     let name = Path::new(library).file_name()?.to_string_lossy().to_lowercase();
     Some(match name.as_str() {
-        n if n.contains("nvidia") => ("nvidia", &["nvidia"]),
-        n if n.contains("nouveau") => ("nvidia", &["nouveau"]),
-        n if n.contains("radeon") || n.contains("amdvlk") => ("amd", &["amdgpu", "radeon"]),
-        n if n.contains("intel") => ("intel", &["i915", "xe"]),
-        n if n.contains("lvp") => ("lavapipe", &[]),
+        n if n.contains("nvidia") => ("nvidia", &["nvidia"], None),
+        n if n.contains("nouveau") => ("nvidia", &["nouveau"], None),
+        n if n.contains("radeon") || n.contains("amdvlk") => ("amd", &["amdgpu", "radeon"], None),
+        n if n.contains("intel_hasvk") => ("intel", &["i915"], Some(intel_gen7_8)),
+        n if n.contains("intel") => ("intel", &["i915", "xe"], Some(|id| !intel_gen7_8(id))),
+        n if n.contains("lvp") => ("lavapipe", &[], None),
         n if n.contains("virtio") || n.contains("gfxstream") || n.contains("dzn") => return None,
-        _ => ("other", &[]),
+        _ => ("other", &[], None),
     })
 }
 
@@ -76,16 +91,17 @@ pub fn icds(dirs: &[PathBuf]) -> Vec<Icd> {
             if lib.contains("lib32") || lib.contains("i386") || f.to_string_lossy().contains("i686") {
                 continue;
             }
-            if let Some((kind, kernel)) = classify(lib) {
-                out.push(Icd { file: f, kind, kernel });
+            if let Some((kind, kernel, drives)) = classify(lib) {
+                out.push(Icd { file: f, kind, kernel, drives });
             }
         }
     }
     out
 }
 
-/// The render nodes there are, each with its kernel driver: (/dev/dri/renderD128, "nvidia").
-pub fn render_nodes(sys_drm: &Path) -> Vec<(PathBuf, String)> {
+/// The render nodes there are, each with its kernel driver and its card's PCI device ID:
+/// (/dev/dri/renderD128, "i915", Some(0x9bc5)).
+pub fn render_nodes(sys_drm: &Path) -> Vec<(PathBuf, String, Option<u16>)> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(sys_drm) else { return out };
     for e in rd.flatten() {
@@ -95,7 +111,9 @@ pub fn render_nodes(sys_drm: &Path) -> Vec<(PathBuf, String)> {
         }
         if let Ok(driver) = std::fs::read_link(e.path().join("device/driver")) {
             let driver = driver.file_name().unwrap_or_default().to_string_lossy().to_string();
-            out.push((PathBuf::from("/dev/dri").join(&name), driver));
+            let id = std::fs::read_to_string(e.path().join("device/device")).ok();
+            let id = id.and_then(|t| u16::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok());
+            out.push((PathBuf::from("/dev/dri").join(&name), driver, id));
         }
     }
     out.sort();
@@ -103,8 +121,15 @@ pub fn render_nodes(sys_drm: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// The driver `wanted` (a gpu_vulkan value) among these, with its render node.
-pub fn choose(wanted: &str, icds: &[Icd], nodes: &[(PathBuf, String)]) -> Result<Choice> {
-    let node_of = |i: &Icd| nodes.iter().find(|(_, d)| i.kernel.contains(&d.as_str())).map(|(p, _)| p.clone());
+pub fn choose(wanted: &str, icds: &[Icd], nodes: &[(PathBuf, String, Option<u16>)]) -> Result<Choice> {
+    // a card is the driver's when its kernel driver is one of the driver's and the driver takes its ID
+    // (an ID that cannot be read counts as taken)
+    let node_of = |i: &Icd| {
+        nodes
+            .iter()
+            .find(|(_, d, id)| i.kernel.contains(&d.as_str()) && id.zip(i.drives).is_none_or(|(id, drives)| drives(id)))
+            .map(|(p, _, _)| p.clone())
+    };
     let cards = || icds.iter().filter(|i| i.kind != "lavapipe");
     let found = match wanted {
         "auto" => ["nvidia", "amd", "intel", "other"].iter().find_map(|k| cards().find(|i| i.kind == *k && node_of(i).is_some())),
@@ -138,8 +163,8 @@ mod tests {
     use super::*;
 
     fn icd(file: &str, lib: &str) -> Icd {
-        let (kind, kernel) = classify(lib).unwrap();
-        Icd { file: file.into(), kind, kernel }
+        let (kind, kernel, drives) = classify(lib).unwrap();
+        Icd { file: file.into(), kind, kernel, drives }
     }
 
     #[test]
@@ -155,7 +180,7 @@ mod tests {
     #[test]
     fn auto_takes_the_card_and_never_lavapipe() {
         let icds = vec![icd("/i/lvp_icd.json", "libvulkan_lvp.so"), icd("/i/nvidia_icd.json", "libGLX_nvidia.so.0")];
-        let nodes = vec![(PathBuf::from("/dev/dri/renderD128"), "nvidia".to_string())];
+        let nodes = vec![(PathBuf::from("/dev/dri/renderD128"), "nvidia".to_string(), Some(0x2d04))];
         let c = choose("auto", &icds, &nodes).unwrap();
         assert_eq!((c.icd.to_str().unwrap(), c.kind), ("/i/nvidia_icd.json", "nvidia"));
         assert_eq!(c.rendernode, Some(PathBuf::from("/dev/dri/renderD128")));
@@ -173,10 +198,37 @@ mod tests {
             icd("/i/nvidia_icd.json", "libGLX_nvidia.so.0"),
             icd("/i/radeon_icd.json", "libvulkan_radeon.so"),
         ];
-        let nodes = vec![(PathBuf::from("/dev/dri/renderD129"), "amdgpu".to_string())];
+        let nodes = vec![(PathBuf::from("/dev/dri/renderD129"), "amdgpu".to_string(), None)];
         let c = choose("auto", &icds, &nodes).unwrap();
         assert_eq!((c.kind, c.rendernode), ("amd", Some(PathBuf::from("/dev/dri/renderD129"))));
         assert!(choose("auto", &icds[..2], &nodes).is_err());
+    }
+
+    #[test]
+    fn intel_cards_get_the_mesa_driver_of_their_generation() {
+        // both manifests installed, hasvk's first by name (as the loader's folders list them)
+        let icds = vec![
+            icd("/i/intel_hasvk_icd.json", "libvulkan_intel_hasvk.so"),
+            icd("/i/intel_icd.json", "libvulkan_intel.so"),
+            icd("/i/lvp_icd.json", "libvulkan_lvp.so"),
+        ];
+        let node = |id| vec![(PathBuf::from("/dev/dri/renderD128"), "i915".to_string(), Some(id))];
+        // Comet Lake UHD 630, Skylake, Broxton (0x0a84, among Haswell's IDs), Tiger Lake: ANV
+        for id in [0x9bc5, 0x1912, 0x0a84, 0x9a49] {
+            for wanted in ["auto", "intel"] {
+                let c = choose(wanted, &icds, &node(id)).unwrap();
+                assert_eq!(c.icd, PathBuf::from("/i/intel_icd.json"), "{wanted} {id:#x}");
+                assert_eq!(c.rendernode, Some(PathBuf::from("/dev/dri/renderD128")));
+            }
+        }
+        // Ivy Bridge, Haswell, Haswell ULT, Broadwell, Cherry View: hasvk
+        for id in [0x0166, 0x0412, 0x0a16, 0x1616, 0x22b1] {
+            assert_eq!(choose("auto", &icds, &node(id)).unwrap().icd, PathBuf::from("/i/intel_hasvk_icd.json"), "{id:#x}");
+        }
+        // Xe-driven cards are ANV's only
+        let xe = vec![(PathBuf::from("/dev/dri/renderD128"), "xe".to_string(), Some(0x64a0))];
+        assert_eq!(choose("auto", &icds, &xe).unwrap().icd, PathBuf::from("/i/intel_icd.json"));
+        assert!(intel_gen7_8(0x0f31) && !intel_gen7_8(0x3e92) && !intel_gen7_8(0x5917));
     }
 
     #[test]
