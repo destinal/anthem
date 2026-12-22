@@ -24,6 +24,8 @@ impl Work {
         std::fs::create_dir_all(&at).unwrap();
         let at = at.canonicalize().unwrap();
         std::env::set_var("ANTHEM_WORK", at.join("work"));
+        // the list of work folders that gave out ports (ports.rs): this test's own, not this computer's
+        std::env::set_var("ANTHEM_STATE", at.join("state"));
         Work { at, _one: one }
     }
     fn file(&self, name: &str, text: &str) -> PathBuf {

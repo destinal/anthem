@@ -77,15 +77,6 @@ pub(crate) fn tail(path: &Path, bytes: u64) -> Vec<u8> {
     out
 }
 
-/// The first port of this computer given to a machine's adb. Not in 5555..5585: the adb servers
-/// of this computer search that range for Android emulators, and a machine listening there is in
-/// everyone's `adb devices` as "emulator-5554 offline".
-const ADB_FROM: u64 = 6555;
-
-fn free_now(port: u64) -> bool {
-    port <= u16::MAX as u64 && std::net::TcpListener::bind(("127.0.0.1", port as u16)).is_ok()
-}
-
 /// How a new machine gets its disk from an image that is there already.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum DiskFrom {
@@ -455,32 +446,12 @@ impl Machine {
     }
 
     /// The ports of this computer the machine keeps: adb over the console, adb over the guest's
-    /// network, and its vsock CID (unique among this folder's machines, as the kernel wants it
-    /// unique on this computer).
+    /// network, and its vsock CID (the kernel wants it unique on this computer). Chosen away from
+    /// every machine of every work folder (ports.rs) and saved before the lock is let go.
     fn allocate_ports(&mut self) -> Result<Vec<String>> {
-        let others: Vec<Value> = Machine::list().into_iter().filter(|m| m.id != self.id).map(|m| m.meta).collect();
-        let kept = |key: &str| -> Vec<u64> { others.iter().filter_map(|o| o[key].as_u64()).collect() };
-        let mut used: Vec<u64> = kept("adb_port").into_iter().chain(kept("adb_net_port")).collect();
-        let mut notes = Vec::new();
-        for (key, what) in [("adb_port", "adb"), ("adb_net_port", "adb over the guest's network")] {
-            let had = self.meta[key].as_u64();
-            if let Some(p) = had.filter(|p| !used.contains(p) && free_now(*p)) {
-                used.push(p);
-                continue;
-            }
-            let p = (ADB_FROM..ADB_FROM + 2000)
-                .find(|p| !used.contains(p) && free_now(*p))
-                .ok_or_else(|| anyhow!("no free port from {ADB_FROM} up for {what}"))?;
-            if let Some(old) = had {
-                notes.push(format!("Port {old} was in use; {what} is on {p} now."));
-            }
-            used.push(p);
-            self.meta[key] = json!(p);
-        }
-        if self.meta["vsock_cid"].as_u64().is_none() {
-            let cids = kept("vsock_cid");
-            self.meta["vsock_cid"] = json!((ADB_FROM..).find(|c| !cids.contains(c)).unwrap_or(ADB_FROM));
-        }
+        let held = crate::ports::hold(&crate::ports::state_dir(), &paths::work())?;
+        let notes = crate::ports::choose(&mut self.meta, &held.others(&self.dir), &crate::ports::free_now)?;
+        self.save()?;
         Ok(notes)
     }
 
