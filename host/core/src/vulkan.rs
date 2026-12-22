@@ -161,7 +161,13 @@ pub fn choose(wanted: &str, icds: &[Icd], nodes: &[(PathBuf, String, Option<u16>
         }
     };
     // lavapipe draws on the processor: the display may use any render node (QEMU takes the first then)
-    let rendernode = if i.kind == "lavapipe" { None } else if forced { node_any(i) } else { node_of(i) };
+    let rendernode = if i.kind == "lavapipe" {
+        None
+    } else if forced {
+        node_any(i)
+    } else {
+        node_of(i)
+    };
     Ok(Choice { icd: i.file.clone(), kind: i.kind, rendernode })
 }
 
