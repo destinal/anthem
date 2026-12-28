@@ -12,6 +12,11 @@ anyhow = "1"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 # the terminal on the kernel's console and on adb's shell: what escape sequences do to a grid of cells (MIT)
 vt100 = "0.18"
+# Anathema's released installer (release.rs): its signature, its sums, its archive, and HTTPS to fetch it
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sha2 = "0.10"
+ruzstd = "0.8"
+ureq = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

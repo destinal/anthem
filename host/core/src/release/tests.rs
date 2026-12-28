@@ -1,0 +1,74 @@
+use super::*;
+
+const SUMS: &[u8] = include_bytes!("SHA256SUMS-0.1.3");
+const SIG: &[u8] = include_bytes!("SHA256SUMS-0.1.3.sig");
+
+fn image(v: &str) -> String {
+    format!("anathema-online-installer-{v}-x86_64.img.zst")
+}
+
+/// The published 0.1.3: its signature is good, and one changed byte, another key or a cut signature is refused.
+#[test]
+fn a_release_is_what_its_signature_says() {
+    let (version, digest) = verified(SUMS, SIG, KEY, &image).unwrap();
+    assert_eq!((version.as_str(), digest.len()), ("0.1.3", 64));
+    assert!(verified(SUMS, SIG, KEY, &|_| "no-such-file".into()).is_err());
+    let mut changed = SUMS.to_vec();
+    *changed.last_mut().unwrap() ^= 1;
+    let why = verified(&changed, SIG, KEY, &image).unwrap_err().to_string();
+    assert!(why.contains("not Anathema's"), "{why}");
+    assert!(verified(SUMS, SIG, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", &image).is_err());
+    assert!(verified(SUMS, &SIG[..SIG.len() / 2], KEY, &image).is_err());
+}
+
+#[test]
+fn the_newest_release_that_is_one() {
+    let all = json!([
+        {"tag_name": "installer-v0.1.9"}, {"tag_name": "installer-v0.1.10"}, {"tag_name": "v9.0.0"},
+        {"tag_name": "installer-v0.2.0", "draft": true}, {"tag_name": "installer-v0.3.0", "prerelease": true}, {"tag_name": "installer-v1.0.0-rc1"},
+    ]);
+    assert_eq!(newest(&all).as_deref(), Some("0.1.10"));
+    assert_eq!(newest(&json!([])), None);
+}
+
+fn entry(name: &str, mode: u32, data: &[u8]) -> Vec<u8> {
+    let mut e = format!("070701{:08x}{mode:08x}{0:08x}{0:08x}{1:08x}{0:08x}{2:08x}{0:08x}{0:08x}{0:08x}{0:08x}{3:08x}{0:08x}", 0, 1, data.len(), name.len() + 1).into_bytes();
+    e.extend(name.bytes().chain([0]));
+    e.resize(e.len().next_multiple_of(4), 0);
+    e.extend(data);
+    e.resize(e.len().next_multiple_of(4), 0);
+    e
+}
+
+fn folder(what: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("anthem-release-{what}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The engine is in the second of two archives, as in the released image; nothing outside its folder is taken, and a
+/// name that leads out of the folder is refused.
+#[test]
+fn the_engine_out_of_the_archives() {
+    let end = || entry("TRAILER!!!", 0, b"");
+    let two = [entry("init", 0o100755, b"no"), end(), vec![0; 512], entry("opt/anathema/assets", 0o040755, b""), entry("opt/anathema/assets/m27aot", 0o100755, b"12345"), entry("opt/anathema/x", 0o100644, b""), end()].concat();
+    let d = folder("two");
+    assert_eq!(unpack(&two[..], &d).unwrap(), 2);
+    assert_eq!(std::fs::read(d.join("assets/m27aot")).unwrap(), b"12345");
+    assert_eq!(std::fs::metadata(d.join("assets/m27aot")).unwrap().permissions().mode() & 0o777, 0o755);
+    assert!(!d.join("init").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+
+    let d = folder("bad");
+    assert!(unpack(&two[..two.len() - 140 - 5][..], &d).is_err() || !d.join("x").exists());
+    assert!(unpack(&entry("opt/anathema/../../out", 0o100644, b"x")[..], &d).is_err());
+    assert!(!d.join("../../out").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn accounts_that_can_be_made() {
+    let a = |user: &str, password: &str| Account { user: user.into(), password: password.into(), ..Default::default() }.check().is_ok();
+    assert!(a("ann", "x") && a("a.b-c_1", "x"));
+    assert!(!a("", "x") && !a("Ann", "x") && !a("1ann", "x") && !a("ann b", "x") && !a("ann", "") && !a("ann", "a\nb"));
+}

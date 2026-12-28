@@ -234,6 +234,7 @@ pub fn run(m: &mut Machine, a: &Asked, say: &mut dyn FnMut(&str)) -> Result<Valu
         bail!("boot args and the stick are changed with the machine off, autologin with it running: one at a time");
     }
     if a.boot_args() || a.fresh_stick {
+        m.needs_stick()?;
         if m.running() {
             bail!("switch the machine off first: the boot args are on its stick, which QEMU has open while it runs");
         }

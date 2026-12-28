@@ -479,6 +479,7 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
     if m.running() {
         bail!("switch the machine off first: its stick is read while it starts");
     }
+    m.needs_stick()?;
     let uuid = boot_uuid(&m.stick())?;
     let home = v.engine_home();
     let (build, target) = (home.join("build"), home.join("target"));

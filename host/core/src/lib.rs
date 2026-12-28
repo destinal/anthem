@@ -22,6 +22,7 @@ pub mod paths;
 pub mod priority;
 pub mod qemu;
 pub mod qmp;
+pub mod release;
 pub mod rfb;
 pub mod runner;
 pub mod settings;

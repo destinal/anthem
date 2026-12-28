@@ -457,12 +457,20 @@ fn arguments(
     add(&["-device", "qemu-xhci,id=xhci"]);
     // (stick.img is never written to: what the loader keeps is in the UEFI variables. stick_writable=on: the
     // machine's own copy of it, written, for a system that runs from the stick and keeps its changes there)
-    if on("stick_writable") {
+    if m.own_boot() {
+        // (started from after the disk: an empty disk falls through to it)
+        if let Some(i) = m.meta["installer"].as_str().filter(|i| on("installer") && Path::new(i).is_file()) {
+            add(&["-drive", &format!("file={},format=raw,if=none,id=stick,snapshot=on", commas(i))]);
+            add(&["-device", "usb-storage,bus=xhci.0,port=1,drive=stick,bootindex=1"]);
+        }
+    } else if on("stick_writable") {
         add(&["-drive", &format!("file={},format=raw,if=none,id=stick", commas(&m.writable_stick().to_string_lossy()))]);
     } else {
         add(&["-drive", &format!("file={},format=raw,if=none,id=stick,snapshot=on", commas(&m.stick().to_string_lossy()))]);
     }
-    add(&["-device", "usb-storage,bus=xhci.0,port=1,drive=stick,bootindex=0"]);
+    if !m.own_boot() {
+        add(&["-device", "usb-storage,bus=xhci.0,port=1,drive=stick,bootindex=0"]);
+    }
     let discard = text("disk_writes") == "discard";
     add(&[
         "-drive",
@@ -472,7 +480,8 @@ fn arguments(
             if discard { "on" } else { "off" }
         ),
     ]);
-    add(&["-device", if text("disk_bus") == "virtio" { "virtio-blk-pci,drive=target" } else { "nvme,serial=anthem,drive=target" }]);
+    let bus = if text("disk_bus") == "virtio" { "virtio-blk-pci,drive=target" } else { "nvme,serial=anthem,drive=target" };
+    add(&["-device", &format!("{bus}{}", if m.own_boot() { ",bootindex=0" } else { "" })]);
 
     // ---- network
     add(&["-nic", "none"]);
@@ -496,6 +505,8 @@ fn arguments(
     // ---- sound, input
     if text("sound") == "virtio" {
         add(&["-audiodev", &format!("{},id=a0", audio(program, &text("audio"))?), "-device", "virtio-sound-pci,audiodev=a0"]);
+    } else if text("sound") == "hda" {
+        add(&["-audiodev", &format!("{},id=a0", audio(program, &text("audio"))?), "-device", "ich9-intel-hda", "-device", "hda-output,audiodev=a0"]);
     }
     // Apple's AppleVirtIOInput takes BTN_RIGHT for the middle button and BTN_MIDDLE for the secondary click: the
     // fork's macos-buttons=on swaps the two, so a right click is one. A QEMU without the property keeps them as sent.

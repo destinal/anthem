@@ -1,0 +1,710 @@
+//! macOS the way Anathema's released installer makes it: the published installer image is fetched, checked against
+//! Anathema's signature, and the engine inside it (anathema-core, a static program with everything it needs beside it) builds
+//! the system disk here. No checkout, no compiler. The version of macOS is the one the release is for.
+//!
+//! It is a set-up like the others (setup.rs: the job, its events file, the licence's answer, `stop`), under the
+//! name "release" where they have a build of macOS, in `<work>/release`:
+//!   engine/VERSION/     the engine, taken out of the image; installer.img, the image itself (`installer_image`)
+//!   system/cache, out   what the engine fetched and made so far; gone once the disk is made
+//!   system/disk.img     the system disk: partitioned as the installer partitions a PC's, with its own boot partition
+//!   system/state.json   the release and macOS version, the account's name, which licence text was accepted
+
+use crate::setup::{self, Licence, Say};
+use crate::versions::Version;
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, Read, Write};
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+/// What stands for the released version where the others have a build of macOS.
+pub const BUILD: &str = "release";
+
+/// The public half of the key Anathema signs its releases with (crates/anathema-flash, sums.rs; MIT).
+const KEY: &str = "bo++Osqea+ROdaIokT0764V8K63te7v+SF35kVCUTZw=";
+const RELEASES: &str = "https://api.github.com/repos/summythq/anathema/releases?per_page=100";
+const DOWNLOADS: &str = "https://github.com/summythq/anathema/releases/download";
+/// Far above a real SHA256SUMS (2 KB).
+const MAX_SUMS: u64 = 64 * 1024;
+/// The size the guest sees; the file takes only what is written.
+const DISK_BYTES: u64 = 128 << 30;
+/// Free space for all of it, the finished disk included (0.1.3 measured: docs/DESIGN.md).
+const NEEDS_GB: u64 = 75;
+
+pub struct Step {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub about: &'static str,
+    pub minutes: u32,
+}
+
+pub const STEPS: [Step; 4] = [
+    Step { id: "get", title: "Anathema's installer", about: "The published installer (about 150 MB), checked against Anathema's signature.", minutes: 1 },
+    Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers. Apple's licence is shown first.", minutes: 15 },
+    Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and translates its programs. This is the long part; it is done once, not for every machine.", minutes: 60 },
+    Step { id: "disk", title: "The system disk", about: "The disk all machines start from.", minutes: 3 },
+];
+
+/// Who logs in on the new system. The password is never written down here: it goes to the engine's standard input.
+#[derive(Clone, Default)]
+pub struct Account {
+    pub user: String,
+    pub full_name: String,
+    pub password: String,
+    /// Anybody who opens the machine is logged in.
+    pub autologin: bool,
+}
+
+impl Account {
+    pub fn from_json(v: &Value) -> Result<Account> {
+        let word = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        let a = Account { user: word("user"), full_name: word("full_name"), password: word("password"), autologin: v["autologin"] == true };
+        a.check()?;
+        Ok(a)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({"user": self.user, "full_name": self.full_name, "password": self.password, "autologin": self.autologin})
+    }
+
+    /// Said before anything is fetched; the engine has the last word.
+    pub fn check(&self) -> Result<()> {
+        let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-.".contains(c);
+        if self.user.is_empty() || !self.user.starts_with(|c: char| c.is_ascii_lowercase()) || !self.user.chars().all(ok) {
+            bail!("The account name has to start with a small letter and may have small letters, digits, \"-\", \"_\" and \".\" in it");
+        }
+        if self.password.is_empty() || self.password.contains(['\n', '\r', '\0']) {
+            bail!("The account needs a password");
+        }
+        Ok(())
+    }
+}
+
+fn home() -> PathBuf {
+    version().home()
+}
+
+pub fn version() -> Version {
+    Version { build: BUILD.into(), known: None }
+}
+
+fn sys() -> PathBuf {
+    version().system_dir()
+}
+
+/// The system disk, once it is made.
+pub fn disk() -> Option<PathBuf> {
+    Some(sys().join("disk.img")).filter(|d| d.is_file())
+}
+
+fn state() -> Value {
+    std::fs::read(sys().join("state.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_else(|| json!({}))
+}
+
+fn note(key: &str, value: Value) -> Result<()> {
+    let mut s = state();
+    s[key] = value;
+    let new = sys().join("state.json.new");
+    std::fs::write(&new, crate::jsonfmt::to_string(&s))?;
+    Ok(std::fs::rename(new, sys().join("state.json"))?)
+}
+
+/// "macOS (26C62), Anathema 0.1.3"
+pub fn label() -> String {
+    let s = state();
+    match (s["macos"].as_str(), s["version"].as_str()) {
+        (Some(m), Some(v)) => format!("macOS ({m}), Anathema {v}"),
+        (None, Some(v)) => format!("macOS, Anathema {v}"),
+        _ => "macOS, as Anathema's installer makes it".into(),
+    }
+}
+
+/// The engine's folder of a release, once it is whole.
+fn engine(version: &str) -> PathBuf {
+    home().join("engine").join(version)
+}
+
+/// The installer image as published, for a machine that is to be installed by hand. None: not fetched yet.
+pub fn installer_image() -> Option<PathBuf> {
+    state()["version"].as_str().map(|v| engine(v).join("installer.img")).filter(|p| p.is_file())
+}
+
+fn engine_has(option: &str) -> bool {
+    state()["options"].as_array().is_some_and(|o| o.iter().any(|x| x == option))
+}
+
+/// What a machine on this system needs other than the settings' defaults: the released system has the drivers of a PC. Its
+/// disk is NVMe, its network card Intel's; Apple's VirtIO driver is in it only where the engine can add it (--virtio).
+pub fn machine_settings(by_hand: bool) -> Value {
+    if !by_hand && state()["virtio"] == true {
+        json!({"adb": "off"})
+    } else {
+        json!({"adb": "off", "disk_bus": "nvme", "nic": "e1000e", "sound": "hda", "pvpanic": "off"})
+    }
+}
+
+fn done(id: &str) -> bool {
+    let s = state();
+    disk().is_some() || (id == "get" && s["version"].as_str().is_some_and(|v| engine(v).join("anathema-core").is_file())) || (id != "disk" && s["done"][id] == true)
+}
+
+pub fn plan() -> Value {
+    let v = version();
+    let left: Vec<&Step> = STEPS.iter().filter(|s| !done(s.id)).collect();
+    json!({
+        "macos": v.json(), "versions": crate::versions::describe(), "system": sys(), "free_gb": setup::free_gb(&sys()),
+        "steps": STEPS.iter().map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": s.minutes,
+            "licence": (s.id == "fetch").then_some("Apple's software licence for macOS"), "state": if done(s.id) { "done" } else { "todo" }})).collect::<Vec<_>>(),
+        "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| s.minutes).sum::<u32>(), "ready": disk().is_some(),
+        "systems": setup::systems(&v), "running": setup::running(&v), "running_macos": setup::running_any().map(|v| v.build),
+        "needs_gb": if disk().is_some() { 0 } else { NEEDS_GB.saturating_sub(used_gb()) }, "account": state()["user"],
+        "autologin": engine_has("--autologin"),
+    })
+}
+
+fn enough_room(anyway: bool) -> Result<()> {
+    let plan = plan();
+    if let (Some(free), Some(needs), false) = (plan["free_gb"].as_u64(), plan["needs_gb"].as_u64(), anyway) {
+        ensure!(free >= needs, "There are {free} GB free in {}, and macOS needs {needs} GB more while it is prepared (about 25 GB stay)", sys().display());
+    }
+    Ok(())
+}
+
+/// The set-up as a job of its own (setup.rs), which goes on when this program ends. None: only the installer is fetched.
+pub fn start_job(account: Option<&Account>) -> Result<()> {
+    if let Some(r) = setup::running_any() {
+        bail!("a set-up of {} is running already", r.label());
+    }
+    if let Some(a) = account.filter(|_| !done("make")) {
+        a.check()?;
+    }
+    enough_room(account.is_none())?;
+    let line = account.map(|a| a.to_json().to_string());
+    setup::spawn_job(&version(), account.is_none().then_some("get"), &[], line.as_deref())
+}
+
+/// What an earlier, stopped run has on the disk already.
+fn used_gb() -> u64 {
+    fn sum(d: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => sum(&e.path()),
+            Ok(m) => m.blocks() * 512,
+            Err(_) => 0,
+        }).sum()
+    }
+    (sum(&sys().join("cache")) + sum(&sys().join("out"))) / 1_000_000_000
+}
+
+/// Everything not done yet. The caller holds nothing; one run at a time, as with the other set-ups.
+pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Account>, say: Say, ask: &dyn Fn(&Licence) -> bool, job: bool) -> Result<()> {
+    let outer = say;
+    let say: Say = &|v: &Value| {
+        let mut v = v.clone();
+        v["t"] = json!(crate::machine::now());
+        outer(&v);
+    };
+    let v = version();
+    if let Some(o) = only.filter(|o| !STEPS.iter().any(|s| s.id == *o)) {
+        bail!("there is no step \"{o}\" (anthem setup lists them)");
+    }
+    if let Some(other) = setup::running_any().filter(|o| *o != v) {
+        bail!("a set-up of {} is running: one at a time", other.label());
+    }
+    if disk().is_some() {
+        say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": BUILD}));
+        return Ok(());
+    }
+    enough_room(anyway || only == Some("get"))?;
+    std::fs::create_dir_all(sys())?;
+    let _lock = setup::hold(&v)?.ok_or_else(|| anyhow!("a set-up is running already in {}", sys().display()))?;
+    say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": BUILD}));
+    // (asked for before the long downloads, not after them)
+    let account = if done("make") || only.is_some_and(|o| o != "make") { Account::default() } else { account()? };
+    if !account.user.is_empty() {
+        note("user", json!(account.user))?;
+    }
+    for (n, s) in STEPS.iter().enumerate().filter(|(_, s)| only.is_none_or(|o| o == s.id)) {
+        let event = |state: &str| json!({"kind": "step", "id": s.id, "title": s.title, "about": s.about, "minutes": s.minutes, "n": n + 1, "of": STEPS.len(), "state": state});
+        if done(s.id) {
+            say(&event("skipped"));
+            continue;
+        }
+        say(&event("start"));
+        let t0 = std::time::Instant::now();
+        let log = sys().join(format!("{}.log", s.id));
+        let r = match s.id {
+            "get" => get(say),
+            "fetch" => fetch(&log, say, ask),
+            "make" => make(&account, &log, say),
+            _ => write_disk(&log, say),
+        };
+        let mut e = event(if r.is_ok() { "done" } else { "failed" });
+        e["seconds"] = json!(t0.elapsed().as_secs());
+        if let Err(why) = &r {
+            e["error"] = json!(format!("{why:#}"));
+            e["log"] = json!(log);
+        } else if s.id != "disk" {
+            let mut d = state()["done"].clone();
+            if !d.is_object() {
+                d = json!({});
+            }
+            d[s.id] = json!(true);
+            note("done", d)?;
+        }
+        say(&e);
+        r.with_context(|| format!("the step \"{}\"", s.title))?;
+    }
+    Ok(())
+}
+
+// ---- the installer: fetched, checked, unpacked
+
+/// The key releases are checked with. A debug build takes a test key from the environment, as Anathema's own tool does.
+fn key() -> String {
+    #[cfg(debug_assertions)]
+    if let Some(k) = std::env::var("ANTHEM_RELEASE_TEST_KEY").ok().filter(|k| !k.is_empty()) {
+        return k;
+    }
+    KEY.into()
+}
+
+/// base64, the standard alphabet with padding: a key or a signature.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let (mut out, mut bits, mut n) = (Vec::new(), 0u32, 0);
+    let t = text.trim();
+    if t.len() % 4 != 0 {
+        return None;
+    }
+    for c in t.trim_end_matches('=').bytes() {
+        let v = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|a| *a == c)? as u32;
+        bits = bits << 6 | v;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// SHA256SUMS under its signature: the version it names and the digest of `name`. Nothing of the text is read before the
+/// signature over it is good.
+fn verified(sums: &[u8], sig: &[u8], key: &str, name: &dyn Fn(&str) -> String) -> Result<(String, String)> {
+    let key: [u8; 32] = base64(key).and_then(|k| k.try_into().ok()).context("the key is not an Ed25519 key")?;
+    let sig: [u8; 64] = std::str::from_utf8(sig).ok().and_then(base64).and_then(|s| s.try_into().ok()).context("the release's signature is damaged")?;
+    ed25519_dalek::VerifyingKey::from_bytes(&key)?
+        .verify_strict(sums, &ed25519_dalek::Signature::from_bytes(&sig))
+        .map_err(|_| anyhow!("the release's signature is not Anathema's: nothing of it is used"))?;
+    let text = std::str::from_utf8(sums)?;
+    let version = text.lines().next().and_then(|l| l.strip_prefix("version:")).context("the release does not say its version")?.trim().to_string();
+    ensure!(is_version(&version), "the release has a strange version");
+    let name = name(&version);
+    let digest = text.lines().skip(1).find_map(|l| l.split_once(char::is_whitespace).filter(|(_, n)| n.trim_start().trim_start_matches('*') == name).map(|(d, _)| d.to_ascii_lowercase()));
+    let digest = digest.filter(|d| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit())).with_context(|| format!("the release has no {name}"))?;
+    Ok((version, digest))
+}
+
+fn is_version(v: &str) -> bool {
+    let p: Vec<&str> = v.split('.').collect();
+    p.len() == 3 && p.iter().all(|n| (1..=4).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn numbers(v: &str) -> Vec<u32> {
+    v.split('.').filter_map(|n| n.parse().ok()).collect()
+}
+
+/// The newest installer among GitHub's releases: neither a draft nor a preview.
+fn newest(all: &Value) -> Option<String> {
+    all.as_array()?
+        .iter()
+        .filter(|r| r["draft"] != true && r["prerelease"] != true)
+        .filter_map(|r| r["tag_name"].as_str()?.strip_prefix("installer-v"))
+        .filter(|v| is_version(v))
+        .max_by_key(|v| numbers(v))
+        .map(str::to_string)
+}
+
+/// `from`: an address, or a folder with the release's files (ANTHEM_RELEASE_FROM, for a copy that is here already; it is
+/// checked like any other).
+fn open(from: &str, at: u64) -> Result<(Box<dyn Read>, Option<u64>)> {
+    if !from.starts_with("https://") {
+        let mut f = std::fs::File::open(from).with_context(|| from.to_string())?;
+        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(at))?;
+        let n = f.metadata()?.len();
+        return Ok((Box::new(f), Some(n)));
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder().https_only(true).timeout_connect(Some(std::time::Duration::from_secs(20))).timeout_recv_response(Some(std::time::Duration::from_secs(60))).build().into();
+    let mut q = agent.get(from).header("User-Agent", "curl/8");
+    if at > 0 {
+        q = q.header("Range", &format!("bytes={at}-"));
+    }
+    let r = q.call().with_context(|| format!("fetching {from}: is this computer connected to the internet?"))?;
+    ensure!(at == 0 || r.status() == 206, "the download can't be continued");
+    let n = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).map(|n| n + at);
+    Ok((Box::new(r.into_body().into_reader()), n))
+}
+
+fn small(from: &str) -> Result<Vec<u8>> {
+    let mut b = Vec::new();
+    open(from, 0)?.0.take(MAX_SUMS + 1).read_to_end(&mut b)?;
+    ensure!(b.len() as u64 <= MAX_SUMS, "{from} is too big");
+    Ok(b)
+}
+
+fn sha256(path: &Path) -> Result<String> {
+    let mut h = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut h)?;
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn get(say: Say) -> Result<()> {
+    let line = |t: String| say(&json!({"kind": "line", "id": "get", "text": t}));
+    let base = match std::env::var("ANTHEM_RELEASE_FROM").ok().filter(|f| !f.is_empty()) {
+        Some(f) => f,
+        None => {
+            let mut b = Vec::new();
+            open(RELEASES, 0)?.0.take(32 << 20).read_to_end(&mut b)?;
+            let v = newest(&serde_json::from_slice(&b).context("GitHub's list of releases")?).context("no published installer was found")?;
+            format!("{DOWNLOADS}/installer-v{v}")
+        }
+    };
+    let name = |v: &str| format!("anathema-online-installer-{v}-x86_64.img.zst");
+    let (version, digest) = verified(&small(&format!("{base}/SHA256SUMS"))?, &small(&format!("{base}/SHA256SUMS.sig"))?, &key(), &name)?;
+    ensure!(!base.starts_with(DOWNLOADS) || base.ends_with(&format!("/installer-v{version}")), "the release is of another version than its name says");
+    line(format!("Anathema {version}; the signature is good"));
+    let dir = home().join("engine");
+    std::fs::create_dir_all(&dir)?;
+    // one fetched half goes on where it stopped; a wrong one is said and thrown away
+    let part = dir.join(format!("{digest}.part"));
+    let have = part.metadata().map(|m| m.len()).unwrap_or(0);
+    let from = format!("{base}/{}", name(&version));
+    if have == 0 || sha256(&part)? != digest {
+        let (mut r, total) = open(&from, have).or_else(|_| {
+            let _ = std::fs::remove_file(&part);
+            open(&from, 0)
+        })?;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&part)?;
+        let mut n = f.metadata()?.len();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut told = std::time::Instant::now();
+        loop {
+            let k = r.read(&mut buf).context("the download stopped")?;
+            if k == 0 {
+                break;
+            }
+            f.write_all(&buf[..k])?;
+            n += k as u64;
+            if told.elapsed().as_millis() > 300 {
+                told = std::time::Instant::now();
+                say(&json!({"kind": "status", "id": "get", "text": format!("{} of {} MB", n / 1_000_000, total.unwrap_or(n) / 1_000_000)}));
+            }
+        }
+        f.sync_all()?;
+        if sha256(&part)? != digest {
+            let _ = std::fs::remove_file(&part);
+            bail!("the installer that arrived is not the one Anathema signed (damaged on the way, or changed): it was thrown away. Try again");
+        }
+    }
+    let new = dir.join(format!("{version}.new"));
+    let _ = std::fs::remove_dir_all(&new);
+    std::fs::create_dir_all(&new)?;
+    let img = new.join("installer.img");
+    let mut z = Frames::new(std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&part)?));
+    std::io::copy(&mut z, &mut std::fs::File::create(&img)?).context("unpacking the installer")?;
+    let boot = boot_program(&std::fs::File::open(&img)?).context("the installer image")?;
+    let n = unpack(Frames::new(section(&boot, b".initrd").context("the installer's boot program")?), &new)?;
+    ensure!(new.join("anathema-core").is_file() && new.join("assets/m27aot").is_file(), "there is no engine in the installer");
+    line(format!("{n} files of the installer's engine"));
+    let help = std::process::Command::new(new.join("anathema-core")).output().context("starting Anathema's engine")?;
+    let help = String::from_utf8_lossy(&[help.stdout, help.stderr].concat()).into_owned();
+    ensure!(help.contains("write-stick"), "this version of Anathema's engine is made differently: Anthem has to be updated for it");
+    let place = dir.join(&version);
+    let _ = std::fs::remove_dir_all(&place);
+    std::fs::rename(&new, &place)?;
+    let _ = std::fs::remove_file(&part);
+    note("options", json!(["--autologin", "--pci", "--virtio"].iter().filter(|o| help.contains(&format!("[{o}"))).collect::<Vec<_>>()))?;
+    note("version", json!(version))
+}
+
+/// zstd frames one after another, as one stream.
+struct Frames<R: BufRead> {
+    from: Option<R>,
+    now: Option<ruzstd::decoding::StreamingDecoder<R, ruzstd::decoding::FrameDecoder>>,
+}
+
+impl<R: BufRead> Frames<R> {
+    fn new(from: R) -> Self {
+        Frames { from: Some(from), now: None }
+    }
+}
+
+impl<R: BufRead> Read for Frames<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if let Some(d) = &mut self.now {
+                let n = d.read(buf)?;
+                if n > 0 || buf.is_empty() {
+                    return Ok(n);
+                }
+                self.from = self.now.take().map(|d| d.into_inner());
+            }
+            let Some(mut r) = self.from.take() else { return Ok(0) };
+            if r.fill_buf()?.is_empty() {
+                return Ok(0);
+            }
+            self.now = Some(ruzstd::decoding::StreamingDecoder::new(r).map_err(std::io::Error::other)?);
+        }
+    }
+}
+
+fn le(b: &[u8], at: usize, n: usize) -> Result<u64> {
+    let s = at.checked_add(n).and_then(|e| b.get(at..e)).context("cut short")?;
+    Ok(s.iter().rev().fold(0, |v, x| v << 8 | *x as u64))
+}
+
+/// EFI/BOOT/BOOTX64.EFI out of the image: the first partition of its GPT, FAT32.
+fn boot_program(img: &std::fs::File) -> Result<Vec<u8>> {
+    let read = |at: u64, n: usize| -> Result<Vec<u8>> {
+        let mut b = vec![0; n];
+        img.read_exact_at(&mut b, at)?;
+        Ok(b)
+    };
+    ensure!(read(512, 8)? == b"EFI PART", "it has no partition table");
+    let start = le(&read(1024 + 32, 8)?, 0, 8)?.checked_mul(512).context("its partition table")?;
+    let b = read(start, 512)?;
+    let (sector, per, reserved, fats, fat_len, root) = (le(&b, 11, 2)?, b[13] as u64, le(&b, 14, 2)?, b[16] as u64, le(&b, 36, 4)?, le(&b, 44, 4)?);
+    ensure!(sector == 512 && per.is_power_of_two() && fat_len > 0 && fat_len < 1 << 20, "its first partition is not FAT32");
+    let fat = read(start + reserved * 512, fat_len as usize * 512)?;
+    let data = start + (reserved + fats * fat_len) * 512;
+    let chain = |first: u64, max: u64| -> Result<Vec<u8>> {
+        let (mut c, mut out) = (first, Vec::new());
+        while (2..0x0fff_fff8).contains(&c) {
+            ensure!((out.len() as u64) < max + per * 512, "a file in it is damaged");
+            out.extend(read(data + (c - 2) * per * 512, per as usize * 512)?);
+            c = le(&fat, c as usize * 4, 4)? & 0x0fff_ffff;
+        }
+        Ok(out)
+    };
+    let mut at = (root, 0);
+    for name in [b"EFI        ", b"BOOT       ", b"BOOTX64 EFI"] {
+        let dir = chain(at.0, 1 << 20)?;
+        let e = dir.chunks_exact(32).take_while(|e| e[0] != 0).find(|e| e[11] & 0x0f != 0x0f && &e[..11] == name).context("it has no boot program")?;
+        at = (le(e, 20, 2)? << 16 | le(e, 26, 2)?, le(e, 28, 4)?);
+    }
+    let mut f = chain(at.0, at.1)?;
+    ensure!(f.len() as u64 >= at.1, "its boot program is cut short");
+    f.truncate(at.1 as usize);
+    Ok(f)
+}
+
+/// A section of a PE program.
+fn section<'a>(pe: &'a [u8], name: &[u8]) -> Result<&'a [u8]> {
+    let h = le(pe, 0x3c, 4)? as usize;
+    ensure!(pe.get(h..h + 4) == Some(b"PE\0\0"), "it is no program");
+    let table = h + 24 + le(pe, h + 20, 2)? as usize;
+    for i in 0..le(pe, h + 6, 2)? as usize {
+        let s = pe.get(table + i * 40..table + i * 40 + 40).context("cut short")?;
+        if s[..8].split(|c| *c == 0).next() == Some(name) {
+            let (size, raw, at) = (le(s, 8, 4)?, le(s, 16, 4)?, le(s, 20, 4)? as usize);
+            return pe.get(at..at + size.min(raw) as usize).context("cut short");
+        }
+    }
+    bail!("it has no {}", String::from_utf8_lossy(name))
+}
+
+/// The files under opt/anathema out of cpio archives (newc) that follow one another, as an initramfs has them.
+fn unpack(mut r: impl Read, to: &Path) -> Result<usize> {
+    const IN: &str = "opt/anathema/";
+    let mut files = 0;
+    let mut word = [0u8; 4];
+    loop {
+        // between two archives there are only zeros
+        match r.read_exact(&mut word) {
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(files),
+            x => x?,
+        }
+        if word == [0; 4] {
+            continue;
+        }
+        let mut h = [0u8; 106];
+        r.read_exact(&mut h)?;
+        ensure!(word == *b"0707" && &h[..2] == b"01", "the installer's archive is damaged");
+        let field = |i: usize| -> Result<u64> { Ok(u64::from_str_radix(std::str::from_utf8(&h[2 + i * 8..10 + i * 8])?, 16)?) };
+        let (mode, size, name_len) = (field(1)?, field(6)?, field(11)?);
+        ensure!((1..4096).contains(&name_len), "the installer's archive is damaged");
+        let mut name = vec![0; (name_len as usize + 110).next_multiple_of(4) - 110];
+        r.read_exact(&mut name)?;
+        let name = String::from_utf8_lossy(&name[..name_len as usize - 1]).into_owned();
+        let padded = size.next_multiple_of(4);
+        let rest = name.trim_start_matches("./").strip_prefix(IN).map(str::to_string);
+        if let Some(rest) = rest.filter(|_| mode & 0o170000 == 0o100000) {
+            ensure!(rest.split('/').all(|p| !p.is_empty() && p != "." && p != ".."), "a strange name in the installer: {name}");
+            let path = to.join(&rest);
+            std::fs::create_dir_all(path.parent().unwrap_or(to))?;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+            let n = std::io::copy(&mut (&mut r).take(size), &mut f)?;
+            ensure!(n == size, "the installer's archive is cut short");
+            f.set_permissions(std::fs::Permissions::from_mode(if mode & 0o111 != 0 { 0o755 } else { 0o644 }))?;
+            std::io::copy(&mut (&mut r).take(padded - size), &mut std::io::sink())?;
+            files += 1;
+        } else {
+            let n = std::io::copy(&mut (&mut r).take(padded), &mut std::io::sink())?;
+            ensure!(n == padded, "the installer's archive is cut short");
+        }
+    }
+}
+
+// ---- the engine at work
+
+/// Runs the engine and passes on what it says. Ok(None): it ended well; Ok(Some(event)): it stopped at a licence.
+fn drive(args: &[String], stdin: Option<&str>, id: &str, log: &Path, say: Say, seen: &mut dyn FnMut(&Value)) -> Result<Option<Value>> {
+    let dir = engine(state()["version"].as_str().context("the installer is not here yet")?);
+    let tmp = sys().join("tmp");
+    std::fs::create_dir_all(&tmp)?;
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+    let mut child = std::process::Command::new(dir.join("anathema-core"))
+        .args(args)
+        .current_dir(sys())
+        // (/tmp is memory on many computers, and the engine's files are large)
+        .env("TMPDIR", &tmp)
+        .stdin(if stdin.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+        .stdout(std::process::Stdio::piped())
+        .stderr(log.try_clone()?)
+        .spawn()
+        .context("starting Anathema's engine")?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(text.as_bytes())?;
+    }
+    let (mut licence, mut error) = (None, None);
+    let mut told: Option<std::time::Instant> = None;
+    for l in std::io::BufReader::new(child.stdout.take().context("the engine's output")?).lines() {
+        let l = l?;
+        let Ok(e) = serde_json::from_str::<Value>(&l) else {
+            writeln!(log, "{l}")?;
+            continue;
+        };
+        seen(&e);
+        match e["event"].as_str().unwrap_or("") {
+            "progress" => {
+                let last = e["done"] == e["total"];
+                if !last && told.is_some_and(|t| t.elapsed().as_millis() < 300) {
+                    continue;
+                }
+                told = Some(std::time::Instant::now());
+                let (done, total) = (e["done"].as_f64().unwrap_or(0.0), e["total"].as_f64().unwrap_or(0.0));
+                if e["unit"] == "bytes" {
+                    let left = e["eta_s"].as_f64().filter(|s| *s >= 1.0).map(|s| format!(", about {} min left", (s / 60.0).ceil())).unwrap_or_default();
+                    say(&json!({"kind": "status", "id": id, "text": format!("{:.1} of {:.1} GB{left}", done / 1e9, total / 1e9)}));
+                } else {
+                    say(&json!({"kind": "progress", "id": id, "done": done as u64, "total": total as u64, "what": e["unit"]}));
+                }
+                continue;
+            }
+            "step" => say(&json!({"kind": "line", "id": id, "text": e["title"]})),
+            "log" if e["level"] == "warn" => say(&json!({"kind": "line", "id": id, "text": e["text"]})),
+            "license" => licence = Some(e.clone()),
+            "error" => error = Some(e.clone()),
+            _ => {}
+        }
+        writeln!(log, "{l}")?;
+    }
+    let status = child.wait()?;
+    match (status.success(), licence, error) {
+        (true, ..) => Ok(None),
+        (_, Some(l), _) => Ok(Some(l)),
+        (_, _, Some(e)) => {
+            let hint = e["hint"].as_str().filter(|h| !h.is_empty()).map(|h| format!(" ({h})")).unwrap_or_default();
+            bail!("{}{hint}", e["text"].as_str().unwrap_or("Anathema's engine stopped"))
+        }
+        _ => bail!("Anathema's engine ended early ({status})"),
+    }
+}
+
+fn words(w: &[&str]) -> Vec<String> {
+    w.iter().map(|s| s.to_string()).collect()
+}
+
+fn fetch(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+    let mut base = words(&["fetch", "--cache", "cache"]);
+    // a copy of what Apple's servers have, made by Anathema's own tool; the engine checks every block of it
+    if let Some(m) = std::env::var("ANTHEM_RELEASE_MEDIA").ok().filter(|m| !m.is_empty()) {
+        base.extend(["--media".into(), m]);
+    }
+    let mut build = None;
+    let mut seen = |e: &Value| {
+        if e["event"] == "fetched" {
+            build = e["build"].as_str().map(str::to_string);
+        }
+    };
+    let mut accepted = state()["licence"].as_str().map(str::to_string);
+    loop {
+        let mut args = base.clone();
+        if let Some(sha) = &accepted {
+            args.extend(["--accept-license".into(), "--license-sha256".into(), sha.clone()]);
+        }
+        let Some(l) = drive(&args, None, "fetch", log, say, &mut seen)? else { break };
+        let (sha, text) = (l["sha256"].as_str().unwrap_or("").to_string(), l["text"].as_str().unwrap_or("").to_string());
+        ensure!(!sha.is_empty() && !text.is_empty() && accepted.as_ref() != Some(&sha), "Apple's licence could not be read");
+        let file = sys().join("licence-macos.txt");
+        std::fs::write(&file, &text)?;
+        let l = Licence { what: "Apple's software licence for macOS".into(), text, sha256: sha.clone(), file };
+        say(&json!({"kind": "licence", "id": "fetch", "what": l.what, "file": l.file, "sha256": l.sha256}));
+        ensure!(ask(&l), "{} was not accepted: macOS was not downloaded", l.what);
+        note("licence", json!(sha))?;
+        accepted = Some(sha);
+    }
+    if let Some(b) = build {
+        note("macos", json!(b))?;
+    }
+    Ok(())
+}
+
+/// The PCI devices the engine is told of (--pci): those Anthem's machines have, not this computer's.
+const DEVICES: &str = "8086:29c0,8086:2918,8086:2922,8086:2930,1b36:000d,1b36:0010,8086:10d3,1234:1111,1af4:1050,1af4:1041,1af4:1042,1af4:1043,1af4:1059,1af4:1053";
+
+fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
+    let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 32);
+    let mut args = words(&["build", "--cache", "cache", "--out", "out", "--assets"]);
+    args.push(engine(state()["version"].as_str().unwrap_or("")).join("assets").to_string_lossy().into_owned());
+    args.extend(words(&["--password-stdin", "--installed", "--aot", "all", "--aot-backend", "cranelift", "--jobs"]));
+    args.extend([jobs.to_string(), "--size".into(), DISK_BYTES.to_string(), "--user".into(), account.user.clone()]);
+    if !account.full_name.is_empty() {
+        args.extend(["--full-name".into(), account.full_name.clone()]);
+    }
+    if let Some(zone) = std::fs::canonicalize("/etc/localtime").ok().and_then(|p| Some(p.to_str()?.split_once("zoneinfo/")?.1.to_string())) {
+        args.extend(["--timezone".into(), zone]);
+    }
+    if engine_has("--pci") {
+        args.extend(words(&["--pci", DEVICES]));
+    }
+    let virtio = engine_has("--virtio");
+    if virtio {
+        args.push("--virtio".into());
+    }
+    if account.autologin {
+        ensure!(engine_has("--autologin"), "this version of Anathema can't log in by itself: turn that off");
+        args.push("--autologin".into());
+    }
+    ensure!(drive(&args, Some(&account.password), "make", log, say, &mut |_| ())?.is_none(), "the engine asks for a licence again");
+    note("virtio", json!(virtio))
+}
+
+fn write_disk(log: &Path, say: Say) -> Result<()> {
+    let new = sys().join("disk.new.img");
+    let _ = std::fs::remove_file(&new);
+    let to = "image:disk.new.img";
+    drive(&words(&["write-stick", "--disk", to, "--confirm", to, "--out", "out"]), None, "disk", log, say, &mut |_| ())?;
+    // machines are made on top of it and it must never change under them
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o444))?;
+    std::fs::rename(&new, sys().join("disk.img"))?;
+    for d in ["cache", "out", "tmp"] {
+        let _ = std::fs::remove_dir_all(sys().join(d));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "release/tests.rs"]
+mod tests;

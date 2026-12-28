@@ -167,11 +167,15 @@ impl Version {
 
     /// "macOS 27.3 beta (26C5056a)"
     pub fn label(&self) -> String {
+        if self.build == crate::release::BUILD {
+            return crate::release::label();
+        }
         format!("{} ({})", self.name(), self.build)
     }
 
     pub fn tested(&self) -> bool {
-        self.known.is_some_and(|k| k.tested)
+        // (Anathema tests what it releases)
+        self.build == crate::release::BUILD || self.known.is_some_and(|k| k.tested)
     }
 
     /// "tested", or what it is when it is not.
@@ -185,7 +189,9 @@ impl Version {
 
     /// The folder with its `engine` and `system`.
     pub fn home(&self) -> PathBuf {
-        if self.build == FIRST {
+        if self.build == crate::release::BUILD {
+            paths::work().join("release")
+        } else if self.build == FIRST {
             paths::work()
         } else {
             paths::work().join("macos").join(&self.build)
@@ -250,6 +256,7 @@ pub fn list() -> Vec<Version> {
             out.push(Version::of(&build));
         }
     }
+    out.push(crate::release::version());
     out
 }
 
@@ -268,14 +275,13 @@ pub fn set_default(word: &str) -> Result<Version> {
 
 /// The one that is meant where none is named: the one the user said (`set_default`), else the oldest with a
 /// system here - a version set up later changes nothing for who used the one before -, else the oldest that is
-/// begun, else the newest that is tested and that set-up can make from nothing.
+/// begun, else the one Anathema's installer makes (release.rs).
 pub fn default() -> Version {
     let all = list();
     let said = engine::work_json()["macos"].as_str().map(Version::of).filter(|v| all.contains(v));
     let system = || all.iter().find(|v| setup::systems(v).as_array().is_some_and(|s| !s.is_empty())).cloned();
     let begun = || all.iter().find(|v| v.begun()).cloned();
-    let whole = || all.iter().rfind(|v| v.known.is_some_and(|k| k.tested && k.unfinished.is_empty())).cloned();
-    said.or_else(system).or_else(begun).or_else(whole).unwrap_or_else(|| Version::of(FIRST))
+    said.or_else(system).or_else(begun).unwrap_or_else(crate::release::version)
 }
 
 /// The versions for a program: [{"build", "name", "label", "kdk", "about", "state", ..., "default"}].

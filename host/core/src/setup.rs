@@ -21,6 +21,7 @@
 //! TAHOE=none, which leaves them out. Seen in the root's own log of a build on this path: 1,008
 //! programs recompiled, none stood in for.
 
+use crate::release;
 use crate::engine::{self, Engine};
 use crate::paths;
 use crate::versions::{self, Version};
@@ -332,6 +333,11 @@ pub fn image(sys: &Path, kind: &str) -> Option<(PathBuf, PathBuf)> {
 
 /// The system disks there are of a version: [{"kind", "disk", "stick", "macos", "label"}].
 pub fn systems(v: &Version) -> Value {
+    if v.build == release::BUILD {
+        // (no stick: it starts from its own disk)
+        let disk = release::disk().into_iter();
+        return json!(disk.map(|d| json!({"kind": "desktop", "disk": d, "stick": "", "macos": v.build, "label": v.label()})).collect::<Vec<_>>());
+    }
     let sys = v.system_dir();
     json!(["desktop", "headless"]
         .iter()
@@ -344,7 +350,7 @@ fn existing(dir: &Path) -> PathBuf {
     dir.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/")).to_path_buf()
 }
 
-fn free_gb(dir: &Path) -> Option<u64> {
+pub(crate) fn free_gb(dir: &Path) -> Option<u64> {
     let c = std::ffi::CString::new(existing(dir).as_os_str().as_encoded_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| st.f_bavail * st.f_frsize / (1 << 30))
@@ -421,6 +427,9 @@ pub fn need(v: &Version) -> (bool, u64) {
 /// "system", "free_gb", "needs_gb", "steps": [{"id", "title", "about", "state": "done"|"todo", "minutes", "licence"}],
 /// "next", "minutes_left", "ready", "systems", "running", "running_macos": the build whose set-up runs now}.
 pub fn plan(v: &Version) -> Value {
+    if v.build == release::BUILD {
+        return release::plan();
+    }
     let c = Ctx::new(v);
     let steps: Vec<Value> = STEPS
         .iter()
@@ -1105,17 +1114,33 @@ pub fn start_job(v: &Version, kinds: &str, only: Option<&str>) -> Result<()> {
     // (what would end the job at once is said to whoever starts it)
     let c = Ctx::new(v);
     enough_room(&c, &STEPS.iter().map(|s| s.id).filter(|id| only.map_or(!c.done(id), |o| o == *id)).collect::<Vec<_>>(), kinds)?;
+    spawn_job(v, only, &[format!("kinds={kinds}")], None)
+}
+
+/// The job itself. `first`: a line for its standard input, which it reads before anything else.
+pub(crate) fn spawn_job(v: &Version, only: Option<&str>, words: &[String], first: Option<&str>) -> Result<()> {
     std::fs::create_dir_all(v.system_dir())?;
     std::fs::write(events_file(v), b"")?;
     let _ = std::fs::remove_file(answer_file(v));
     let log = std::fs::File::create(v.system_dir().join("job.log"))?;
-    let kinds = format!("kinds={kinds}");
     let mut args = vec!["setup", "run"];
     args.extend(only);
     let macos = format!("macos={}", v.build);
-    args.extend(["--job", &kinds, &macos]);
+    args.extend(["--job", &macos]);
+    args.extend(words.iter().map(String::as_str));
     let mut cmd = crate::detach::command(&paths::cli(), &args, "anthem set-up");
-    cmd.stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    cmd.stdout(log.try_clone()?).stderr(log);
+    match first {
+        // (a pipe holds a line until it is read: this program may end before)
+        Some(line) => {
+            let (read, mut write) = std::io::pipe()?;
+            cmd.stdin(read);
+            std::io::Write::write_all(&mut write, format!("{line}\n").as_bytes())?;
+        }
+        None => {
+            cmd.stdin(std::process::Stdio::null());
+        }
+    }
     crate::detach::spawn(&mut cmd).with_context(|| format!("starting {}", paths::cli().display()))?;
     Ok(())
 }

@@ -127,7 +127,8 @@ pub unsafe extern "C" fn anthem_set_settings_json(id: *const c_char, changes_jso
 #[allow(non_camel_case_types)]
 pub type anthem_line_cb = Option<unsafe extern "C" fn(line: *const c_char, user: *mut c_void)>;
 
-/// options_json: {"name", "disk", "stick", "disk_from": "overlay"|"copy"|"link", "kind", "settings": {...}}.
+/// options_json: {"name", "disk", "stick" (empty: it starts from its disk), "disk_from": "overlay"|"copy"|"link"|"installer"
+/// (a new, empty disk and Anathema's installer in a USB port), "kind", "settings": {...}}.
 /// {"id", "name"} of the machine made.
 ///
 /// # Safety
@@ -145,7 +146,8 @@ pub unsafe extern "C" fn anthem_create_json(options_json: *const c_char, line: a
             "overlay" => DiskFrom::Overlay,
             "copy" => DiskFrom::Copy,
             "link" => DiskFrom::Link,
-            other => anyhow::bail!("disk_from: overlay, copy or link, not \"{other}\""),
+            "installer" => DiskFrom::Installer,
+            other => anyhow::bail!("disk_from: overlay, copy, link or installer, not \"{other}\""),
         };
         let c = Create {
             name: word("name"),
@@ -762,6 +764,23 @@ pub unsafe extern "C" fn anthem_setup_start_json(macos: *const c_char, kinds: *c
     guarded(move || {
         let kinds = if kinds.is_empty() { "desktop" } else { kinds.as_str() };
         anthem_core::setup::start_job(&version(&macos)?, kinds, Some(only.as_str()).filter(|o| !o.is_empty()))?;
+        Ok(json!({}))
+    })
+}
+
+/// Starts the set-up of what Anathema's released installer makes (macos "release"), as anthem_setup_start_json does.
+/// account_json: {"user", "full_name", "password", "autologin"}: the new system's account, not kept anywhere here;
+/// empty or NULL: only the installer is fetched, for a machine to be installed by hand.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_setup_release_json(account_json: *const c_char) -> *mut c_char {
+    let account = text(account_json);
+    guarded(move || {
+        let account = if account.is_empty() { None } else { Some(anthem_core::release::Account::from_json(&parsed(&account)?)?) };
+        anthem_core::release::start_job(account.as_ref())?;
         Ok(json!({}))
     })
 }

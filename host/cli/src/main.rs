@@ -226,7 +226,11 @@ fn of_setup(kind: &str, macos: Option<&str>) -> Result<(PathBuf, PathBuf)> {
     if macos.is_none() {
         among.extend(versions::list().into_iter().rev());
     }
-    let found = among.iter().find_map(|v| anthem_core::setup::image(&v.system_dir(), kind).map(|i| (v, i)));
+    let found = among.iter().find_map(|v| {
+        let all = anthem_core::setup::systems(v);
+        let s = all.as_array()?.iter().find(|s| s["kind"] == kind)?;
+        Some((v, (PathBuf::from(s["disk"].as_str()?), PathBuf::from(s["stick"].as_str()?))))
+    });
     let (v, image) = found.ok_or_else(|| {
         let build = &among[0].build;
         anyhow!(
@@ -246,6 +250,8 @@ fn create(args: &[String]) -> Result<()> {
     // system=KIND: a system disk and its stick that set-up made
     let system = take("system");
     let made = match &system {
+        // (the empty disk and the installer in a USB port: Machine::create)
+        Some(k) if k == "installer" => Some((PathBuf::new(), PathBuf::new())),
         Some(kind) => Some(of_setup(kind, take("macos").as_deref())?),
         None => None,
     };
@@ -253,19 +259,20 @@ fn create(args: &[String]) -> Result<()> {
         Some((d, s)) => (d.to_string_lossy().to_string(), s.to_string_lossy().to_string()),
         None => (
             take("disk").ok_or_else(|| {
-                anyhow!("create needs system=desktop (a system that setup made), or disk=IMAGE and stick=IMAGE of your own")
+                anyhow!("create needs system=desktop (a system that setup made), system=installer (an empty disk and Anathema's installer), or disk=IMAGE and stick=IMAGE of your own")
             })?,
             take("stick")
                 .ok_or_else(|| anyhow!("create needs stick=IMAGE: what the machine starts from (an Anathema build's stick.img)"))?,
         ),
     };
     let disk_from = match take("disk_from").as_deref() {
+        None if system.as_deref() == Some("installer") => DiskFrom::Installer,
         None | Some("overlay") => DiskFrom::Overlay,
         Some("copy") => DiskFrom::Copy,
         Some("link") => DiskFrom::Link,
         Some(other) => bail!("disk_from: overlay, copy or link, not \"{other}\""),
     };
-    let kind = take("kind").or(system).unwrap_or_default();
+    let kind = take("kind").or(system.map(|s| if s == "installer" { "desktop".into() } else { s })).unwrap_or_default();
     if !["", "desktop", "headless"].contains(&kind.as_str()) {
         bail!("kind: desktop or headless, not \"{kind}\"");
     }

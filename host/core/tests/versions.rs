@@ -103,9 +103,8 @@ const FINAL: &str = "M27_BUILD=26C62\nM27_KDK_BUILD=26C60\n";
 #[test]
 fn an_old_work_folder_is_the_beta_and_stays_as_it_is() {
     let w = Work::new("old");
-    // (nothing there yet: one that is tested, and whose Anathema can do all of set-up)
-    let v = versions::default().known.unwrap();
-    assert!(v.tested && v.unfinished.is_empty(), "{v:?}");
+    // (nothing there yet: what Anathema's released installer makes)
+    assert_eq!(versions::default(), anthem_core::release::version());
     w.old();
     let before = tree(&w.at);
     let first = Version::of(versions::FIRST);

@@ -98,11 +98,14 @@ pub enum DiskFrom {
     Copy,
     /// The image itself, in its place: the machine writes to it.
     Link,
+    /// A new, empty one, and Anathema's installer (release.rs) in a USB port: the user installs macOS in the machine.
+    Installer,
 }
 
 pub struct Create {
     pub name: String,
     pub disk: PathBuf,
+    /// Empty: the machine starts from its disk's own boot partition, as a PC does.
     pub stick: PathBuf,
     pub disk_from: DiskFrom,
     /// "desktop", "headless" or "" (not known): what the image starts into.
@@ -236,6 +239,19 @@ impl Machine {
         self.dir.join("stick.img")
     }
 
+    /// It has no stick: it starts from its disk's own boot partition, as a PC does (made by the released installer).
+    pub fn own_boot(&self) -> bool {
+        self.meta["boot"] == "disk"
+    }
+
+    /// What is changed on a stick can't be changed on a machine without one.
+    pub fn needs_stick(&self) -> Result<()> {
+        if self.own_boot() {
+            bail!("this machine starts from its own disk, as a PC does, and has no stick: what is kept on a stick can't be changed from outside");
+        }
+        Ok(())
+    }
+
     /// The stick's writable copy (stick_writable=on): what such a machine starts from, and keeps its changes in.
     pub fn writable_stick(&self) -> PathBuf {
         self.dir.join("stick-writable.img")
@@ -255,7 +271,7 @@ impl Machine {
     /// and said how; a stick built anew since the copy was made is said too (the copy is kept: it has the
     /// guest's changes). Nothing with stick_writable=off.
     pub fn prepare_stick(&mut self, fresh: bool, say: &mut dyn FnMut(&str)) -> Result<()> {
-        if !settings::on(self.settings(), "stick_writable") {
+        if self.own_boot() || !settings::on(self.settings(), "stick_writable") {
             return Ok(());
         }
         let (from, to) = (self.stick(), self.writable_stick());
@@ -352,27 +368,36 @@ impl Machine {
         if name.is_empty() {
             bail!("a machine needs a name");
         }
-        if !c.disk.is_file() {
+        let installer = (c.disk_from == DiskFrom::Installer).then(|| {
+            crate::release::installer_image().ok_or_else(|| anyhow!("Anathema's installer is not here yet: anthem setup run get macos=release fetches it"))
+        });
+        let installer = installer.transpose()?;
+        let own_boot = installer.is_some() || c.stick.as_os_str().is_empty();
+        if installer.is_none() && !c.disk.is_file() {
             bail!("there is no disk image {}", c.disk.display());
         }
-        if !c.stick.is_file() {
+        if !own_boot && !c.stick.is_file() {
             bail!("there is no stick image {}", c.stick.display());
         }
         let mut checked = serde_json::Map::new();
+        // (what a system of the released installer has drivers for; the caller's own settings go over it)
+        if installer.is_some() || crate::release::disk().is_some_and(|d| std::fs::canonicalize(d).ok() == std::fs::canonicalize(&c.disk).ok()) {
+            checked = crate::release::machine_settings(installer.is_some()).as_object().cloned().unwrap_or_default();
+        }
         for (k, v) in c.settings.as_object().into_iter().flatten() {
             if let Some(v) = settings::check(k, v)? {
                 checked.insert(k.clone(), v);
             }
         }
         let img = qemu_img()?;
-        let format = image_format(&img, &c.disk)?;
+        let format = if installer.is_some() { String::new() } else { image_format(&img, &c.disk)? };
         std::fs::create_dir_all(paths::machines())?;
         let id = slug(name);
         let dir = paths::machines().join(&id);
         std::fs::create_dir(&dir)?;
         let made = (|| -> Result<Machine> {
             let disk = dir.join("disk.qcow2");
-            let base = std::fs::canonicalize(&c.disk)?;
+            let base = if installer.is_some() { PathBuf::new() } else { std::fs::canonicalize(&c.disk)? };
             let mut how = match c.disk_from {
                 DiskFrom::Overlay => {
                     say(&format!(
@@ -405,17 +430,36 @@ impl Machine {
                     std::os::unix::fs::symlink(&base, &disk)?;
                     json!({"from": "link", "base": base})
                 }
+                DiskFrom::Installer => {
+                    say("The disk: a new, empty one of 128 GB (the file grows as it is written)");
+                    let out = std::process::Command::new(&img).args(["create", "-q", "-f", "qcow2"]).arg(&disk).arg("128G").output()?;
+                    if !out.status.success() {
+                        bail!("qemu-img could not make the disk: {}", String::from_utf8_lossy(&out.stderr).trim());
+                    }
+                    json!({"from": "installer"})
+                }
             };
             if let Some(build) = crate::versions::of_disk_image(&base) {
                 how["macos"] = json!(build);
             }
-            say("The stick: a copy");
-            copy_file(&c.stick, &dir.join("stick.img"))?;
-            let meta = json!({"name": name, "kind": c.kind, "created": now(), "disk": how, "settings": Value::Object(checked)});
+            if !own_boot {
+                say("The stick: a copy");
+                copy_file(&c.stick, &dir.join("stick.img"))?;
+            }
+            let mut meta = json!({"name": name, "kind": c.kind, "created": now(), "disk": how, "settings": Value::Object(checked)});
+            if own_boot {
+                meta["boot"] = json!("disk");
+            }
+            if let Some(i) = &installer {
+                say("Anathema's installer: in a USB port, until the setting installer is off");
+                meta["installer"] = json!(i);
+            }
             let mut m = Machine { id: id.clone(), dir: dir.clone(), meta };
             // a stick that set-up made is one for default settings: written down, so that a start says when the
             // machine's settings ask for another (gpu=virtio, wifi=ax200)
-            if let Some(v) = crate::versions::list().iter().find(|v| c.stick.starts_with(v.system_dir())) {
+            if own_boot {
+                // (nothing to say of a stick)
+            } else if let Some(v) = crate::versions::list().iter().find(|v| c.stick.starts_with(v.system_dir())) {
                 let switches: serde_json::Map<String, Value> =
                     crate::engine::stick_switches(&json!({})).into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
                 m.meta["stick"] = json!({"from": "setup", "macos": v.build, "switches": switches});

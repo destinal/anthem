@@ -1,5 +1,6 @@
 //! `setup`: from an empty work folder to a system disk, a step at a time, each one resumable.
 
+use anthem_core::release::{self, Account};
 use anthem_core::setup::{self, Licence};
 use anthem_core::versions::Version;
 use anyhow::{bail, Result};
@@ -44,6 +45,47 @@ fn ask_in_terminal(l: &Licence) -> bool {
 fn ask_on_stdin(l: &Licence) -> bool {
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).is_ok() && line.trim() == format!("AGREE {}", l.sha256)
+}
+
+/// The account of the new system: a line of JSON on standard input (as a program starts it), or asked for here.
+fn account(args: &[String], from_program: bool) -> Result<Account> {
+    let mut line = String::new();
+    if from_program {
+        std::io::stdin().lock().read_line(&mut line)?;
+        return Account::from_json(&serde_json::from_str(&line)?);
+    }
+    let given = |k: &str| args.iter().find_map(|a| a.strip_prefix(k)).map(str::to_string);
+    if !std::io::stdin().is_terminal() {
+        bail!("the new system needs an account: run this in a terminal, or give it as JSON with --progress json");
+    }
+    let mut ask = |what: &str, hidden: bool| -> Result<String> {
+        print!("{what}: ");
+        std::io::stdout().flush()?;
+        let mut old: libc::termios = unsafe { std::mem::zeroed() };
+        let hide = hidden && unsafe { libc::tcgetattr(0, &mut old) } == 0;
+        if hide {
+            let mut t = old;
+            t.c_lflag &= !libc::ECHO;
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
+        }
+        line.clear();
+        let read = std::io::stdin().lock().read_line(&mut line);
+        if hide {
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, &old) };
+            println!();
+        }
+        read?;
+        Ok(line.trim_end_matches(['\n', '\r']).to_string())
+    };
+    println!("macOS is put together on this computer. Your account in it:");
+    let user = given("user=").map_or_else(|| ask("Account name", false), Ok)?;
+    let password = ask("Password", true)?;
+    if password != ask("The password again", true)? {
+        bail!("the two passwords are not the same");
+    }
+    let a = Account { full_name: given("full_name=").unwrap_or_default(), user, password, autologin: given("autologin=").as_deref() == Some("on") };
+    a.check()?;
+    Ok(a)
 }
 
 fn replay(macos: &Version, file: &std::path::Path) -> Result<i32> {
@@ -164,7 +206,11 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             } else {
                 &ask_in_terminal
             };
-            let ran = setup::run_steps(macos, has(args, "--anyway"), only, until, kinds, &say, ask, job);
+            let ran = if macos.build == release::BUILD {
+                release::run(has(args, "--anyway"), only, &|| account(args, events), &say, ask, job)
+            } else {
+                setup::run_steps(macos, has(args, "--anyway"), only, until, kinds, &say, ask, job)
+            };
             if job {
                 // (its number must not outlive it: a later `setup stop` would signal whoever has it then)
                 setup::job_ends(macos);
@@ -185,6 +231,6 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             setup::stop_job(runs.as_ref().unwrap_or(macos))?;
             Ok(0)
         }
-        Some(other) => bail!("setup, setup stop, setup run [STEP] [--until STEP] [kinds=desktop|headless|both] [--progress json], or setup use installer=FILE kdk=FILE, each with macos=BUILD, not \"{other}\""),
+        Some(other) => bail!("setup, setup stop, setup run [STEP] [--until STEP] [kinds=desktop|headless|both] [--progress json], or setup use installer=FILE kdk=FILE, each with macos=BUILD (macos=release: what Anathema's released installer makes, with user=NAME [full_name=] [autologin=on]), not \"{other}\""),
     }
 }
