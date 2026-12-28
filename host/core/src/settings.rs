@@ -754,7 +754,8 @@ fn driver(key: &str, value: &str) -> Option<&'static str> {
         ("nic", "x550" | "x520") => "AnathemaIX",
         ("nic", "yukon") => "AnathemaMSK",
         ("nic", "rtl8153" | "rtl8156" | "ax88179") => "",
-        ("wifi", "ax200" | "ax201") => "AnxWiFi80211",
+        // (an engine takes the Wi-Fi driver only for a card in the computer it runs on, and Anthem fetches no card's firmware)
+        ("wifi", "ax200" | "ax201") => "",
         ("gpu", "virtio") | ("displays" | "gpu_blob", _) => "AnathemaFB",
         ("gpu", "virtio-3d") | ("gpu_priority" | "gpu_vulkan", _) => "AnathemaMetal",
         ("sound", "hda") => "AnathemaHDA",
@@ -863,15 +864,14 @@ mod tests {
     /// A machine of the released system offers what does something there, and nothing else.
     #[test]
     fn only_what_the_system_has_a_driver_for_is_offered() {
-        let system = json!({"drivers": ["AnathemaEM", "AnathemaRE", "AnathemaRGE", "AnathemaFB", "AnathemaHDA", "AnxWiFi80211"],
+        let system = json!({"drivers": ["AnathemaEM", "AnathemaRE", "AnathemaRGE", "AnathemaFB", "AnathemaHDA"],
             "defaults": {"adb": "off", "disk_bus": "nvme", "nic": "e1000e", "sound": "hda", "pvpanic": "off"}});
         let shown = describe_for(&system, &system["defaults"]);
         let find = |k: &str| shown.as_array().unwrap().iter().find(|s| s["key"] == k);
         let values = |k: &str| find(k).unwrap()["choices"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(values("nic"), ["e1000e", "rtl8111", "rtl8111h", "rtl8125", "i210", "i350", "igb", "rtl8126"]);
         assert_eq!(values("gpu"), ["std", "virtio"]);
-        assert_eq!(values("wifi"), ["off", "ax200", "ax201"]);
-        for gone in ["laptop", "laptop_lid", "battery_cycles", "gpu_vulkan", "adb", "share", "vsock", "iommu", "disk_bus", "macos", "pvpanic"] {
+        for gone in ["wifi", "laptop", "laptop_lid", "battery_cycles", "gpu_vulkan", "adb", "share", "vsock", "iommu", "disk_bus", "macos", "pvpanic"] {
             assert!(find(gone).is_none(), "{gone}");
         }
         for there in ["cpus", "memory", "network", "forward", "displays", "gpu", "input"] {
