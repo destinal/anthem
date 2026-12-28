@@ -69,10 +69,34 @@ pub fn choose(build: bool, checkout: Option<&Path>, sdk: Option<&Path>) -> Resul
     let new = if build { json!({"build": true, "checkout": checkout, "sdk": sdk}) } else { json!({}) };
     if new != choice() {
         ensure!(!setup::running(&super::version()), "a set-up is running: stop it first, then choose");
-        std::fs::create_dir_all(home())?;
-        std::fs::write(file(), crate::jsonfmt::to_string(&new))?;
+    } else if chosen() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(home())?;
+    std::fs::write(file(), crate::jsonfmt::to_string(&new))?;
+    Ok(())
+}
+
+/// Somebody chose, or a set-up was started with what the window proposed: from then on nothing is proposed any more.
+pub fn chosen() -> bool {
+    file().is_file()
+}
+
+/// What a started set-up goes by, written down where nobody chose: the released parts.
+pub(super) fn settle() -> Result<()> {
+    if !chosen() {
+        std::fs::write(file(), "{}\n")?;
     }
     Ok(())
+}
+
+/// The choice is open again, for a proposal that can't be carried out (any more).
+pub fn unchoose() -> Result<()> {
+    ensure!(!setup::running(&super::version()), "a set-up is running: stop it first, then choose");
+    match std::fs::remove_file(file()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 /// The programs the build needs and this computer lacks, by the names they are started with.
@@ -98,28 +122,53 @@ pub fn check() -> Result<()> {
     Ok(())
 }
 
-/// Whether the repository's newest state can be built here at all: asked before anything is downloaded for it (some
-/// kilobytes: the names of its files). A build that was begun goes on with the copy it has.
+/// Whether what Anathema has published can be built here, asked before anybody chooses it: "ready", "not-yet" (the program
+/// that builds everything is not published), "unreachable" (nothing can be said without the internet). A folder the user
+/// named, or a build that was begun, needs nothing from there. As soon as it is published this says "ready", by itself.
+pub fn offered() -> &'static str {
+    if building() && super::done("parts") || checkout().is_some() || begun().is_some() {
+        return "ready";
+    }
+    offered_by(REPOSITORY)
+}
+
+fn offered_by(repository: &str) -> &'static str {
+    match has_script(repository) {
+        Ok(true) => "ready",
+        Ok(false) => "not-yet",
+        Err(_) => "unreachable",
+    }
+}
+
+/// The same for the job, in words: asked before anything is downloaded for it.
 pub fn source() -> Result<()> {
     if checkout().is_some() || begun().is_some() {
         return Ok(());
     }
-    let look = home().join("source/look.git");
-    let r = published(&look, REPOSITORY);
-    let _ = std::fs::remove_dir_all(&look);
-    r
+    published(REPOSITORY)
 }
 
-fn published(look: &Path, repository: &str) -> Result<()> {
-    if look.exists() {
-        std::fs::remove_dir_all(look)?;
-    }
-    std::fs::create_dir_all(look)?;
-    git(look, &["init", "--quiet", "--bare"])?;
-    git(look, &["fetch", "--quiet", "--depth", "1", "--filter=blob:none", repository, "HEAD"]).context("Anathema's source text can't be reached: is this computer connected to the internet?")?;
-    let has = git(look, &["ls-tree", "--name-only", "FETCH_HEAD", SCRIPT])?;
-    ensure!(has == SCRIPT, "The source text that Anathema has published so far ({}) can't be built on your computer yet: the program that builds all its parts is not in it. Use Anathema's released parts for now, or name a folder with a newer copy of Anathema", repository.trim_start_matches("https://"));
+fn published(repository: &str) -> Result<()> {
+    ensure!(has_script(repository)?, "The source text that Anathema has published so far ({}) can't be built on your computer yet: the program that builds all its parts is not in it. Use Anathema's released parts for now, or name a folder with a newer copy of Anathema", repository.trim_start_matches("https://"));
     Ok(())
+}
+
+/// Some kilobytes: the names of the files of the repository's newest state, in a folder that is gone afterwards.
+fn has_script(repository: &str) -> Result<bool> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let look = std::env::temp_dir().join(format!("anthem-look-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::create_dir_all(&look)?;
+    let r = (|| {
+        git(&look, &["init", "--quiet", "--bare"])?;
+        // (a network that swallows everything must not keep the window waiting, and git must not ask for a name and password)
+        let mut c = Command::new("timeout");
+        c.args(["20", "git", "-C"]).arg(&look).args(["fetch", "--quiet", "--depth", "1", "--filter=blob:none", repository, "HEAD"]);
+        let o = c.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").output().context("starting git")?;
+        ensure!(o.status.success(), "Anathema's source text can't be reached: is this computer connected to the internet? {}", String::from_utf8_lossy(&o.stderr).trim());
+        Ok(git(&look, &["ls-tree", "--name-only", "FETCH_HEAD", SCRIPT])? == SCRIPT)
+    })();
+    let _ = std::fs::remove_dir_all(&look);
+    r
 }
 
 /// The commit our copy is at and where it came from, written when the copy is whole.
@@ -434,12 +483,15 @@ mod tests {
         at(&theirs, &["add", "."]);
         at(&theirs, &["commit", "-qm", "one"]);
         let url = format!("file://{}", theirs.display());
-        let why = published(&d.join("look"), &url).unwrap_err().to_string();
+        let why = published(&url).unwrap_err().to_string();
         assert!(why.contains("can't be built on your computer yet"), "{why}");
+        assert_eq!(offered_by(&url), "not-yet");
+        assert_eq!(offered_by(&format!("{url}-nowhere")), "unreachable");
         std::fs::write(theirs.join(SCRIPT), "x\n").unwrap();
         at(&theirs, &["add", "."]);
         at(&theirs, &["commit", "-qm", "two"]);
-        published(&d.join("look"), &url).unwrap();
+        published(&url).unwrap();
+        assert_eq!(offered_by(&url), "ready", "published: offered without a new Anthem");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -113,6 +113,9 @@ Anathema's own parts (translator, drivers, graphics) come from its release page.
     anthem setup run macos=release parts=build                      # the newest source text from Anathema's repository
     anthem setup run macos=release parts=build checkout=DIR         # your own copy; it is only read
 
+The window asks GitHub first whether what Anathema has published can be built, and proposes building wherever it can; until
+then it proposes the released parts and says why. What you choose yourself stays.
+
 Or install macOS yourself, as on a real PC, in a machine with an empty disk and Anathema's installer in a USB port:
 
     anthem setup run get                     # only the installer

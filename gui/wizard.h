@@ -649,8 +649,7 @@ public:
         else if (what == "parts")           // "parts build|released"
             (arg == "build" ? partsBuild : partsReleased)->click();
         else if (what == "source") {        // "source FOLDER": where the parts are built from
-            partsEdit->setText(arg);
-            setParts();
+            buildFrom(arg);
         }
         else if (what == "account") {       // "account USER PASSWORD"
             userEdit->setText(arg.section(' ', 0, 0));
@@ -1549,6 +1548,23 @@ private:
         partsBuild = new QRadioButton(tr("Build them on this computer"));
         pv->addWidget(partsBuild);
         pv->addWidget(under(tr("The translator, the drivers and the graphics are built from Anathema's source text. This takes much longer.")));
+        partsWhy = under(QString());
+        pv->addWidget(partsWhy);
+        auto *pw = new QHBoxLayout;
+        pw->setContentsMargins(26, 0, 0, 0);
+        partsAgain = new QPushButton(tr("Check again"));
+        connect(partsAgain, &QPushButton::clicked, this, [this] { lookParts(); });
+        pw->addWidget(partsAgain);
+        partsOwn = new QPushButton(tr("Build from my own copy…"));
+        partsOwn->setToolTip(tr("For a folder with a newer copy of Anathema's source text"));
+        connect(partsOwn, &QPushButton::clicked, this, [this] {
+            const QString d = QFileDialog::getExistingDirectory(this, tr("Folder with Anathema's source text"), QDir::homePath());
+            if (!d.isEmpty())
+                buildFrom(d);
+        });
+        pw->addWidget(partsOwn);
+        pw->addStretch(1);
+        pv->addLayout(pw);
         partsPick = new QWidget;
         auto *ppv = new QVBoxLayout(partsPick);
         ppv->setContentsMargins(0, 0, 0, 0);
@@ -1609,6 +1625,7 @@ private:
     // the choice of the parts written down (it belongs to the set-up, not to this window), and what is missing for it
     void setParts()
     {
+        partsTouched = true;
         const QByteArray c = QJsonDocument(QJsonObject{{"build", partsBuild->isChecked()}, {"checkout", partsEdit->text().trimmed()}}).toJson(QJsonDocument::Compact);
         partsBusy = true;
         drawParts();
@@ -1617,14 +1634,67 @@ private:
             partsBusy = false;
             partsError = r["ok"].toBool() ? QString() : r["error"].toString();
             if (r["ok"].toBool()) {
+                const bool hadFolder = !parts["checkout"].toString().isEmpty();
                 parts = r;
                 if (!running && !starting)
                     job = Job();        // (it has other steps now)
                 askPlan();
+                if (hadFolder && r["checkout"].toString().isEmpty())
+                    lookParts();        // (without the folder it depends on what is published)
             }
             drawParts();
             foot();
         });
+    }
+
+    void buildFrom(const QString &folder)
+    {
+        partsEdit->setText(folder);
+        partsBuild->setChecked(true);
+        setParts();
+    }
+
+    // Can what Anathema has published be built here? Asked before the user picks: one small request to GitHub.
+    void lookParts()
+    {
+        if (partsLooking)
+            return;
+        partsLooking = true;
+        partsOffer.clear();
+        drawParts();
+        foot();
+        async(this, [] { return take(anthem_setup_parts_json("{\"look\":true}")); }, [this](const QJsonObject &r) {
+            partsLooking = false;
+            partsOffer = r["offered"].toString(QStringLiteral("unreachable"));
+            propose();
+            drawParts();
+            foot();
+        });
+    }
+
+    // Building here is what Anthem proposes wherever it works; else the released parts. What the user chose, or a set-up
+    // that was begun, is never changed to building; a choice that can't be carried out any more is open again.
+    void propose()
+    {
+        if (running || starting || partsBusy || !wantsAccount())
+            return;
+        if (partsOffer == QLatin1String("ready") && at == 1 && !partsTouched && !parts["chosen"].toBool() && parts["missing"].toArray().isEmpty()) {
+            partsBuild->setChecked(true);
+            setParts();
+        } else if (partsOffer != QLatin1String("ready") && partsBuild->isChecked() && partsEdit->text().trimmed().isEmpty()) {
+            partsReleased->setChecked(true);
+            partsBusy = true;
+            async(this, [] { return take(anthem_setup_parts_json("{\"open\":true}")); }, [this](const QJsonObject &o) {
+                partsBusy = false;
+                partsError = o["ok"].toBool() ? QString() : o["error"].toString();
+                if (o["ok"].toBool())
+                    parts = o;
+                partsTouched = false;
+                askPlan();
+                drawParts();
+                foot();
+            });
+        }
     }
 
     void askParts()
@@ -1636,6 +1706,10 @@ private:
             (r["build"].toBool() ? partsBuild : partsReleased)->setChecked(true);
             if (!partsEdit->isModified())
                 partsEdit->setText(r["checkout"].toString());
+            if (partsOffer != QLatin1String("ready"))
+                partsOffer.clear();     // (it may be published, or reachable, by now)
+            if (wantsAccount() && partsOffer.isEmpty())
+                lookParts();
             drawParts();
             foot();
         });
@@ -1646,7 +1720,18 @@ private:
         const bool build = partsBuild->isChecked(), free = !running && !starting && !partsBusy;
         partsCard->setVisible(wantsAccount());      // (once macOS is put together, there is nothing left to choose)
         partsReleased->setEnabled(free);
-        partsBuild->setEnabled(free);
+        const bool folder = !partsEdit->text().trimmed().isEmpty(), ready = partsOffer == QLatin1String("ready");
+        partsBuild->setEnabled(free && (ready || folder));
+        const bool lacks = !parts["missing"].toArray().isEmpty();
+        partsWhy->setText(folder && build ? QString()
+                          : partsLooking ? tr("Checking whether this is possible…")
+                          : partsOffer == QLatin1String("not-yet") ? tr("Not available yet: Anathema has not published everything that is needed to build them.")
+                          : partsOffer == QLatin1String("unreachable") ? tr("Anthem can't reach GitHub, where the source text comes from. Check your internet connection.")
+                          : ready && lacks && !build ? tr("This needs programs that this computer doesn't have yet. Choose it to see which.")
+                          : QString());
+        partsWhy->setVisible(!partsWhy->text().isEmpty());
+        partsAgain->setVisible(free && !(folder && build) && partsOffer == QLatin1String("unreachable"));
+        partsOwn->setVisible(free && !build && partsOffer == QLatin1String("not-yet"));
         partsPick->setVisible(build);
         partsPick->setEnabled(free);
         QStringList missing;
@@ -1660,7 +1745,7 @@ private:
     }
 
     // the parts are to be built here, and something stands against it
-    bool partsStop() const { return partsBusy || (partsBuild->isChecked() && (!partsError.isEmpty() || !parts["missing"].toArray().isEmpty())); }
+    bool partsStop() const { return partsBusy || (partsBuild->isChecked() && ((partsOffer != QLatin1String("ready") && partsEdit->text().trimmed().isEmpty()) || !partsError.isEmpty() || !parts["missing"].toArray().isEmpty())); }
 
     bool isRelease() const { return macos == QLatin1String("release"); }
     bool byHand() const { return isRelease() && handInstall->isChecked(); }
@@ -1706,6 +1791,8 @@ private:
         autoInstall->setEnabled(!running && !starting);
         handInstall->setEnabled(!running && !starting);
         accountCard->setVisible(wantsAccount());
+        if (at == 1 && !parts.isEmpty() && partsOffer.isEmpty() && wantsAccount())
+            lookParts();        // (another way was shown when the page opened)
         drawParts();
         for (auto [field, known] : {std::pair(fullEdit, plan["account_name"]), std::pair(userEdit, plan["account"])})
             if (field->text().isEmpty() && !field->isModified())
@@ -2471,10 +2558,14 @@ private:
     QWidget *partsCard, *partsPick;
     QRadioButton *partsReleased, *partsBuild;
     QLineEdit *partsEdit;
-    QLabel *partsNote;
+    QLabel *partsNote, *partsWhy;
+    QPushButton *partsAgain, *partsOwn;
     QJsonObject parts;              // anthem_setup_parts_json
     QString partsError;
     bool partsBusy = false;
+    bool partsLooking = false;
+    bool partsTouched = false;      // the user chose in this window
+    QString partsOffer;             // "ready", "not-yet", "unreachable": whether what is published can be built here; empty: not known yet
     QJsonObject whole;              // the plan as it was asked (takePlan)
     bool allVersions = false;       // the other versions were asked for
     QList<QRadioButton *> versionButtons;

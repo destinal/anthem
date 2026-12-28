@@ -278,6 +278,10 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         note("user", json!(account.user))?;
         note("full_name", json!(account.full_name))?;
     }
+    if only.is_none_or(|o| o != "get") {
+        // (what was started stays as it was started, whatever is proposed to others later)
+        parts::settle()?;
+    }
     let steps = steps();
     if parts::building() && !done("parts") && only.is_none_or(|o| o == "parts") {
         // (before the first download: the installer is of no use to who wants to build and can't)
