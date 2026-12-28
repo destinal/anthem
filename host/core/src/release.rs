@@ -51,7 +51,7 @@ pub struct Step {
 const STEPS: [Step; 5] = [
     Step { id: "get", title: "Anathema's installer", about: "The published installer (about 150 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
     // only where the user chose it (parts.rs). Its time: PARTS_MINUTES
-    Step { id: "parts", title: "Building Anathema's parts", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source text. This takes long, and the computer has a lot to do.", minutes: 0 },
+    Step { id: "parts", title: "Building Anathema's parts", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source text. This takes long, and the computer has a lot to do: 71 minutes on a fast PC with 14 threads at work, longer on others.", minutes: 71 },
     Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers. Apple's licence is shown first.", minutes: 15 },
     Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and translates its programs. This is the long part; it is done once, not for every machine.", minutes: 15 },
     Step { id: "disk", title: "The system disk", about: "The disk all machines start from.", minutes: 6 },
@@ -125,10 +125,17 @@ fn note(key: &str, value: Value) -> Result<()> {
     Ok(std::fs::rename(new, sys().join("state.json"))?)
 }
 
-/// "macOS (26C62), Anathema 0.1.3"
+/// "macOS (26C62), Anathema 0.1.3"; with parts built here "macOS (26C62), Anathema 615a3daa2 built here"
 pub fn label() -> String {
-    let s = state();
-    match (s["macos"].as_str(), s["version"].as_str()) {
+    label_of(&state())
+}
+
+fn label_of(s: &Value) -> String {
+    let by = match s["made_with"].as_str().and_then(|m| m.split_once('+')) {
+        Some((_, commit)) => Some(format!("{} built here", commit.get(..9).unwrap_or(commit))),
+        None => s["version"].as_str().map(str::to_string),
+    };
+    match (s["macos"].as_str(), by) {
         (Some(m), Some(v)) => format!("macOS ({m}), Anathema {v}"),
         (None, Some(v)) => format!("macOS, Anathema {v}"),
         _ => "macOS, as Anathema's installer makes it".into(),
@@ -751,7 +758,8 @@ fn jobs() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 32)
 }
 
-/// About how long a step takes here. Measured with 0.1.3 on 2026-12-28: of 14.5 minutes with 12 jobs, 5.4 were translating,
+/// About how long a step takes here. Measured on 2026-12-28: the parts 71 minutes with 14 jobs on a PC that was busy with other
+/// work too (one run, so no formula for fewer threads). With 0.1.3: of 14.5 minutes with 12 jobs, 5.4 were translating,
 /// which is all that gets faster with more threads; the disk 6 minutes with reading it back.
 fn minutes(s: &Step) -> u32 {
     if s.id == "make" { 10 + 70 / jobs() as u32 } else { s.minutes }

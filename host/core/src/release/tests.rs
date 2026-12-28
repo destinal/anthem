@@ -98,3 +98,11 @@ fn test_settings_are_for_tests() {
     let me = include_str!("../release.rs");
     assert_eq!(me.matches("env::var").count(), 1, "every setting of tests goes through test_setting");
 }
+
+#[test]
+fn a_system_says_whose_parts_it_has() {
+    let released = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3"});
+    assert_eq!(label_of(&released), "macOS (26C62), Anathema 0.1.3");
+    let own = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3+615a3daa2973"});
+    assert_eq!(label_of(&own), "macOS (26C62), Anathema 615a3daa2 built here");
+}
