@@ -13,6 +13,8 @@
 // The frame - the steps along the top, the marks, the footer whose buttons change with the step
 // and its state - is scribbler's wizard.h (same author, GPL-2.0-or-later).
 #pragma once
+#include <QRegularExpression>
+#include <QFormLayout>
 #include <QtWidgets>
 #include <QCryptographicHash>
 #include <functional>
@@ -631,7 +633,7 @@ public:
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
     // "engine fetch|own", "checkout FOLDER", "work FOLDER", "installer download|own", "dmg FILE", "kdk FILE", "kinds KIND",
     // "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
-    // "macos BUILD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
+    // "macos BUILD", "hand", "auto", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
     void play(const QString &what, const QString &arg)
     {
         if (what == "begin")
@@ -642,6 +644,13 @@ public:
             showBuild();
         else if (what == "goto")
             goTo(arg.toInt());
+        else if (what == "hand" || what == "auto")
+            (what == "hand" ? handInstall : autoInstall)->click();
+        else if (what == "account") {       // "account USER PASSWORD"
+            userEdit->setText(arg.section(' ', 0, 0));
+            passEdit->setText(arg.section(' ', 1));
+            passAgain->setText(arg.section(' ', 1));
+        }
         else if (what == "next")
             next->click();
         else if (what == "back")
@@ -739,7 +748,7 @@ private:
         if (build == macos || running || starting)
             return;
         macos = build;
-        plan = QJsonObject();
+        plan = whole = QJsonObject();
         engine = QJsonObject();
         for (QLineEdit *e : {checkoutEdit, workEdit, dmgEdit, kdkEdit}) {
             e->clear();
@@ -820,9 +829,8 @@ private:
                 if (!runs.isEmpty() && runs != macos)
                     return choose(runs);
             }
-            const bool other = r != plan;
-            plan = r;
-            job.setPlan(plan["steps"].toArray());
+            const bool other = r != whole;
+            takePlan(r);
             // the build ended well while it was watched, and there is a system: on to the first machine
             if (advance && plan["ready"].toBool() && stepsInFront() && at == 2) {
                 advance = false;
@@ -1131,6 +1139,8 @@ private:
         } else if (at == 2) {
             if (plan["ready"].toBool() && !running && !failed())
                 goTo(3);
+            else if (bool good = true; wantsAccount() && (accountWrong(&good), !good))
+                goTo(1);        // (going on after a stop: the password is not kept anywhere)
             else
                 start();
         } else if (at == 3) {
@@ -1155,6 +1165,23 @@ private:
         return !job.pid || QString::fromLatin1(f.readAll()).trimmed().toLongLong() == job.pid;
     }
 
+    // The plan as it was asked; for whoever installs macOS in the machine, only the installer has to be there
+    void takePlan(const QJsonObject &asked)
+    {
+        plan = whole = asked;
+        if (byHand()) {
+            QJsonArray steps;
+            for (const auto &s : whole["steps"].toArray())
+                if (s.toObject()["id"].toString() == "get")
+                    steps << s;
+            const bool here = plan["installer"].isString();
+            plan["steps"] = steps;
+            plan["ready"] = here;
+            plan["minutes_left"] = here ? 0 : steps.at(0).toObject()["minutes"].toInt();
+            plan["needs_gb"] = here ? 0 : 4;
+        }
+        job.setPlan(plan["steps"].toArray());
+    }
     // the last job ended with a step that failed (and nothing was started since)
     bool failed() const { return job.ended && !job.ok; }
     // a job that was started here and no longer runs, without having said its end: it was stopped
@@ -1190,7 +1217,10 @@ private:
             next->setEnabled(doctor.contains("checks") && stops() == 0);
             extra(tr("Check again"), [this] { checkHost(); });
         } else if (at == 1) {
-            next->setEnabled(!haveBusy);
+            bool good = true;
+            if (wantsAccount())
+                accountWrong(&good);
+            next->setEnabled(!haveBusy && good);
         } else if (at == 2) {
             const bool busy = running || !job.licence.isEmpty();
             if (busy) {
@@ -1367,9 +1397,12 @@ private:
         auto *v = new QVBoxLayout(w);
         v->setContentsMargins(24, 18, 24, 18);
         v->setSpacing(12);
+        v->addWidget(buildRelease());
         // which macOS: every version is set up for itself, beside the others
-        v->addWidget(heading(tr("Which macOS?")));
+        versionsTitle = heading(tr("Which macOS?"));
+        v->addWidget(versionsTitle);
         auto *m = card();
+        versionsCard = m;
         auto *mv = new QVBoxLayout(m);
         mv->setContentsMargins(18, 14, 18, 14);
         mv->setSpacing(6);
@@ -1378,7 +1411,17 @@ private:
         mv->addLayout(versionsBox);
         v->addWidget(m);
 
-        v->addSpacing(6);
+        moreVersions = new QPushButton(tr("Other ways to set up macOS…"));
+        moreVersions->setProperty("shell", "plain");
+        connect(moreVersions, &QPushButton::clicked, this, [this] { allVersions = true; drawHave(); });
+        v->addWidget(moreVersions, 0, Qt::AlignLeft);
+
+        // what follows is for the versions that are built from an Anathema checkout
+        auto *whole = v;
+        fromCheckout = new QWidget;
+        v = new QVBoxLayout(fromCheckout);
+        v->setContentsMargins(0, 6, 0, 0);
+        v->setSpacing(12);
         v->addWidget(heading(tr("What do you have already?")));
         v->addWidget(wrapped(tr("Point at what you have; leave the rest as it is.")));
 
@@ -1445,8 +1488,135 @@ private:
         dmgFetch->setChecked(true);
         connect(dg, &QButtonGroup::buttonClicked, this, [this] { drawHave(); });
         v->addWidget(d);
-        v->addStretch(1);
+        whole->addWidget(fromCheckout);
+        whole->addStretch(1);
         return w;
+    }
+
+    // What Anathema's released installer makes: who installs it, and the account
+    QWidget *buildRelease()
+    {
+        releaseBox = new QWidget;
+        auto *v = new QVBoxLayout(releaseBox);
+        v->setContentsMargins(0, 0, 0, 0);
+        v->setSpacing(12);
+        v->addWidget(heading(tr("How do you want to install macOS?")));
+        auto *h = card();
+        auto *hv = new QVBoxLayout(h);
+        hv->setContentsMargins(18, 14, 18, 14);
+        hv->setSpacing(6);
+        autoInstall = new QRadioButton(tr("Anthem installs it"));
+        autoInstall->setChecked(true);
+        hv->addWidget(autoInstall);
+        hv->addWidget(under(tr("macOS is downloaded from Apple and put together on this computer. Once it is done, new machines are ready in seconds.")));
+        handInstall = new QRadioButton(tr("I install it myself"));
+        hv->addWidget(handInstall);
+        hv->addWidget(under(tr("You get a machine with an empty disk and Anathema's installer, just as on a real PC.")));
+        auto *hg = new QButtonGroup(h);
+        hg->addButton(autoInstall);
+        hg->addButton(handInstall);
+        // (where everything comes from, in the words of the plan)
+        hv->addSpacing(6);
+        releaseFrom = wrapped(QString(), shell::look().soft);
+        hv->addWidget(releaseFrom);
+        connect(hg, &QButtonGroup::buttonClicked, this, [this] {
+            if (!running && !starting)
+                job = Job();        // (it has other steps now)
+            takePlan(whole);
+            drawHave();
+            foot();
+        });
+        v->addWidget(h);
+
+        accountCard = card();
+        auto *av = new QVBoxLayout(accountCard);
+        av->setContentsMargins(18, 14, 18, 14);
+        av->setSpacing(8);
+        av->addWidget(heading(tr("Your account in macOS"), 1.1));
+        auto *form = new QFormLayout;
+        const auto field = [&](const QString &title, bool secret) {
+            auto *e = new QLineEdit;
+            e->setAccessibleName(title);
+            e->setMaxLength(100);
+            if (secret)
+                e->setEchoMode(QLineEdit::Password);
+            connect(e, &QLineEdit::textChanged, this, [this] { drawAccount(); foot(); });
+            form->addRow(title + ':', e);
+            return e;
+        };
+        fullEdit = field(tr("Your name"), false);
+        userEdit = field(tr("Account name"), false);
+        passEdit = field(tr("Password"), true);
+        passAgain = field(tr("Password again"), true);
+        connect(fullEdit, &QLineEdit::textEdited, this, [this](const QString &t) {
+            if (!userEdit->isModified()) {
+                QString u;
+                for (const QChar c : t.toLower())
+                    if ((c >= 'a' && c <= 'z') || (!u.isEmpty() && c >= '0' && c <= '9'))
+                        u += c;
+                userEdit->setText(u);
+            }
+        });
+        av->addLayout(form);
+        autologin = new QCheckBox(tr("Log in without asking for the password"));
+        av->addWidget(autologin);
+        av->addWidget(under(tr("Anybody who opens the machine is then logged in.")));
+        accountNote = wrapped();
+        tint(accountNote, "stop");
+        av->addWidget(accountNote);
+        v->addWidget(accountCard);
+        return releaseBox;
+    }
+
+    bool isRelease() const { return macos == QLatin1String("release"); }
+    bool byHand() const { return isRelease() && handInstall->isChecked(); }
+
+    // the account is still needed: macOS is not put together yet
+    bool wantsAccount() const
+    {
+        if (!isRelease() || byHand())
+            return false;
+        for (const auto &s : plan["steps"].toArray())
+            if (s.toObject()["id"].toString() == "make")
+                return s.toObject()["state"].toString() != "done";
+        return true;
+    }
+
+    // what is wrong with the account as it is typed; empty and not `whole`: something is still missing
+    QString accountWrong(bool *whole) const
+    {
+        static const QRegularExpression good(QStringLiteral("^[a-z][a-z0-9_.-]*$"));
+        const QString user = userEdit->text(), pass = passEdit->text(), again = passAgain->text();
+        *whole = good.match(user).hasMatch() && !pass.isEmpty() && pass == again;
+        if (!user.isEmpty() && !good.match(user).hasMatch())
+            return tr("The account name starts with a small letter and has only small letters, digits, \"-\", \"_\" and \".\".");
+        return !again.isEmpty() && !pass.startsWith(again) ? tr("The two passwords are not the same.") : QString();
+    }
+
+    void drawAccount()
+    {
+        bool whole = false;
+        const QString wrong = accountWrong(&whole);
+        accountNote->setText(wrong);
+        accountNote->setVisible(!wrong.isEmpty());
+    }
+
+    void drawRelease()
+    {
+        const bool release = isRelease();
+        releaseBox->setVisible(release);
+        fromCheckout->setVisible(!release);
+        autoInstall->setEnabled(!running && !starting);
+        handInstall->setEnabled(!running && !starting);
+        accountCard->setVisible(wantsAccount());
+        const QString apple = plan["from_apple"].toString();
+        releaseFrom->setText(apple + QLatin1Char('\n') + plan["from_anathema"].toString());
+        releaseFrom->setVisible(!apple.isEmpty());
+        const bool versions = allVersions || !release;
+        versionsTitle->setVisible(versions);
+        versionsCard->setVisible(versions);
+        moreVersions->setVisible(!versions);
+        drawAccount();
     }
 
     void askEngine()
@@ -1508,8 +1678,7 @@ private:
             r["ok"].toBool() ? void(fileErrors.remove(what)) : void(fileErrors[what] = r["error"].toString());
             if (r["ok"].toBool()) {
                 *used = file;
-                plan = r;
-                job.setPlan(plan["steps"].toArray());
+                takePlan(r);
             }
             drawHave();
             foot();
@@ -1519,6 +1688,7 @@ private:
     void drawHave()
     {
         drawVersions();
+        drawRelease();
         const QJsonObject version = plan["macos"].toObject();
         if (!version.isEmpty()) {
             dmgTitle->setText(tr("Apple's installer for %1").arg(version["name"].toString()));
@@ -1892,11 +2062,11 @@ private:
             note = bad && !bad->error.isEmpty() ? QString() : job.error;
             level = QStringLiteral("stop");
         } else if (plan["ready"].toBool()) {
-            title = tr("The system is made");
+    title = byHand() ? tr("Anathema's installer is here") : tr("The system is made");
             about = QString();
         } else {
             title = stopped() ? tr("Set-up was stopped") : todo == job.steps.size() ? tr("Ready to build") : tr("Ready to go on");
-            about = (todo == 1 ? tr("1 step left, about %2.") : tr("%1 steps left, about %2.")).arg(todo).arg(duration(minutes * 60.0));
+            about = todo == 1 ? tr("1 step left, about %1.").arg(duration(minutes * 60.0)) : tr("%1 steps left, about %2.").arg(todo).arg(duration(minutes * 60.0));
             if (!startError.isEmpty()) {
                 note = startError;
                 level = QStringLiteral("stop");
@@ -1929,7 +2099,7 @@ private:
             noteLevel = level;
             tint(nowNote, level);
         }
-        kindsRow->setVisible(!running && !starting && !failed() && !plan["ready"].toBool());
+        kindsRow->setVisible(!isRelease() && !running && !starting && !failed() && !plan["ready"].toBool());
     }
 
     // ---- the licence a step asks for
@@ -2018,7 +2188,11 @@ private:
         draw();
         const QByteArray k = kinds->currentData().toString().toUtf8();
         const QByteArray m = mac();
-        async(this, [m, k] { return take(anthem_setup_start_json(m.constData(), k.constData(), "")); }, [this](const QJsonObject &r) {
+        QByteArray account;
+        if (isRelease() && !byHand())
+            account = QJsonDocument(QJsonObject{{"user", userEdit->text()}, {"full_name", fullEdit->text().trimmed()}, {"password", passEdit->text()}, {"autologin", autologin->isChecked()}}).toJson(QJsonDocument::Compact);
+        const bool release = isRelease();
+        async(this, [m, k, account, release] { return take(release ? anthem_setup_release_json(account.constData()) : anthem_setup_start_json(m.constData(), k.constData(), "")); }, [this](const QJsonObject &r) {
             starting = false;
             if (!r["ok"].toBool()) {
                 startError = r["error"].toString(tr("Set-up could not be started."));
@@ -2099,13 +2273,15 @@ private:
 
     static QString kindWords(const QString &kind)
     {
-        return kind == "desktop" ? tr("with the macOS desktop") : kind == "headless" ? tr("without a desktop (headless)") : kind;
+        return kind == "desktop" ? tr("with the macOS desktop") : kind == "headless" ? tr("without a desktop (headless)") : kind == "installer" ? tr("to be installed in the machine") : kind;
     }
 
     void drawDone()
     {
-        const QJsonArray systems = plan["systems"].toArray();
-        doneTitle->setText(systems.isEmpty() ? tr("There is no system yet") : tr("macOS is set up"));
+        QJsonArray systems = plan["systems"].toArray();
+        if (isRelease() && plan["installer"].isString() && (byHand() || systems.isEmpty()))
+            systems = {QJsonObject{{"kind", "installer"}, {"label", plan["macos"].toObject()["label"]}}};
+        doneTitle->setText(systems.isEmpty() ? tr("There is no system yet") : byHand() ? tr("Anathema's installer is ready") : tr("macOS is set up"));
         doneLead->setText(systems.isEmpty() ? tr("The build has steps left.") : QString());
         doneLead->setVisible(systems.isEmpty());
         QStringList now;
@@ -2151,7 +2327,7 @@ private:
         createButton->setEnabled(false);
         createButton->setText(tr("Creating…"));
         firstNote->hide();
-        const QByteArray o = QJsonDocument(QJsonObject{{"name", name}, {"disk", s["disk"]}, {"stick", s["stick"]}, {"kind", s["kind"]}, {"disk_from", "overlay"}})
+        const QByteArray o = QJsonDocument(QJsonObject{{"name", name}, {"disk", s["disk"]}, {"stick", s["stick"]}, {"kind", s["kind"]}, {"disk_from", s["kind"].toString() == "installer" ? "installer" : "overlay"}})
                                  .toJson(QJsonDocument::Compact);
         async(this, [o] { return take(anthem_create_json(o.constData(), nullptr, nullptr)); }, [this](const QJsonObject &r) {
             creating = false;
@@ -2175,6 +2351,15 @@ private:
 
     QString macos;                  // the build whose set-up this is; empty: not known yet (the library's usual one)
     QVBoxLayout *versionsBox;
+    // step 2 for what the released installer makes
+    QWidget *releaseBox, *fromCheckout, *accountCard, *versionsCard;
+    QLabel *versionsTitle, *accountNote, *releaseFrom;
+    QPushButton *moreVersions;
+    QRadioButton *autoInstall, *handInstall;
+    QLineEdit *fullEdit, *userEdit, *passEdit, *passAgain;
+    QCheckBox *autologin;
+    QJsonObject whole;              // the plan as it was asked (takePlan)
+    bool allVersions = false;       // the other versions were asked for
     QList<QRadioButton *> versionButtons;
     QJsonArray shownVersions;
     QLabel *stepsTitle, *dmgTitle;

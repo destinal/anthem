@@ -236,9 +236,9 @@ impl Version {
         let systems = setup::systems(self);
         json!({
             "build": self.build, "name": self.name(), "label": self.label(), "kdk": self.kdk(),
-            "about": self.known.map(|k| k.about).unwrap_or("A build Anthem knows nothing of but what its Anathema says."),
+            "about": if self.build == crate::release::BUILD { crate::release::ABOUT } else { self.known.map(|k| k.about).unwrap_or("A build Anthem knows nothing of but what its Anathema says.") },
             "version": self.known.map(|k| k.version), "installer_gb": self.fill("{gb}"),
-            "released": self.known.is_some_and(|k| k.released), "tested": self.tested(), "state": self.state(),
+            "released": self.build == crate::release::BUILD || self.known.is_some_and(|k| k.released), "tested": self.tested(), "state": self.state(),
             "repository": self.known.map(|k| k.repository), "revision": self.known.map(|k| k.revision),
             // (not where a checkout is named that can do it all)
             "unfinished": self.known.map(|k| k.unfinished).filter(|u| !u.is_empty() && !engine::load(self).is_some_and(|e| setup::can_all(&e.checkout))),

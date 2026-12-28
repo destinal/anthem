@@ -72,3 +72,29 @@ fn accounts_that_can_be_made() {
     assert!(a("ann", "x") && a("a.b-c_1", "x"));
     assert!(!a("", "x") && !a("Ann", "x") && !a("1ann", "x") && !a("ann b", "x") && !a("ann", "") && !a("ann", "a\nb"));
 }
+
+/// The owner's rule: nobody may take Anathema's parts for Apple's software, in the wizard or in the terminal.
+#[test]
+fn the_texts_name_both_sources() {
+    let p = plan();
+    let (apple, own) = (p["from_apple"].as_str().unwrap(), p["from_anathema"].as_str().unwrap());
+    assert!(apple.contains("always downloaded from Apple to this computer") && apple.contains("licence") && apple.contains("never contains or shares"));
+    assert!(own.contains("Anathema's own parts (installer, translator, drivers, graphics)"));
+    let wizard = include_str!("../../../../gui/wizard.h");
+    assert!(wizard.contains(r#"plan["from_apple"]"#) && wizard.contains(r#"plan["from_anathema"]"#));
+    let terminal = setup::plan_text(&p);
+    assert!(terminal.contains(apple) && terminal.contains(own));
+    for text in [wizard, &terminal, ABOUT, &p.to_string()] {
+        let t = text.to_lowercase();
+        assert!(!t.contains("released macos") && !t.contains("macos anathema has released"));
+    }
+}
+
+/// What a user gets has no way round Apple's servers and Anathema's signature (run with --release).
+#[test]
+fn test_settings_are_for_tests() {
+    // (a name of its own: the environment belongs to all tests of this program; PATH is always set)
+    assert_eq!(test_setting("PATH").is_some(), cfg!(any(debug_assertions, anthem_test)));
+    let me = include_str!("../release.rs");
+    assert_eq!(me.matches("env::var").count(), 1, "every setting of tests goes through test_setting");
+}

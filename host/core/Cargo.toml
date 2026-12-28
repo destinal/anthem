@@ -18,6 +18,10 @@ sha2 = "0.10"
 ruzstd = "0.8"
 ureq = "3"
 
+# (anthem_test: a program for our own tests, release.rs test_setting)
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(anthem_test)"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 # QEMU's D-Bus display, peer to peer (dbusdisplay.rs): D-Bus in Rust, no C library (MIT)

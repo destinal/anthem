@@ -30,7 +30,13 @@ const MAX_SUMS: u64 = 64 * 1024;
 /// The size the guest sees; the file takes only what is written.
 const DISK_BYTES: u64 = 128 << 30;
 /// Free space for all of it, the finished disk included (0.1.3 measured: docs/DESIGN.md).
-const NEEDS_GB: u64 = 75;
+const NEEDS_GB: u64 = 85;
+
+pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded from Apple and put together on this computer, the way Anathema's installer does it on a PC.";
+
+/// Where everything comes from: said by the wizard and by `anthem setup`, in these words.
+pub const FROM_APPLE: &str = "macOS itself is always downloaded from Apple to this computer, after you've read Apple's licence, and put together here. Anthem never contains or shares it.";
+pub const FROM_ANATHEMA: &str = "Anathema's own parts (installer, translator, drivers, graphics) are downloaded from Anathema's release page.";
 
 pub struct Step {
     pub id: &'static str,
@@ -40,7 +46,7 @@ pub struct Step {
 }
 
 pub const STEPS: [Step; 4] = [
-    Step { id: "get", title: "Anathema's installer", about: "The published installer (about 150 MB), checked against Anathema's signature.", minutes: 1 },
+    Step { id: "get", title: "Anathema's installer", about: "The published installer (about 150 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
     Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers. Apple's licence is shown first.", minutes: 15 },
     Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and translates its programs. This is the long part; it is done once, not for every machine.", minutes: 60 },
     Step { id: "disk", title: "The system disk", about: "The disk all machines start from.", minutes: 3 },
@@ -159,7 +165,9 @@ pub fn plan() -> Value {
         "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| s.minutes).sum::<u32>(), "ready": disk().is_some(),
         "systems": setup::systems(&v), "running": setup::running(&v), "running_macos": setup::running_any().map(|v| v.build),
         "needs_gb": if disk().is_some() { 0 } else { NEEDS_GB.saturating_sub(used_gb()) }, "account": state()["user"],
-        "autologin": engine_has("--autologin"),
+        // (null: not known before the installer is here)
+        "autologin": state()["version"].is_string().then(|| engine_has("--autologin")), "installer": installer_image(),
+        "from_apple": FROM_APPLE, "from_anathema": FROM_ANATHEMA,
     })
 }
 
@@ -263,11 +271,13 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
 
 /// The key releases are checked with. A debug build takes a test key from the environment, as Anathema's own tool does.
 fn key() -> String {
-    #[cfg(debug_assertions)]
-    if let Some(k) = std::env::var("ANTHEM_RELEASE_TEST_KEY").ok().filter(|k| !k.is_empty()) {
-        return k;
-    }
-    KEY.into()
+    test_setting("ANTHEM_RELEASE_TEST_KEY").unwrap_or_else(|| KEY.into())
+}
+
+/// A setting of our own tests: another key, files that lie on this computer already. Programs that users get don't look
+/// for them (only a debug build, or one made with RUSTFLAGS="--cfg anthem_test", does).
+fn test_setting(name: &str) -> Option<String> {
+    if cfg!(any(debug_assertions, anthem_test)) { std::env::var(name).ok().filter(|v| !v.is_empty()) } else { None }
 }
 
 /// base64, the standard alphabet with padding: a key or a signature.
@@ -361,7 +371,8 @@ fn sha256(path: &Path) -> Result<String> {
 
 fn get(say: Say) -> Result<()> {
     let line = |t: String| say(&json!({"kind": "line", "id": "get", "text": t}));
-    let base = match std::env::var("ANTHEM_RELEASE_FROM").ok().filter(|f| !f.is_empty()) {
+    line(FROM_ANATHEMA.into());
+    let base = match test_setting("ANTHEM_RELEASE_FROM") {
         Some(f) => f,
         None => {
             let mut b = Vec::new();
@@ -627,9 +638,10 @@ fn words(w: &[&str]) -> Vec<String> {
 }
 
 fn fetch(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+    say(&json!({"kind": "line", "id": "fetch", "text": FROM_APPLE}));
     let mut base = words(&["fetch", "--cache", "cache"]);
     // a copy of what Apple's servers have, made by Anathema's own tool; the engine checks every block of it
-    if let Some(m) = std::env::var("ANTHEM_RELEASE_MEDIA").ok().filter(|m| !m.is_empty()) {
+    if let Some(m) = test_setting("ANTHEM_RELEASE_MEDIA") {
         base.extend(["--media".into(), m]);
     }
     let mut build = None;
@@ -683,9 +695,10 @@ fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
     if virtio {
         args.push("--virtio".into());
     }
-    if account.autologin {
-        ensure!(engine_has("--autologin"), "this version of Anathema can't log in by itself: turn that off");
+    if account.autologin && engine_has("--autologin") {
         args.push("--autologin".into());
+    } else if account.autologin {
+        say(&json!({"kind": "line", "id": "make", "text": "This Anathema can't set up logging in by itself; macOS has it in System Settings, Users & Groups"}));
     }
     ensure!(drive(&args, Some(&account.password), "make", log, say, &mut |_| ())?.is_none(), "the engine asks for a licence again");
     note("virtio", json!(virtio))
@@ -694,14 +707,16 @@ fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
 fn write_disk(log: &Path, say: Say) -> Result<()> {
     let new = sys().join("disk.new.img");
     let _ = std::fs::remove_file(&new);
+    // the volume is made: what it was made from (some 55 GB with the download) makes room for the disk
+    for d in ["cache", "tmp", "out/inputs", "out/tree", "out/aot"] {
+        let _ = std::fs::remove_dir_all(sys().join(d));
+    }
     let to = "image:disk.new.img";
     drive(&words(&["write-stick", "--disk", to, "--confirm", to, "--out", "out"]), None, "disk", log, say, &mut |_| ())?;
     // machines are made on top of it and it must never change under them
     std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o444))?;
     std::fs::rename(&new, sys().join("disk.img"))?;
-    for d in ["cache", "out", "tmp"] {
-        let _ = std::fs::remove_dir_all(sys().join(d));
-    }
+    let _ = std::fs::remove_dir_all(sys().join("out"));
     Ok(())
 }
 

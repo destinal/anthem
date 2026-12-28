@@ -46,7 +46,7 @@ usage: anthem <command>
                                      changes (an overlay), its stick is a copy. macos: of which version
   create NAME disk=IMAGE stick=IMAGE [disk_from=overlay|copy|link] [kind=desktop|headless] [KEY=VALUE ...]
                                      a machine from a system disk and the stick it starts from (an Anathema build's
-                                     target disk and stick.img). disk_from: overlay (the default) - the machine's
+                                     target disk and stick.img; stick=none: the disk starts by itself). disk_from: overlay (the default) - the machine's
                                      disk is a new file that keeps only what differs from IMAGE, which is never
                                      written to and has to stay where it is; copy - a copy of its own (a reflink
                                      where the file system has them); link - IMAGE itself, in its place, written to.
@@ -261,8 +261,10 @@ fn create(args: &[String]) -> Result<()> {
             take("disk").ok_or_else(|| {
                 anyhow!("create needs system=desktop (a system that setup made), system=installer (an empty disk and Anathema's installer), or disk=IMAGE and stick=IMAGE of your own")
             })?,
+            // (none: the disk has a boot loader of its own, as one that Anathema's installer made)
             take("stick")
-                .ok_or_else(|| anyhow!("create needs stick=IMAGE: what the machine starts from (an Anathema build's stick.img)"))?,
+                .map(|s| if s == "none" { String::new() } else { s })
+                .ok_or_else(|| anyhow!("create needs stick=IMAGE: what the machine starts from (an Anathema build's stick.img), or stick=none where the disk starts by itself"))?,
         ),
     };
     let disk_from = match take("disk_from").as_deref() {

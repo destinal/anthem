@@ -418,6 +418,10 @@ impl Ctx {
 
 /// Whether a version has a system disk, and what the rest of its set-up needs of the disk, in GB.
 pub fn need(v: &Version) -> (bool, u64) {
+    if v.build == release::BUILD {
+        let p = release::plan();
+        return (p["ready"] == true, p["needs_gb"].as_u64().unwrap_or(0));
+    }
     let c = Ctx::new(v);
     let todo: Vec<&str> = STEPS.iter().map(|s| s.id).filter(|id| !c.done(id)).collect();
     (c.done("images"), c.room_for(&todo, 1).1.max(0) as u64)
@@ -459,6 +463,12 @@ pub fn plan_text(p: &Value) -> String {
         let mark = if st["state"] == "done" { "done" } else { "    " };
         let licence = if st["licence"].is_null() || st["state"] == "done" { "" } else { "  [asks you to accept a licence]" };
         s.push_str(&format!("  {mark}  {:<10} {}{licence}\n", st["id"].as_str().unwrap_or(""), st["title"].as_str().unwrap_or("")));
+    }
+    // where everything comes from (release.rs)
+    for from in ["from_apple", "from_anathema"] {
+        if let Some(t) = p[from].as_str() {
+            s.push_str(&format!("{t}\n"));
+        }
     }
     // (the version is said in a command only where it is not the usual one)
     let all = p["versions"].as_array().cloned().unwrap_or_default();

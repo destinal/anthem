@@ -699,7 +699,7 @@ pub fn needs(settings: &Value) -> Vec<(Need, String)> {
 fn macos_choices() -> Vec<(String, String)> {
     let mut out = vec![("disk".to_string(), "the same as the system on its disk".to_string())];
     out.extend(
-        versions::list().iter().map(|v| (v.build.clone(), format!("{}{}", v.label(), if v.tested() { "" } else { ", not booted yet" }))),
+        versions::list().iter().filter(|v| v.build != crate::release::BUILD).map(|v| (v.build.clone(), format!("{}{}", v.label(), if v.tested() { "" } else { ", not booted yet" }))),
     );
     out
 }
