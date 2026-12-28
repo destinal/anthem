@@ -885,6 +885,7 @@ private:
             for (const auto &e : events)
                 job.apply(e.toObject(), caught);
             from = next;
+            const bool first = !caught;
             if (!caught) {
                 caught = true;
                 job.caughtUp();
@@ -906,7 +907,8 @@ private:
                 if (onChanged)
                     onChanged();
             }
-            if (wasRunning && !running && !job.ended)
+            // (also a job found dead by a window opened afterwards: its step must not look as if it were running)
+            if ((wasRunning || first) && !running && job.any && !job.ended)
                 job.gone();
             if (!job.lines.isEmpty()) {
                 for (const QString &l : std::as_const(job.lines))
@@ -2261,6 +2263,10 @@ private:
             } else if (plan["free_gb"].isDouble() && plan["free_gb"].toInt() < plan["needs_gb"].toInt()) {
                 note = tr("Needs about %1 GB; only %2 GB are free in %3.").arg(plan["needs_gb"].toInt()).arg(plan["free_gb"].toInt()).arg(shortPath(plan["system"].toString()));
                 level = QStringLiteral("warn");
+            } else if (bool whole = true; plan["account"].isString() && wantsAccount() && (accountWrong(&whole), !whole)) {
+                // (said here, before the button leads back to the account page)
+                note = tr("\"Go on\" asks for your password again first: Anthem does not keep it.");
+                level = QStringLiteral("info");
             }
         }
         nowTitle->setText(title);
