@@ -107,6 +107,12 @@ From nothing (85 GB free; about 25 minutes and Apple's download of 10 GB):
     anthem create "Desktop" system=desktop
     anthem start desktop
 
+Anathema's own parts (translator, drivers, graphics) come from its release page. To build them on your computer instead
+(much longer, 30 GB more while it builds; the programs it needs are named before anything starts):
+
+    anthem setup run macos=release parts=build                      # the newest source text from Anathema's repository
+    anthem setup run macos=release parts=build checkout=DIR         # your own copy; it is only read
+
 Or install macOS yourself, as on a real PC, in a machine with an empty disk and Anathema's installer in a USB port:
 
     anthem setup run get                     # only the installer

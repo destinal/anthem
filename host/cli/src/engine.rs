@@ -54,7 +54,8 @@ pub fn versions(args: &[String]) -> Result<i32> {
         if v["unfinished"].is_string() && v["ready"] == false {
             println!("           {}", word("unfinished"));
         }
-        println!("           Kernel Debug Kit {}; its folder: {}", word("kdk"), word("folder"));
+        let kdk = if v["build"] == "release" { String::new() } else { format!("Kernel Debug Kit {}; ", word("kdk")) };
+        println!("           {kdk}its folder: {}", word("folder"));
     }
     Ok(0)
 }

@@ -633,7 +633,7 @@ public:
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
     // "engine fetch|own", "checkout FOLDER", "work FOLDER", "installer download|own", "dmg FILE", "kdk FILE", "kinds KIND",
     // "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
-    // "macos BUILD", "hand", "auto", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
+    // "macos BUILD", "hand", "auto", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
     void play(const QString &what, const QString &arg)
     {
         if (what == "begin")
@@ -646,6 +646,12 @@ public:
             goTo(arg.toInt());
         else if (what == "hand" || what == "auto")
             (what == "hand" ? handInstall : autoInstall)->click();
+        else if (what == "parts")           // "parts build|released"
+            (arg == "build" ? partsBuild : partsReleased)->click();
+        else if (what == "source") {        // "source FOLDER": where the parts are built from
+            partsEdit->setText(arg);
+            setParts();
+        }
         else if (what == "account") {       // "account USER PASSWORD"
             userEdit->setText(arg.section(' ', 0, 0));
             passEdit->setText(arg.section(' ', 1));
@@ -1119,8 +1125,10 @@ private:
         pages->setCurrentIndex(i);
         if (i == 0 && !hostAsked)
             checkHost();
-        else if (i == 1)
+        else if (i == 1) {
             askEngine();
+            askParts();
+        }
         else if (i >= 2 && job.ended)
             sawEnd();
         if (i == 3)
@@ -1220,7 +1228,7 @@ private:
             bool good = true;
             if (wantsAccount())
                 accountWrong(&good);
-            next->setEnabled(!haveBusy && good);
+            next->setEnabled(!haveBusy && good && !(wantsAccount() && partsStop()));
         } else if (at == 2) {
             const bool busy = running || !job.licence.isEmpty();
             if (busy) {
@@ -1528,6 +1536,36 @@ private:
         });
         v->addWidget(h);
 
+        // Anathema's own parts: as they were released, or built here
+        partsCard = card();
+        auto *pv = new QVBoxLayout(partsCard);
+        pv->setContentsMargins(18, 14, 18, 14);
+        pv->setSpacing(6);
+        pv->addWidget(heading(tr("Anathema's own parts"), 1.1));
+        partsReleased = new QRadioButton(tr("Use the released ones"));
+        partsReleased->setChecked(true);
+        pv->addWidget(partsReleased);
+        pv->addWidget(under(tr("Faster. They are downloaded from Anathema's release page.")));
+        partsBuild = new QRadioButton(tr("Build them on this computer"));
+        pv->addWidget(partsBuild);
+        pv->addWidget(under(tr("The translator, the drivers and the graphics are built from Anathema's source text. This takes much longer.")));
+        partsPick = new QWidget;
+        auto *ppv = new QVBoxLayout(partsPick);
+        ppv->setContentsMargins(0, 0, 0, 0);
+        ppv->addWidget(picker(&partsEdit, tr("Folder with Anathema's source text"), true, QString(), [this] { setParts(); }));
+        partsEdit->setPlaceholderText(tr("Newest source text from Anathema's repository"));
+        ppv->addWidget(under(tr("You can choose a folder with your own copy. It is only read, never changed.")));
+        pv->addWidget(partsPick);
+        partsNote = wrapped();
+        partsNote->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        tint(partsNote, "stop");
+        pv->addWidget(partsNote);
+        auto *pg = new QButtonGroup(partsCard);
+        pg->addButton(partsReleased);
+        pg->addButton(partsBuild);
+        connect(pg, &QButtonGroup::buttonClicked, this, [this] { setParts(); });
+        v->addWidget(partsCard);
+
         accountCard = card();
         auto *av = new QVBoxLayout(accountCard);
         av->setContentsMargins(18, 14, 18, 14);
@@ -1567,6 +1605,62 @@ private:
         v->addWidget(accountCard);
         return releaseBox;
     }
+
+    // the choice of the parts written down (it belongs to the set-up, not to this window), and what is missing for it
+    void setParts()
+    {
+        const QByteArray c = QJsonDocument(QJsonObject{{"build", partsBuild->isChecked()}, {"checkout", partsEdit->text().trimmed()}}).toJson(QJsonDocument::Compact);
+        partsBusy = true;
+        drawParts();
+        foot();
+        async(this, [c] { return take(anthem_setup_parts_json(c.constData())); }, [this](const QJsonObject &r) {
+            partsBusy = false;
+            partsError = r["ok"].toBool() ? QString() : r["error"].toString();
+            if (r["ok"].toBool()) {
+                parts = r;
+                if (!running && !starting)
+                    job = Job();        // (it has other steps now)
+                askPlan();
+            }
+            drawParts();
+            foot();
+        });
+    }
+
+    void askParts()
+    {
+        async(this, [] { return take(anthem_setup_parts_json("")); }, [this](const QJsonObject &r) {
+            if (!r["ok"].toBool() || partsBusy)
+                return;
+            parts = r;
+            (r["build"].toBool() ? partsBuild : partsReleased)->setChecked(true);
+            if (!partsEdit->isModified())
+                partsEdit->setText(r["checkout"].toString());
+            drawParts();
+            foot();
+        });
+    }
+
+    void drawParts()
+    {
+        const bool build = partsBuild->isChecked(), free = !running && !starting && !partsBusy;
+        partsCard->setVisible(wantsAccount());      // (once macOS is put together, there is nothing left to choose)
+        partsReleased->setEnabled(free);
+        partsBuild->setEnabled(free);
+        partsPick->setVisible(build);
+        partsPick->setEnabled(free);
+        QStringList missing;
+        for (const auto &m : parts["missing"].toArray())
+            missing << m.toString();
+        partsNote->setText(!build || partsBusy ? QString()
+                           : !partsError.isEmpty() ? partsError
+                           : missing.isEmpty() ? QString()
+                           : tr("Building needs programs that this computer doesn't have yet: %1. Install them with your system's package manager, then choose this again.").arg(missing.join(QStringLiteral(", "))));
+        partsNote->setVisible(!partsNote->text().isEmpty());
+    }
+
+    // the parts are to be built here, and something stands against it
+    bool partsStop() const { return partsBusy || (partsBuild->isChecked() && (!partsError.isEmpty() || !parts["missing"].toArray().isEmpty())); }
 
     bool isRelease() const { return macos == QLatin1String("release"); }
     bool byHand() const { return isRelease() && handInstall->isChecked(); }
@@ -1612,6 +1706,7 @@ private:
         autoInstall->setEnabled(!running && !starting);
         handInstall->setEnabled(!running && !starting);
         accountCard->setVisible(wantsAccount());
+        drawParts();
         for (auto [field, known] : {std::pair(fullEdit, plan["account_name"]), std::pair(userEdit, plan["account"])})
             if (field->text().isEmpty() && !field->isModified())
                 field->setText(known.toString());
@@ -2373,6 +2468,13 @@ private:
     QRadioButton *autoInstall, *handInstall;
     QLineEdit *fullEdit, *userEdit, *passEdit, *passAgain;
     QCheckBox *autologin;
+    QWidget *partsCard, *partsPick;
+    QRadioButton *partsReleased, *partsBuild;
+    QLineEdit *partsEdit;
+    QLabel *partsNote;
+    QJsonObject parts;              // anthem_setup_parts_json
+    QString partsError;
+    bool partsBusy = false;
     QJsonObject whole;              // the plan as it was asked (takePlan)
     bool allVersions = false;       // the other versions were asked for
     QList<QRadioButton *> versionButtons;

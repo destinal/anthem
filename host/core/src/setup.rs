@@ -464,6 +464,10 @@ pub fn plan_text(p: &Value) -> String {
         let licence = if st["licence"].is_null() || st["state"] == "done" { "" } else { "  [asks you to accept a licence]" };
         s.push_str(&format!("  {mark}  {:<10} {}{licence}\n", st["id"].as_str().unwrap_or(""), st["title"].as_str().unwrap_or("")));
     }
+    if let Some(m) = p["parts"]["missing"].as_array().filter(|m| !m.is_empty()) {
+        let m: Vec<&str> = m.iter().filter_map(|m| m.as_str()).collect();
+        s.push_str(&format!("Building Anathema's parts needs programs that this computer doesn't have yet: {}\n", m.join(", ")));
+    }
     // where everything comes from (release.rs)
     for from in ["from_apple", "from_anathema"] {
         if let Some(t) = p[from].as_str() {
@@ -555,8 +559,8 @@ fn record(l: &Licence, v: &Version) -> Result<()> {
 }
 
 /// The user's yes to a licence, asked unless this very text was accepted here for this version before. Err: not accepted.
-fn agree(c: &Ctx, id: &str, l: &Licence, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
-    if let Some(when) = accepted(&l.sha256, &c.version) {
+pub(crate) fn agree(v: &Version, id: &str, l: &Licence, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+    if let Some(when) = accepted(&l.sha256, v) {
         say(
             &json!({"kind": "line", "id": id, "text": format!("{}: accepted here on {when} (this text, sha256 {})", l.what, &l.sha256[..16])}),
         );
@@ -566,7 +570,7 @@ fn agree(c: &Ctx, id: &str, l: &Licence, say: Say, ask: &dyn Fn(&Licence) -> boo
     if !ask(l) {
         bail!("{} was not accepted: nothing was downloaded", l.what);
     }
-    record(l, &c.version)
+    record(l, v)
 }
 
 /// What a licence step calls the licence, for this version.
@@ -690,7 +694,7 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
             }
             let file = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
             let l = Licence { what: licence_of(c, id), text: std::fs::read_to_string(&file)?, sha256: sha256_hex(&file)?, file };
-            agree(c, id, &l, say, ask)?;
+            agree(&c.version, id, &l, say, ask)?;
             let mut cmd = Command::new("python3");
             cmd.arg("-I").arg(&tool).args([c.version.build.as_str(), "--dest"]).arg(&dest).arg("--accept-license");
             run(c, id, &mut cmd, say)?;
@@ -707,7 +711,7 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
                 let text = kdk_notice(&c.version, &c.kit);
                 std::fs::write(&file, &text)?;
                 let l = Licence { what: licence_of(c, id), text, sha256: sha256_hex(&file)?, file };
-                agree(c, id, &l, say, ask)?;
+                agree(&c.version, id, &l, say, ask)?;
                 say(&json!({"kind": "line", "id": id, "text": format!("Downloading the Kernel Debug Kit {} (1.3 GB)", c.kit)}));
                 let out = Command::new(c.media()).args(["kdk", "fetch", &c.kit, "--out"]).arg(&kdk).output()?;
                 if !out.status.success() {
@@ -737,7 +741,7 @@ fn do_step(c: &mut Ctx, id: &str, kinds: &str, say: Say, ask: &dyn Fn(&Licence) 
             }
             let file = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().lines().last().unwrap_or(""));
             let l = Licence { what: licence_of(c, id), text: std::fs::read_to_string(&file)?, sha256: sha256_hex(&file)?, file };
-            agree(c, id, &l, say, ask)?;
+            agree(&c.version, id, &l, say, ask)?;
             let mut cmd = Command::new("python3");
             cmd.arg("-I").arg(&tool).arg("--dest").arg(&dest).arg("--accept-license");
             run(c, id, &mut cmd, say)?;

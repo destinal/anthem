@@ -785,6 +785,30 @@ pub unsafe extern "C" fn anthem_setup_release_json(account_json: *const c_char) 
     })
 }
 
+/// Where Anathema's own parts come from in the set-up of "release": {"build": true, "checkout": "/folder" or left out
+/// (Anathema's repository)} chooses, NULL or "" only asks. Answers {"build", "checkout", "from", "missing": [programs
+/// that building needs and this computer lacks]}.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_setup_parts_json(choice_json: *const c_char) -> *mut c_char {
+    let choice = text(choice_json);
+    guarded(move || {
+        use anthem_core::release::parts;
+        if !choice.is_empty() {
+            let c = parsed(&choice)?;
+            let word = |k: &str| c[k].as_str().filter(|w| !w.is_empty()).map(std::path::PathBuf::from);
+            let build = c["build"] == true;
+            // (an SDK is named in a terminal only: a window's choice leaves it as it is)
+            let sdk = word("sdk").or_else(parts::sdk);
+            parts::choose(build, word("checkout").filter(|_| build).as_deref(), sdk.filter(|_| build).as_deref())?;
+        }
+        Ok(json!({"build": parts::building(), "checkout": parts::checkout(), "from": parts::from(), "missing": parts::missing()}))
+    })
+}
+
 /// Ends the version's running job with the step it is at.
 ///
 /// # Safety

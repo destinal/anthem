@@ -18,6 +18,8 @@ use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+pub mod parts;
+
 /// What stands for the released version where the others have a build of macOS.
 pub const BUILD: &str = "release";
 
@@ -37,6 +39,7 @@ pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded fro
 /// Where everything comes from: said by the wizard and by `anthem setup`, in these words.
 pub const FROM_APPLE: &str = "macOS itself is always downloaded from Apple to this computer, after you've read Apple's licence, and put together here. Anthem never contains or shares it.";
 pub const FROM_ANATHEMA: &str = "Anathema's own parts (installer, translator, drivers, graphics) are downloaded from Anathema's release page.";
+pub const BUILT_HERE: &str = "Anathema's own parts (engine, translator, drivers, graphics) are built on this computer from its source text. Its companion app, which only a Mac can build, comes from Anathema's release page.";
 
 pub struct Step {
     pub id: &'static str,
@@ -45,12 +48,18 @@ pub struct Step {
     pub minutes: u32,
 }
 
-pub const STEPS: [Step; 4] = [
+const STEPS: [Step; 5] = [
     Step { id: "get", title: "Anathema's installer", about: "The published installer (about 150 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
+    // only where the user chose it (parts.rs). Its time: PARTS_MINUTES
+    Step { id: "parts", title: "Building Anathema's parts", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source text. This takes long, and the computer has a lot to do.", minutes: 0 },
     Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers. Apple's licence is shown first.", minutes: 15 },
     Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and translates its programs. This is the long part; it is done once, not for every machine.", minutes: 15 },
     Step { id: "disk", title: "The system disk", about: "The disk all machines start from.", minutes: 6 },
 ];
+
+fn steps() -> Vec<&'static Step> {
+    STEPS.iter().filter(|s| s.id != "parts" || parts::building()).collect()
+}
 
 /// Who logs in on the new system. The password is never written down here: it goes to the engine's standard input.
 #[derive(Clone, Default)]
@@ -136,8 +145,15 @@ pub fn installer_image() -> Option<PathBuf> {
     state()["version"].as_str().map(|v| engine(v).join("installer.img")).filter(|p| p.is_file())
 }
 
+/// The engine the system is made with: the released one, or the one built here.
+fn engine_name() -> Option<String> {
+    if parts::building() { parts::built() } else { state()["version"].as_str().map(str::to_string) }
+}
+
 fn engine_has(option: &str) -> bool {
-    state()["options"].as_array().is_some_and(|o| o.iter().any(|x| x == option))
+    let s = state();
+    let of = if parts::building() { &s["built"]["options"] } else { &s["options"] };
+    of.as_array().is_some_and(|o| o.iter().any(|x| x == option))
 }
 
 /// What a machine on this system needs other than the settings' defaults: the released system has the drivers of a PC. Its
@@ -152,23 +168,35 @@ pub fn machine_settings(by_hand: bool) -> Value {
 
 fn done(id: &str) -> bool {
     let s = state();
-    disk().is_some() || (id == "get" && s["version"].as_str().is_some_and(|v| engine(v).join("anathema-core").is_file())) || (id != "disk" && s["done"][id] == true)
+    disk().is_some() || (id == "get" && s["version"].as_str().is_some_and(|v| engine(v).join("anathema-core").is_file())) || match id {
+            "parts" => parts::built().is_some(),
+            // (what one engine began, another does not go on with)
+            "fetch" | "make" => s["done"][id] == true && engine_name().is_some_and(|e| s["made_with"].as_str().is_none_or(|m| m == e)),
+            _ => false,
+        }
 }
 
 pub fn plan() -> Value {
     let v = version();
-    let left: Vec<&Step> = STEPS.iter().filter(|s| !done(s.id)).collect();
+    let left: Vec<&Step> = steps().into_iter().filter(|s| !done(s.id)).collect();
     json!({
         "macos": v.json(), "versions": crate::versions::describe(), "system": sys(), "free_gb": setup::free_gb(&sys()),
-        "steps": STEPS.iter().map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s),
+        "steps": steps().iter().map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s),
             "licence": (s.id == "fetch").then_some("Apple's software licence for macOS"), "state": if done(s.id) { "done" } else { "todo" }})).collect::<Vec<_>>(),
         "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| minutes(s)).sum::<u32>(), "ready": disk().is_some(),
         "systems": setup::systems(&v), "running": setup::running(&v), "running_macos": setup::running_any().map(|v| v.build),
-        "needs_gb": if disk().is_some() || setup::running(&v) { 0 } else { NEEDS_GB.saturating_sub(used_gb()) }, "account": state()["user"], "account_name": state()["full_name"],
+        "needs_gb": if disk().is_some() || setup::running(&v) { 0 } else { needs_gb() }, "account": state()["user"], "account_name": state()["full_name"],
         // (null: not known before the installer is here)
         "autologin": state()["version"].is_string().then(|| engine_has("--autologin")), "installer": installer_image(),
-        "from_apple": FROM_APPLE, "from_anathema": FROM_ANATHEMA,
+        "from_apple": FROM_APPLE, "from_anathema": if parts::building() { BUILT_HERE } else { FROM_ANATHEMA },
+        "parts": {"build": parts::building(), "checkout": parts::checkout(), "from": parts::from(),
+                  "missing": if parts::building() && !done("parts") { parts::missing() } else { Vec::new() }},
     })
+}
+
+fn needs_gb() -> u64 {
+    let parts = if parts::building() && !done("parts") { parts::NEEDS_GB } else { 0 };
+    NEEDS_GB.saturating_sub(used_gb()) + parts
 }
 
 fn enough_room(anyway: bool) -> Result<()> {
@@ -186,6 +214,9 @@ pub fn start_job(account: Option<&Account>) -> Result<()> {
     }
     if let Some(a) = account.filter(|_| !done("make")) {
         a.check()?;
+    }
+    if account.is_some() && parts::building() && !done("parts") {
+        parts::check()?;
     }
     enough_room(account.is_none())?;
     let line = account.map(|a| a.to_json().to_string());
@@ -214,7 +245,7 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         outer(&v);
     };
     let v = version();
-    if let Some(o) = only.filter(|o| !STEPS.iter().any(|s| s.id == *o)) {
+    if let Some(o) = only.filter(|o| !steps().iter().any(|s| s.id == *o)) {
         bail!("there is no step \"{o}\" (anthem setup lists them)");
     }
     if let Some(other) = setup::running_any().filter(|o| *o != v) {
@@ -223,6 +254,9 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
     if disk().is_some() {
         say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": BUILD}));
         return Ok(());
+    }
+    if parts::building() && !done("parts") && only.is_none_or(|o| o == "parts") {
+        parts::check()?;
     }
     enough_room(anyway || only == Some("get"))?;
     std::fs::create_dir_all(sys())?;
@@ -234,8 +268,9 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         note("user", json!(account.user))?;
         note("full_name", json!(account.full_name))?;
     }
-    for (n, s) in STEPS.iter().enumerate().filter(|(_, s)| only.is_none_or(|o| o == s.id)) {
-        let event = |state: &str| json!({"kind": "step", "id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s), "n": n + 1, "of": STEPS.len(), "state": state});
+    let steps = steps();
+    for (n, s) in steps.iter().enumerate().filter(|(_, s)| only.is_none_or(|o| o == s.id)) {
+        let event = |state: &str| json!({"kind": "step", "id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s), "n": n + 1, "of": steps.len(), "state": state});
         if done(s.id) {
             say(&event("skipped"));
             continue;
@@ -245,6 +280,7 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         let log = sys().join(format!("{}.log", s.id));
         let r = match s.id {
             "get" => get(say),
+            "parts" => parts::build(&log, say, ask),
             "fetch" => fetch(&log, say, ask),
             "make" => make(&account, &log, say),
             _ => write_disk(&log, say),
@@ -260,6 +296,9 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
                 d = json!({});
             }
             d[s.id] = json!(true);
+            if matches!(s.id, "fetch" | "make") {
+                note("made_with", json!(engine_name()))?;
+            }
             note("done", d)?;
         }
         say(&e);
@@ -429,15 +468,21 @@ fn get(say: Say) -> Result<()> {
     let n = unpack(Frames::new(section(&boot, b".initrd").context("the installer's boot program")?), &new)?;
     ensure!(new.join("anathema-core").is_file() && new.join("assets/m27aot").is_file(), "there is no engine in the installer");
     line(format!("{n} files of the installer's engine"));
-    let help = std::process::Command::new(new.join("anathema-core")).output().context("starting Anathema's engine")?;
-    let help = String::from_utf8_lossy(&[help.stdout, help.stderr].concat()).into_owned();
-    ensure!(help.contains("write-stick"), "this version of Anathema's engine is made differently: Anthem has to be updated for it");
+    let options = options(&new)?;
     let place = dir.join(&version);
     let _ = std::fs::remove_dir_all(&place);
     std::fs::rename(&new, &place)?;
     let _ = std::fs::remove_file(&part);
-    note("options", json!(["--autologin", "--pci", "--virtio"].iter().filter(|o| help.contains(&format!("[{o}"))).collect::<Vec<_>>()))?;
+    note("options", json!(options))?;
     note("version", json!(version))
+}
+
+/// Which of the options Anthem would like the engine in `dir` has.
+fn options(dir: &Path) -> Result<Vec<&'static str>> {
+    let help = std::process::Command::new(dir.join("anathema-core")).output().context("starting Anathema's engine")?;
+    let help = String::from_utf8_lossy(&[help.stdout, help.stderr].concat()).into_owned();
+    ensure!(help.contains("write-stick"), "this version of Anathema's engine is made differently: Anthem has to be updated for it");
+    Ok(["--autologin", "--pci", "--virtio"].into_iter().filter(|o| help.contains(&format!("[{o}"))).collect())
 }
 
 /// zstd frames one after another, as one stream.
@@ -572,7 +617,9 @@ fn unpack(mut r: impl Read, to: &Path) -> Result<usize> {
 
 /// Runs the engine and passes on what it says. Ok(None): it ended well; Ok(Some(event)): it stopped at a licence.
 fn drive(args: &[String], stdin: Option<&str>, id: &str, log: &Path, say: Say, seen: &mut dyn FnMut(&Value)) -> Result<Option<Value>> {
-    let dir = engine(state()["version"].as_str().context("the installer is not here yet")?);
+    // (Apple's licence is asked for before the long build: the released engine does that)
+    let name = engine_name().or_else(|| state()["version"].as_str().map(str::to_string));
+    let dir = engine(&name.context("the installer is not here yet")?);
     let tmp = sys().join("tmp");
     std::fs::create_dir_all(&tmp)?;
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
@@ -638,38 +685,57 @@ fn words(w: &[&str]) -> Vec<String> {
     w.iter().map(|s| s.to_string()).collect()
 }
 
-fn fetch(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
-    say(&json!({"kind": "line", "id": "fetch", "text": FROM_APPLE}));
-    let mut base = words(&["fetch", "--cache", "cache"]);
+fn fetch_words() -> Vec<String> {
+    let mut w = words(&["fetch", "--cache", "cache"]);
     // a copy of what Apple's servers have, made by Anathema's own tool; the engine checks every block of it
     if let Some(m) = test_setting("ANTHEM_RELEASE_MEDIA") {
-        base.extend(["--media".into(), m]);
+        w.extend(["--media".into(), m]);
     }
+    w
+}
+
+fn fetch(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+    say(&json!({"kind": "line", "id": "fetch", "text": FROM_APPLE}));
+    let base = fetch_words();
     let mut build = None;
     let mut seen = |e: &Value| {
         if e["event"] == "fetched" {
             build = e["build"].as_str().map(str::to_string);
         }
     };
-    let mut accepted = state()["licence"].as_str().map(str::to_string);
     loop {
+        let accepted = state()["licence"].as_str().map(str::to_string);
         let mut args = base.clone();
         if let Some(sha) = &accepted {
             args.extend(["--accept-license".into(), "--license-sha256".into(), sha.clone()]);
         }
         let Some(l) = drive(&args, None, "fetch", log, say, &mut seen)? else { break };
-        let (sha, text) = (l["sha256"].as_str().unwrap_or("").to_string(), l["text"].as_str().unwrap_or("").to_string());
-        ensure!(!sha.is_empty() && !text.is_empty() && accepted.as_ref() != Some(&sha), "Apple's licence could not be read");
-        let file = sys().join("licence-macos.txt");
-        std::fs::write(&file, &text)?;
-        let l = Licence { what: "Apple's software licence for macOS".into(), text, sha256: sha.clone(), file };
-        say(&json!({"kind": "licence", "id": "fetch", "what": l.what, "file": l.file, "sha256": l.sha256}));
-        ensure!(ask(&l), "{} was not accepted: macOS was not downloaded", l.what);
-        note("licence", json!(sha))?;
-        accepted = Some(sha);
+        agree(&l, say, ask)?;
     }
     if let Some(b) = build {
         note("macos", json!(b))?;
+    }
+    Ok(())
+}
+
+/// Apple's licence as the engine shows it, put to the user.
+fn agree(l: &Value, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+    let (sha, text) = (l["sha256"].as_str().unwrap_or("").to_string(), l["text"].as_str().unwrap_or("").to_string());
+    ensure!(!sha.is_empty() && !text.is_empty() && state()["licence"] != json!(sha), "Apple's licence could not be read");
+    let file = sys().join("licence-macos.txt");
+    std::fs::write(&file, &text)?;
+    let l = Licence { what: "Apple's software licence for macOS".into(), text, sha256: sha.clone(), file };
+    say(&json!({"kind": "licence", "id": "fetch", "what": l.what, "file": l.file, "sha256": l.sha256}));
+    ensure!(ask(&l), "{} was not accepted: macOS was not downloaded", l.what);
+    note("licence", json!(sha))
+}
+
+/// Asks about Apple's licence now, before anything long begins; an engine without a yes shows it and stops.
+fn apple_licence(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+    if state()["licence"].is_null() {
+        if let Some(l) = drive(&fetch_words(), None, "parts", log, say, &mut |_| ())? {
+            agree(&l, say, ask)?;
+        }
     }
     Ok(())
 }
@@ -679,6 +745,9 @@ const DEVICES: &str = "8086:29c0,8086:2918,8086:2922,8086:2930,1b36:000d,1b36:00
 
 /// Programs translated at the same time: two threads stay for the user.
 fn jobs() -> usize {
+    if let Some(n) = test_setting("ANTHEM_RELEASE_JOBS").and_then(|n| n.parse().ok()) {
+        return n;
+    }
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 32)
 }
 
@@ -691,7 +760,7 @@ fn minutes(s: &Step) -> u32 {
 fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
     let jobs = jobs();
     let mut args = words(&["build", "--cache", "cache", "--out", "out", "--assets"]);
-    args.push(engine(state()["version"].as_str().unwrap_or("")).join("assets").to_string_lossy().into_owned());
+    args.push(engine(&engine_name().context("the engine is not here yet")?).join("assets").to_string_lossy().into_owned());
     args.extend(words(&["--password-stdin", "--installed", "--aot", "all", "--aot-backend", "cranelift", "--jobs"]));
     args.extend([jobs.to_string(), "--size".into(), DISK_BYTES.to_string(), "--user".into(), account.user.clone()]);
     if !account.full_name.is_empty() {
@@ -729,6 +798,9 @@ fn write_disk(log: &Path, say: Say) -> Result<()> {
     std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o444))?;
     std::fs::rename(&new, sys().join("disk.img"))?;
     let _ = std::fs::remove_dir_all(sys().join("out"));
+    // (should the disk ever be taken away: what it was made from is gone too, so everything begins anew)
+    note("done", json!({}))?;
+    parts::tidy();
     Ok(())
 }
 

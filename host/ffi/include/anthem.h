@@ -45,6 +45,7 @@ char *anthem_setup_plan_json(const char *macos);
 char *anthem_setup_use_json(const char *macos, const char *what_json);
 char *anthem_setup_start_json(const char *macos, const char *kinds, const char *only); /* only NULL or "": every step not done */
 char *anthem_setup_release_json(const char *account_json); /* what Anathema's released installer makes; NULL or "": only the installer is fetched */
+char *anthem_setup_parts_json(const char *choice_json); /* {"build":true,"checkout":"/folder"}: Anathema's own parts built here; NULL or "": only asked. "missing": the programs that lack */
 char *anthem_setup_stop_json(const char *macos);
 char *anthem_setup_events_json(const char *macos, uint64_t from);
 char *anthem_setup_answer_json(const char *macos, const char *sha256, int agree);

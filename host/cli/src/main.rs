@@ -137,6 +137,11 @@ usage: anthem <command>
                                      for everything that happens, for a program; a licence is then answered on
                                      standard input with the line: AGREE <sha256 of its text>. --anyway: also where
                                      the disk has too little room
+  setup run macos=release parts=released|build [checkout=DIR] [sdk=DIR]
+                                     Anathema's own parts (translator, drivers, graphics): the released ones, or built
+                                     on this computer from its source text: the newest of Anathema's repository, or
+                                     DIR, which is only read. Takes much longer; programs that lack are named first.
+                                     sdk=: a macOS SDK you have, in place of a download. The choice is kept
   setup use [macos=BUILD] [installer=FILE] [kdk=FILE]
                                      files you have already, in place of the downloads: Apple's SharedSupport.dmg of
                                      that version, the image of its Kernel Debug Kit. They stay where they are

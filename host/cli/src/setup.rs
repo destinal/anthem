@@ -206,6 +206,11 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             } else {
                 &ask_in_terminal
             };
+            if macos.build == release::BUILD {
+                // (asked for by name in a terminal; the window has said it before it started the job)
+                let word = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
+                release::parts::choose_words(word("parts="), word("checkout="), word("sdk="))?;
+            }
             let ran = if macos.build == release::BUILD {
                 release::run(has(args, "--anyway"), only, &|| account(args, events), &say, ask, job)
             } else {
@@ -231,6 +236,6 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             setup::stop_job(runs.as_ref().unwrap_or(macos))?;
             Ok(0)
         }
-        Some(other) => bail!("setup, setup stop, setup run [STEP] [--until STEP] [kinds=desktop|headless|both] [--progress json], or setup use installer=FILE kdk=FILE, each with macos=BUILD (macos=release: what Anathema's released installer makes, with user=NAME [full_name=] [autologin=on]), not \"{other}\""),
+        Some(other) => bail!("setup, setup stop, setup run [STEP] [--until STEP] [kinds=desktop|headless|both] [--progress json], or setup use installer=FILE kdk=FILE, each with macos=BUILD (macos=release: what Anathema's released installer makes, with user=NAME [full_name=] [autologin=on] [parts=released|build] [checkout=DIR] [sdk=DIR]), not \"{other}\""),
     }
 }
