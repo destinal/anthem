@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Builds everything that runs in macOS' kernel, and the graphics.
+const SCRIPT: &str = "tools/release/parts.sh";
 const REPOSITORY: &str = "https://github.com/summythq/anathema";
 const DRIVERS: &str = "tools/m27/kext";
 /// Space the copy, the downloads and the builds take while they are there: 26 GB measured in Anathema's own build.
@@ -57,7 +59,7 @@ pub fn choose(build: bool, checkout: Option<&Path>, sdk: Option<&Path>) -> Resul
     let whole = |p: &Path| std::fs::canonicalize(p).with_context(|| format!("there is no folder {}", p.display()));
     let checkout = checkout.map(whole).transpose()?;
     if let Some(c) = &checkout {
-        ensure!(c.join("tools/release/parts.sh").is_file(), "{} is not a copy of Anathema's source text that its parts can be built from (it has no tools/release/parts.sh)", c.display());
+        ensure!(c.join(SCRIPT).is_file(), "{} is not a copy of Anathema's source text that its parts can be built from (it has no tools/release/parts.sh)", c.display());
         git(c, &["rev-parse", "HEAD"])?;
     }
     let sdk = sdk.map(whole).transpose()?;
@@ -94,6 +96,37 @@ pub fn check() -> Result<()> {
     let m = missing();
     ensure!(m.is_empty(), "Building Anathema's parts needs programs that this computer doesn't have yet: {}. Install them with your system's package manager, or use the released parts", m.join(", "));
     Ok(())
+}
+
+/// Whether the repository's newest state can be built here at all: asked before anything is downloaded for it (some
+/// kilobytes: the names of its files). A build that was begun goes on with the copy it has.
+pub fn source() -> Result<()> {
+    if checkout().is_some() || begun().is_some() {
+        return Ok(());
+    }
+    let look = home().join("source/look.git");
+    let r = published(&look, REPOSITORY);
+    let _ = std::fs::remove_dir_all(&look);
+    r
+}
+
+fn published(look: &Path, repository: &str) -> Result<()> {
+    if look.exists() {
+        std::fs::remove_dir_all(look)?;
+    }
+    std::fs::create_dir_all(look)?;
+    git(look, &["init", "--quiet", "--bare"])?;
+    git(look, &["fetch", "--quiet", "--depth", "1", "--filter=blob:none", repository, "HEAD"]).context("Anathema's source text can't be reached: is this computer connected to the internet?")?;
+    let has = git(look, &["ls-tree", "--name-only", "FETCH_HEAD", SCRIPT])?;
+    ensure!(has == SCRIPT, "The source text that Anathema has published so far ({}) can't be built on your computer yet: the program that builds all its parts is not in it. Use Anathema's released parts for now, or name a folder with a newer copy of Anathema", repository.trim_start_matches("https://"));
+    Ok(())
+}
+
+/// The commit our copy is at and where it came from, written when the copy is whole.
+fn begun() -> Option<(String, String)> {
+    let t = std::fs::read_to_string(home().join("source/copied")).ok()?;
+    let (commit, from) = t.trim_end().split_once(' ')?;
+    (from == checkout().map(|c| c.display().to_string()).as_deref().unwrap_or(REPOSITORY)).then(|| (commit.to_string(), from.to_string()))
 }
 
 fn git(at: &Path, args: &[&str]) -> Result<String> {
@@ -147,7 +180,11 @@ impl Build<'_> {
     /// Our own copy of the source text, at the commit the user's checkout is at (or the newest of the repository).
     fn copy(&self) -> Result<String> {
         let named = &self.named;
+        let copied = self.src.with_file_name("copied");
+        let at = std::fs::read_to_string(&copied).unwrap_or_default();
         let (from, commit) = match named {
+            // (a build that was begun is finished from the text it was begun with, whatever is published meanwhile)
+            None if at.trim_end().ends_with(&format!(" {REPOSITORY}")) => return Ok(at.split(' ').next().unwrap_or("").to_string()),
             Some(c) => (c.display().to_string(), git(c, &["rev-parse", "HEAD"])?),
             None => {
                 let o = Command::new("git").args(["ls-remote", REPOSITORY, "HEAD"]).output().context("starting git")?;
@@ -162,11 +199,18 @@ impl Build<'_> {
                 self.line(&format!("{n} changed files in {from} are not committed: they are left out, only what is committed is built"));
             }
         }
-        if git(&self.src, &["rev-parse", "HEAD"]).is_ok_and(|h| h == commit) && self.src.join(DRIVERS).join("build-all.sh").is_file() {
+        let whole = format!("{commit} {from}\n");
+        if at == whole {
             return Ok(commit);
         }
-        if self.src.exists() {
-            std::fs::remove_dir_all(&self.src)?;
+        // (half a copy, or another text: these builds refuse to go on in a folder that another version of them began)
+        for d in [self.src.clone(), self.work.join("nvk"), self.work.join("hasvk"), self.work.join("radv")] {
+            if d.exists() {
+                std::fs::remove_dir_all(&d)?;
+            }
+        }
+        if copied.exists() {
+            std::fs::remove_file(&copied)?;
         }
         self.line(&format!("Copying Anathema's source text {} from {from}", &commit[..9]));
         // (no hard links: the copy shares no file with the checkout)
@@ -183,7 +227,25 @@ impl Build<'_> {
             }
         }
         self.run(Command::new("git").arg("-C").arg(&self.src).args(["-c", "protocol.file.allow=always", "submodule", "update", "--init"]))?;
+        std::fs::write(&copied, whole)?;
         Ok(commit)
+    }
+
+    /// One part of the build in a folder of its own: made whole or not at all, and kept while the text is the same.
+    fn piece(&self, name: &str, of: &str, make: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
+        let (dir, whole) = (self.work.join(name), self.work.join(format!("{name}.whole")));
+        if dir.is_dir() && std::fs::read_to_string(&whole).is_ok_and(|w| w == of) {
+            return Ok(dir);
+        }
+        if whole.exists() {
+            std::fs::remove_file(&whole)?;
+        }
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        make(&dir)?;
+        std::fs::write(&whole, of)?;
+        Ok(dir)
     }
 }
 
@@ -230,29 +292,16 @@ pub(super) fn build(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Res
     b.run(aot.env("CARGO_TARGET_DIR", b.work.join("target-aot")))?;
 
     b.line("Building the translator's runtime");
-    let libcxx = b.work.join("libcxx");
-    if !libcxx.join("v1/__config_site").is_file() {
-        if libcxx.exists() {
-            std::fs::remove_dir_all(&libcxx)?;
-        }
-        b.run(b.cmd("bash").arg("tools/m27/aot/rt/sdkfree/fetch-libcxx.sh").arg(&libcxx))?;
-    }
+    let libcxx = b.piece("libcxx", &commit, |d| b.run(b.cmd("bash").arg("tools/m27/aot/rt/sdkfree/fetch-libcxx.sh").arg(d)))?;
     // (its script checks the objects and pins them; the engine refuses a runtime that is not pinned)
-    let rt = b.work.join("rt");
-    if rt.exists() {
-        std::fs::remove_dir_all(&rt)?;
-    }
-    b.run(b.cmd("bash").arg("tools/m27/rt-manifest.sh").arg(&rt).env("M27AOT_LIBCXX_INC", libcxx.join("v1")).env("CARGO_TARGET_DIR", b.work.join("target-rt")))?;
+    let rt = b.piece("rt", &commit, |d| {
+        b.run(b.cmd("bash").arg("tools/m27/rt-manifest.sh").arg(d).env("M27AOT_LIBCXX_INC", libcxx.join("v1")).env("CARGO_TARGET_DIR", b.work.join("target-rt")))
+    })?;
 
-    // built whole or not at all; a finished set of this very commit is used again
-    let parts = b.work.join("parts");
-    if std::fs::read_to_string(parts.join("commit")).unwrap_or_default().trim() != commit {
-        if parts.exists() {
-            std::fs::remove_dir_all(&parts)?;
-        }
+    let parts = b.piece("parts", &commit, |d| {
         b.line("Building the drivers and the graphics (this is the longest part)");
-        b.run(b.cmd("bash").arg("tools/release/parts.sh").arg(&parts))?;
-    }
+        b.run(b.cmd("bash").arg(SCRIPT).arg(d))
+    })?;
 
     let new = home().join("engine").join(format!("{name}.new"));
     if new.exists() {
@@ -356,6 +405,14 @@ mod tests {
         assert!(said.borrow().iter().any(|t| t.starts_with("1 changed files")), "{:?}", said.borrow());
         assert_eq!(std::fs::read_to_string(mine.join("text")).unwrap(), "not committed\n");
         assert!(before == (index("index"), index(&format!("modules/{DRIVERS}/index")), index("config")), "the checkout was written to");
+
+        // a whole copy is used again; one that was stopped on its way is not, however complete it looks
+        std::fs::write(b.src.join("text"), "half").unwrap();
+        assert_eq!(b.copy().unwrap(), commit);
+        assert_eq!(std::fs::read_to_string(b.src.join("text")).unwrap(), "half");
+        std::fs::remove_file(d.join("copied")).unwrap();
+        assert_eq!(b.copy().unwrap(), commit);
+        assert_eq!(std::fs::read_to_string(b.src.join("text")).unwrap(), "committed\n");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -364,5 +421,52 @@ mod tests {
         for (parts, checkout) in [(Some("released"), Some("/")), (Some("mine"), None), (Some("build"), Some("/no/such/folder")), (None, Some("/"))] {
             assert!(choose_words(parts, checkout, None).is_err(), "{parts:?} {checkout:?}");
         }
+    }
+
+    /// What is published without the script that builds everything is refused before anything else is fetched.
+    #[test]
+    fn what_cant_be_built_is_said_first() {
+        let d = std::env::temp_dir().join(format!("anthem-published-{}", std::process::id()));
+        let theirs = d.join("theirs");
+        std::fs::create_dir_all(theirs.join("tools/release")).unwrap();
+        at(&theirs, &["init", "-q"]);
+        std::fs::write(theirs.join("tools/release/other.sh"), "x\n").unwrap();
+        at(&theirs, &["add", "."]);
+        at(&theirs, &["commit", "-qm", "one"]);
+        let url = format!("file://{}", theirs.display());
+        let why = published(&d.join("look"), &url).unwrap_err().to_string();
+        assert!(why.contains("can't be built on your computer yet"), "{why}");
+        std::fs::write(theirs.join(SCRIPT), "x\n").unwrap();
+        at(&theirs, &["add", "."]);
+        at(&theirs, &["commit", "-qm", "two"]);
+        published(&d.join("look"), &url).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A finished part is made once; one that was stopped, or of another text, is made anew from nothing.
+    #[test]
+    fn a_part_is_whole_or_made_anew() {
+        let d = std::env::temp_dir().join(format!("anthem-piece-{}", std::process::id()));
+        let b = Build { log: &d.join("log"), say: &|_| (), named: None, src: d.join("anathema"), work: d.join("work") };
+        std::fs::create_dir_all(&b.work).unwrap();
+        let n = std::cell::Cell::new(0);
+        let make = |of: &str, stop: bool| {
+            b.piece("rt", of, |p| {
+                n.set(n.get() + 1);
+                assert!(!p.exists(), "begun on top of a half-made one");
+                std::fs::create_dir(p)?;
+                std::fs::write(p.join("half"), "")?;
+                ensure!(!stop, "stopped");
+                Ok(())
+            })
+        };
+        make("one", true).unwrap_err();
+        make("one", false).unwrap();
+        make("one", false).unwrap();
+        assert_eq!(n.get(), 2);
+        make("two", true).unwrap_err();
+        make("one", false).unwrap();
+        assert_eq!(n.get(), 4);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

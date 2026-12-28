@@ -459,8 +459,8 @@ fn arguments(
     // machine's own copy of it, written, for a system that runs from the stick and keeps its changes there)
     if m.own_boot() {
         // (started from after the disk: an empty disk falls through to it)
-        if let Some(i) = m.meta["installer"].as_str().filter(|i| on("installer") && Path::new(i).is_file()) {
-            add(&["-drive", &format!("file={},format=raw,if=none,id=stick,snapshot=on", commas(i))]);
+        if let Some(i) = m.meta["installer"].as_str().filter(|_| on("installer")).and_then(|i| installer_at(i, crate::release::installer_image())) {
+            add(&["-drive", &format!("file={},format=raw,if=none,id=stick,snapshot=on", commas(&i.to_string_lossy()))]);
             add(&["-device", "usb-storage,bus=xhci.0,port=1,drive=stick,bootindex=1"]);
         }
     } else if on("stick_writable") {
@@ -571,9 +571,24 @@ fn arguments(
     Ok((a, virtiofsd, vnc))
 }
 
+/// The installer a machine was made with, or the one that is here now: a newer version or a moved work folder must not leave
+/// an empty disk without anything to install it from.
+fn installer_at(made_with: &str, now: Option<PathBuf>) -> Option<PathBuf> {
+    Some(PathBuf::from(made_with)).filter(|p| p.is_file()).or(now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_disk_always_has_its_installer() {
+        let here = std::env::current_exe().unwrap();
+        let newer = PathBuf::from("/newer/installer.img");
+        assert_eq!(installer_at(here.to_str().unwrap(), Some(newer.clone())), Some(here));
+        assert_eq!(installer_at("/an/older/version/installer.img", Some(newer.clone())), Some(newer));
+        assert_eq!(installer_at("/gone", None), None);
+    }
 
     #[test]
     fn an_iommu_goes_with_no_virtio_device() {

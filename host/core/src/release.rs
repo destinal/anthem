@@ -259,6 +259,9 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         bail!("a set-up of {} is running: one at a time", other.label());
     }
     if disk().is_some() {
+        // (a run that was stopped right after the disk had its name left these)
+        let _ = std::fs::remove_dir_all(sys().join("out"));
+        parts::tidy();
         say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": BUILD}));
         return Ok(());
     }
@@ -276,6 +279,18 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         note("full_name", json!(account.full_name))?;
     }
     let steps = steps();
+    if parts::building() && !done("parts") && only.is_none_or(|o| o == "parts") {
+        // (before the first download: the installer is of no use to who wants to build and can't)
+        if let Err(why) = parts::source() {
+            let s = steps.iter().position(|s| s.id == "parts").unwrap_or(0);
+            let step = |state: &str| json!({"kind": "step", "id": "parts", "title": steps[s].title, "about": steps[s].about, "minutes": steps[s].minutes, "n": s + 1, "of": steps.len(), "state": state});
+            say(&step("start"));
+            let mut e = step("failed");
+            e["error"] = json!(format!("{why:#}"));
+            say(&e);
+            return Err(why);
+        }
+    }
     for (n, s) in steps.iter().enumerate().filter(|(_, s)| only.is_none_or(|o| o == s.id)) {
         let event = |state: &str| json!({"kind": "step", "id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s), "n": n + 1, "of": steps.len(), "state": state});
         if done(s.id) {
