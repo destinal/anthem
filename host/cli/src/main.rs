@@ -121,32 +121,22 @@ usage: anthem <command>
                                      kernel panicked. One line says how it ended. Exit status 0: reached; 1: not
                                      within the time; 2: it cannot come any more (the machine went off or panicked
                                      while adb was waited for, went off while a panic was); 3: an error
-  setup [macos=BUILD] [--json]       the steps from nothing to a system disk machines are made from, and how far
-                                     they are: Anathema fetched and built, Apple's macOS installer, Kernel
-                                     Debug Kit and kernel headers downloaded (each after you have read and accepted
-                                     Apple's licence yourself), the system unpacked, its programs recompiled to
-                                     x86-64 (the long step, about an hour on 20 threads), installed into a folder,
-                                     and a disk made. Every version is set up for itself, beside the others: in
-                                     <work>/system for 26C5056a, in <work>/macos/BUILD for the rest. It says how much
-                                     disk space it needs, about 140 GB at least from nothing
-  setup run [STEP] [--until STEP] [macos=BUILD] [kinds=desktop|headless|both] [--progress json] [--anyway]
-                                     runs the steps that are not done, in order (--until: up to and with that one);
-                                     STEP: that one alone, again. A step that failed or was interrupted is run again
-                                     from its start; most go on where they stopped (a download, the recompiling).
-                                     kinds: which system disks the last step makes. --progress json: a line of JSON
-                                     for everything that happens, for a program; a licence is then answered on
-                                     standard input with the line: AGREE <sha256 of its text>. --anyway: also where
-                                     the disk has too little room
-  setup run macos=release parts=released|build [checkout=DIR] [sdk=DIR]
-      [source=URL] [commit=HASH] [drivers=URL]  build from another source text than the published one's newest (kept;
-                                              give one empty to go back)
+  setup [--json]                     the steps from nothing to a system disk machines are made from, and how far they
+                                     are: Anathema's published installer fetched and its signature checked, macOS
+                                     downloaded from Apple (after you have read and accepted Apple's licence
+                                     yourself), put together here, and the disk made. It says how much disk space it needs
+  setup run [STEP] [user=NAME] [full_name=NAME] [autologin=on] [--progress json] [--anyway]
+                                     runs the steps that are not done, in order; STEP: that one alone. The account of
+                                     the new system is asked for where it is not given, its password always. A run that
+                                     was stopped goes on where it was. --progress json: a line of JSON for everything
+                                     that happens, for a program; a licence is then answered on standard input with the
+                                     line: AGREE <sha256 of its text>. --anyway: also where the disk has too little room
+  setup run parts=released|build [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL]
                                      Anathema's own parts (translator, drivers, graphics): the released ones, or built
-                                     on this computer from its source text: the newest of Anathema's repository, or
-                                     DIR, which is only read. Takes much longer; programs that lack are named first.
-                                     sdk=: a macOS SDK you have, in place of a download. The choice is kept
-  setup use [macos=BUILD] [installer=FILE] [kdk=FILE]
-                                     files you have already, in place of the downloads: Apple's SharedSupport.dmg of
-                                     that version, the image of its Kernel Debug Kit. They stay where they are
+                                     on this computer from its source text: that of Anathema's repository, of another one
+                                     (source=, commit=, drivers=: kept; one given empty goes back), or DIR, which is only
+                                     read. Takes much longer; programs that lack are named first. sdk=: a macOS SDK you
+                                     have, in place of a download. The choice is kept
   setup stop                         ends a set-up the window started, with the step it is at
   engine [macos=BUILD] [--json]      the Anathema checkout that builds a version's sticks: where it is, what it can
                                      build, what is missing. Exits 0 when it is ready
@@ -241,8 +231,8 @@ fn of_setup(kind: &str, macos: Option<&str>) -> Result<(PathBuf, PathBuf)> {
     let (v, image) = found.ok_or_else(|| {
         let build = &among[0].build;
         anyhow!(
-            "there is no system disk \"{kind}\" of {} yet: anthem setup macos={build} says how far set-up is (anthem setup run macos={build} kinds={kind} makes it)",
-            among[0].label()
+            "there is no system disk \"{kind}\"{} here. anthem setup run makes one of the newest macOS that Anathema supports",
+            if build == anthem_core::release::BUILD { String::new() } else { format!(" of {}", among[0].label()) }
         )
     })?;
     println!("{}", v.label());
@@ -555,7 +545,7 @@ fn main() {
             "push" => files::push(&machine(&args)?, &args[2.min(args.len())..])?,
             "pull" => files::pull(&machine(&args)?, &args[2.min(args.len())..])?,
             "wait" => return Ok(wait::run(&args)),
-            "setup" => return setup::run(&args, &pairs),
+            "setup" => return setup::run(&args),
             "doctor" => return engine::doctor(&args),
             "versions" => return engine::versions(&args),
             "engine" => return engine::engine(&args, &pairs),

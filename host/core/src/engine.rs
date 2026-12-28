@@ -108,7 +108,7 @@ fn exported(config: &str, key: &str, work: &Path) -> Option<PathBuf> {
 /// Changes what is written down. `changes`: {"checkout": PATH, "kdk": PATH, "sdk": PATH}, and
 /// "work": a folder Anathema's pipeline has worked in, from which the KDK and the SDK are taken
 /// where they are there. Each is checked before anything is written. "macos": the version it is the
-/// engine of; without it, the one the checkout itself is for, else the usual one (versions::default).
+/// engine of; without it, the one the checkout itself is for, else versions::engine_default.
 pub fn set(changes: &Value) -> Result<Version> {
     let Some(changes) = changes.as_object() else { bail!("the engine is set with KEY=PATH: checkout, work, kdk, sdk") };
     if changes.keys().all(|k| k == "macos") {
@@ -129,7 +129,8 @@ pub fn set(changes: &Value) -> Result<Version> {
             }
             Version::of(&build)
         }
-        (None, named) => Version::named_or_default(named)?,
+        (None, Some(n)) => Version::named(n)?,
+        (None, None) => versions::engine_default(),
     };
     let mut e = load(&version).unwrap_or(Engine { checkout: PathBuf::new(), kdk: PathBuf::new(), sdk: PathBuf::new() });
     let kit = match &checkout {

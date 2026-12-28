@@ -442,11 +442,11 @@ pub fn gather() -> Facts {
                 format!("{} ({}){node}", c.kind, c.icd.display())
             })
             .map_err(|e| e.to_string()),
-        versions: crate::versions::list()
+        versions: [crate::release::version()]
             .iter()
             .map(|v| {
-                let (ready, needs_gb) = crate::setup::need(v);
-                VersionFact { label: v.label(), ready, begun: v.begun(), needs_gb }
+                let p = crate::release::plan();
+                VersionFact { label: v.label(), ready: p["ready"] == true, begun: v.begun(), needs_gb: p["needs_gb"].as_u64().unwrap_or(0) }
             })
             .collect(),
     }

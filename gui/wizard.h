@@ -631,9 +631,8 @@ public:
     }
 
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
-    // "engine fetch|own", "checkout FOLDER", "work FOLDER", "installer download|own", "dmg FILE", "kdk FILE", "kinds KIND",
     // "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
-    // "macos BUILD", "hand", "auto", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
+    // "hand", "auto", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
     void play(const QString &what, const QString &arg)
     {
         if (what == "begin")
@@ -662,30 +661,6 @@ public:
             back->click();
         else if (what == "check")
             checkHost();
-        else if (what == "macos") {
-            for (QRadioButton *b : std::as_const(versionButtons))
-                if (b->property("build").toString() == arg)
-                    b->click();
-        }
-        else if (what == "engine")
-            (arg == "own" ? engineOwn : engineFetch)->click();
-        else if (what == "checkout") {
-            checkoutEdit->setText(arg);
-            setEngine();
-        } else if (what == "work") {
-            workEdit->setText(arg);
-            setEngine();
-        } else if (what == "installer")
-            (arg == "own" ? dmgOwn : dmgFetch)->click();
-        else if (what == "dmg") {
-            dmgEdit->setText(arg);
-            useInstaller();
-        } else if (what == "kdk") {
-            kdkOwn->setChecked(true);
-            kdkEdit->setText(arg);
-            useFile(QStringLiteral("kdk"), arg, &kdkUsed);
-        } else if (what == "kinds")
-            kinds->setCurrentIndex(qMax(0, kinds->findData(arg)));
         else if (what == "start")
             start();
         else if (what == "stop")
@@ -742,76 +717,6 @@ private:
         return b;
     }
 
-    // ---- which macOS
-
-    QByteArray mac() const { return macos.toUtf8(); }
-
-    // Set-up of another version from now on: everything shown is that one's. Not while a job runs here: its
-    // steps are what there is to see then.
-    void choose(const QString &build)
-    {
-        if (build == macos || running || starting)
-            return;
-        macos = build;
-        plan = whole = QJsonObject();
-        engine = QJsonObject();
-        for (QLineEdit *e : {checkoutEdit, workEdit, dmgEdit, kdkEdit}) {
-            e->clear();
-            e->setModified(false);
-        }
-        engineFetch->setChecked(true);
-        dmgFetch->setChecked(true);
-        engineError.clear();
-        fileErrors.clear();
-        dmgUsed.clear();
-        kdkUsed.clear();
-        kdkOwn->setChecked(false);
-        startError.clear();
-        madeId.clear();
-        madeName.clear();
-        firstNote->hide();
-        nameEdit->clear();
-        forget();
-        job = Job();
-        askPlan();
-        askEngine();
-        poll();
-        draw();
-    }
-
-    // The versions there are, each with a sentence for whoever has to choose; made again when they are others
-    void drawVersions()
-    {
-        const shell::Look l = shell::look();
-        const QJsonArray all = plan["versions"].toArray();
-        // (not while the plan is asked anew: a button just clicked stays until the click is over)
-        if (!plan.isEmpty() && all != shownVersions) {
-            shownVersions = all;
-            clearLayout(versionsBox);
-            versionButtons.clear();
-            for (const auto &x : all) {
-                const QJsonObject v = x.toObject();
-                const QString build = v["build"].toString();
-                auto *b = new QRadioButton(v["label"].toString());
-                b->setProperty("build", build);
-                connect(b, &QRadioButton::clicked, this, [this, build] { choose(build); });
-                versionsBox->addWidget(b);
-                versionsBox->addWidget(under(v["about"].toString() + (v["ready"].toBool() ? tr(" Set up already.") : v["begun"].toBool() ? tr(" Its set-up is begun.") : QString())));
-                const QString but = !v["tested"].toBool() ? tr("Nobody has started it with Anthem yet: it may not work.") : v["ready"].toBool() ? QString() : v["unfinished"].toString();
-                if (!but.isEmpty()) {
-                    QLabel *w = wrapped(but, l.waitText);
-                    w->setContentsMargins(26, 0, 0, 0);
-                    versionsBox->addWidget(w);
-                }
-                versionButtons << b;
-            }
-        }
-        for (QRadioButton *b : std::as_const(versionButtons)) {
-            b->setChecked(b->property("build").toString() == macos);
-            b->setEnabled(!running && !starting);
-        }
-    }
-
     // ---- what the library knows: the plan, the job's events
 
     void askPlan()
@@ -820,20 +725,10 @@ private:
         if (planBusy)
             return;
         planBusy = true;
-        const QByteArray m = mac();
-        async(this, [m] { return take(anthem_setup_plan_json(m.constData())); }, [this, m](const QJsonObject &r) {
+        async(this, [] { return take(anthem_setup_plan_json()); }, [this](const QJsonObject &r) {
             planBusy = false;
-            if (m != mac())
-                return askPlan();       // (another version was chosen since)
             if (!r["ok"].toBool())
                 return;
-            if (macos.isEmpty()) {
-                // the first look: the version whose set-up runs, else the usual one
-                const QString runs = r["running_macos"].toString();
-                macos = r["macos"].toObject()["build"].toString();
-                if (!runs.isEmpty() && runs != macos)
-                    return choose(runs);
-            }
             const bool other = r != whole;
             takePlan(r);
             // the build ended well while it was watched, and there is a system: on to the first machine
@@ -856,8 +751,7 @@ private:
             return;
         pollBusy = true;
         const quint64 asked = from, reading = readings;
-        const QByteArray m = mac();
-        async(this, [asked, m] { return take(anthem_setup_events_json(m.constData(), asked)); }, [this, asked, reading](const QJsonObject &r) {
+        async(this, [asked] { return take(anthem_setup_events_json(asked)); }, [this, asked, reading](const QJsonObject &r) {
             pollBusy = false;
             // (asked of a job that is read anew since: its answer is of what is forgotten)
             if (!r["ok"].toBool() || reading != readings)
@@ -1126,10 +1020,8 @@ private:
         pages->setCurrentIndex(i);
         if (i == 0 && !hostAsked)
             checkHost();
-        else if (i == 1) {
-            askEngine();
+        else if (i == 1)
             askParts();
-        }
         else if (i >= 2 && job.ended)
             sawEnd();
         if (i == 3)
@@ -1229,7 +1121,7 @@ private:
             bool good = true;
             if (wantsAccount())
                 accountWrong(&good);
-            next->setEnabled(!haveBusy && good && !(wantsAccount() && partsStop()));
+            next->setEnabled(good && !(wantsAccount() && partsStop()));
         } else if (at == 2) {
             const bool busy = running || !job.licence.isEmpty();
             if (busy) {
@@ -1262,8 +1154,6 @@ private:
                     if (selectMachine)
                         selectMachine(madeId);
                 });
-            if (plan["versions"].toArray().size() > 1)
-                extra(tr("Another macOS…"), [this] { goTo(1); });
         }
     }
 
@@ -1407,98 +1297,7 @@ private:
         v->setContentsMargins(24, 18, 24, 18);
         v->setSpacing(12);
         v->addWidget(buildRelease());
-        // which macOS: every version is set up for itself, beside the others
-        versionsTitle = heading(tr("Which macOS?"));
-        v->addWidget(versionsTitle);
-        auto *m = card();
-        versionsCard = m;
-        auto *mv = new QVBoxLayout(m);
-        mv->setContentsMargins(18, 14, 18, 14);
-        mv->setSpacing(6);
-        versionsBox = new QVBoxLayout;
-        versionsBox->setSpacing(6);
-        mv->addLayout(versionsBox);
-        v->addWidget(m);
-
-        moreVersions = new QPushButton(tr("Other ways to set up macOS…"));
-        moreVersions->setProperty("shell", "plain");
-        connect(moreVersions, &QPushButton::clicked, this, [this] { allVersions = true; drawHave(); });
-        v->addWidget(moreVersions, 0, Qt::AlignLeft);
-
-        // what follows is for the versions that are built from an Anathema checkout
-        auto *whole = v;
-        fromCheckout = new QWidget;
-        v = new QVBoxLayout(fromCheckout);
-        v->setContentsMargins(0, 6, 0, 0);
-        v->setSpacing(12);
-        v->addWidget(heading(tr("What do you have already?")));
-        v->addWidget(wrapped(tr("Point at what you have; leave the rest as it is.")));
-
-        // the engine: Anathema
-        auto *e = card();
-        auto *ev = new QVBoxLayout(e);
-        ev->setContentsMargins(18, 14, 18, 14);
-        ev->setSpacing(6);
-        ev->addWidget(heading(tr("Anathema"), 1.1));
-        engineFetch = new QRadioButton(tr("Anthem fetches Anathema"));
-        ev->addWidget(engineFetch);
-        engineFetchNote = under(QString());
-        ev->addWidget(engineFetchNote);
-        engineOwn = new QRadioButton(tr("I have an Anathema checkout"));
-        ev->addWidget(engineOwn);
-        checkoutRow = picker(&checkoutEdit, tr("Anathema checkout"), true, QString(), [this] { setEngine(); });
-        ev->addWidget(checkoutRow);
-        workNote = under(tr("Its pipeline's work folder (optional: its Kernel Debug Kit and kernel headers are used):"));
-        ev->addWidget(workNote);
-        workRow = picker(&workEdit, tr("The pipeline's work folder"), true, QString(), [this] { setEngine(); });
-        ev->addWidget(workRow);
-        engineFound = wrapped();
-        engineFound->setContentsMargins(26, 4, 0, 0);
-        ev->addWidget(engineFound);
-        engineWrong = wrapped();
-        ev->addWidget(engineWrong);
-        auto *eg = new QButtonGroup(e);
-        eg->addButton(engineFetch);
-        eg->addButton(engineOwn);
-        connect(eg, &QButtonGroup::buttonClicked, this, [this] { drawHave(); });
-        v->addWidget(e);
-
-        // Apple's installer image
-        auto *d = card();
-        auto *dv = new QVBoxLayout(d);
-        dv->setContentsMargins(18, 14, 18, 14);
-        dv->setSpacing(6);
-        dmgTitle = heading(tr("Apple's installer"), 1.1);
-        dv->addWidget(dmgTitle);
-        dmgFetch = new QRadioButton(tr("Download it from Apple"));
-        dv->addWidget(dmgFetch);
-        dmgOwn = new QRadioButton(tr("I have Apple's SharedSupport.dmg for it"));
-        dv->addWidget(dmgOwn);
-        dmgRow = picker(&dmgEdit, tr("Apple's installer image"), false, tr("Apple's installer image (SharedSupport.dmg *.dmg);;All files (*)"), [this] { useInstaller(); });
-        dv->addWidget(dmgRow);
-        dmgFound = wrapped();
-        dmgFound->setContentsMargins(26, 4, 0, 0);
-        dv->addWidget(dmgFound);
-        kdkOwn = new QCheckBox(tr("I have its Kernel Debug Kit"));
-        dv->addSpacing(4);
-        dv->addWidget(kdkOwn);
-        kdkRow = picker(&kdkEdit, tr("The Kernel Debug Kit's image"), false, tr("Kernel Debug Kit (*.dmg);;All files (*)"),
-                        [this] { useFile(QStringLiteral("kdk"), kdkEdit->text().trimmed(), &kdkUsed); });
-        dv->addWidget(kdkRow);
-        kdkFound = wrapped();
-        kdkFound->setContentsMargins(26, 4, 0, 0);
-        dv->addWidget(kdkFound);
-        connect(kdkOwn, &QCheckBox::clicked, this, [this] { drawHave(); });
-        dmgWrong = wrapped();
-        dv->addWidget(dmgWrong);
-        auto *dg = new QButtonGroup(d);
-        dg->addButton(dmgFetch);
-        dg->addButton(dmgOwn);
-        dmgFetch->setChecked(true);
-        connect(dg, &QButtonGroup::buttonClicked, this, [this] { drawHave(); });
-        v->addWidget(d);
-        whole->addWidget(fromCheckout);
-        whole->addStretch(1);
+        v->addStretch(1);
         return w;
     }
 
@@ -1526,6 +1325,9 @@ private:
         hg->addButton(handInstall);
         // (where everything comes from, in the words of the plan)
         hv->addSpacing(6);
+        leftBehind = wrapped();
+        tint(leftBehind, "info");
+        v->addWidget(leftBehind);
         releaseFrom = wrapped(QString(), shell::look().soft);
         hv->addWidget(releaseFrom);
         connect(hg, &QButtonGroup::buttonClicked, this, [this] {
@@ -1749,13 +1551,12 @@ private:
     // the parts are to be built here, and something stands against it
     bool partsStop() const { return partsBusy || (partsBuild->isChecked() && ((partsOffer != QLatin1String("ready") && partsEdit->text().trimmed().isEmpty()) || !partsError.isEmpty() || !parts["missing"].toArray().isEmpty())); }
 
-    bool isRelease() const { return macos == QLatin1String("release"); }
-    bool byHand() const { return isRelease() && handInstall->isChecked(); }
+    bool byHand() const { return handInstall->isChecked(); }
 
     // the account is still needed: macOS is not put together yet
     bool wantsAccount() const
     {
-        if (!isRelease() || byHand())
+        if (byHand())
             return false;
         for (const auto &s : plan["steps"].toArray())
             if (s.toObject()["id"].toString() == "make")
@@ -1787,9 +1588,9 @@ private:
 
     void drawRelease()
     {
-        const bool release = isRelease();
-        releaseBox->setVisible(release);
-        fromCheckout->setVisible(!release);
+        // (what an earlier Anthem left unfinished: said, and nothing of it is touched)
+        leftBehind->setText(plan["left_behind"].toString());
+        leftBehind->setVisible(!leftBehind->text().isEmpty());
         autoInstall->setEnabled(!running && !starting);
         handInstall->setEnabled(!running && !starting);
         accountCard->setVisible(wantsAccount());
@@ -1802,134 +1603,12 @@ private:
         const QString apple = plan["from_apple"].toString();
         releaseFrom->setText(apple + QLatin1Char('\n') + plan["from_anathema"].toString());
         releaseFrom->setVisible(!apple.isEmpty());
-        const bool versions = allVersions || !release;
-        versionsTitle->setVisible(versions);
-        versionsCard->setVisible(versions);
-        moreVersions->setVisible(!versions);
         drawAccount();
-    }
-
-    void askEngine()
-    {
-        const QByteArray m = mac();
-        async(this, [m] { return take(anthem_engine_json(m.constData())); }, [this, m](const QJsonObject &r) {
-            if (!r["ok"].toBool() || m != mac())
-                return;
-            const bool first = engine.isEmpty();
-            engine = r;
-            // (as it is set: an engine there is cannot be taken away here, only named anew)
-            if (first || engine["set"].toBool()) {
-                (engine["set"].toBool() ? engineOwn : engineFetch)->setChecked(true);
-                if (engine["set"].toBool() && !checkoutEdit->isModified())
-                    checkoutEdit->setText(engine["checkout"].toString());
-            }
-            drawHave();
-        });
-    }
-
-    // The checkout (and its work folder) written down as the engine: what the library makes of it is said under them
-    void setEngine()
-    {
-        QJsonObject changes;
-        if (!checkoutEdit->text().trimmed().isEmpty())
-            changes["checkout"] = checkoutEdit->text().trimmed();
-        if (!workEdit->text().trimmed().isEmpty())
-            changes["work"] = workEdit->text().trimmed();
-        if (changes.isEmpty())
-            return;
-        changes["macos"] = macos;
-        const QByteArray j = QJsonDocument(changes).toJson(QJsonDocument::Compact);
-        haveBusy = true;
-        foot();
-        async(this, [j] { return take(anthem_engine_set_json(j.constData())); }, [this](const QJsonObject &r) {
-            haveBusy = false;
-            engineError = r["ok"].toBool() ? QString() : r["error"].toString();
-            if (r["ok"].toBool())
-                engine = r;
-            askPlan();
-            drawHave();
-            foot();
-        });
-    }
-
-    void useInstaller() { useFile(QStringLiteral("installer"), dmgEdit->text().trimmed(), &dmgUsed); }
-
-    // A file the user has, in place of the download of it: what it is, as the library names it
-    void useFile(const QString &what, const QString &file, QString *used)
-    {
-        if (file.isEmpty())
-            return;
-        const QByteArray j = QJsonDocument(QJsonObject{{what, file}}).toJson(QJsonDocument::Compact);
-        haveBusy = true;
-        foot();
-        const QByteArray m = mac();
-        async(this, [j, m] { return take(anthem_setup_use_json(m.constData(), j.constData())); }, [this, what, file, used](const QJsonObject &r) {
-            haveBusy = false;
-            r["ok"].toBool() ? void(fileErrors.remove(what)) : void(fileErrors[what] = r["error"].toString());
-            if (r["ok"].toBool()) {
-                *used = file;
-                takePlan(r);
-            }
-            drawHave();
-            foot();
-        });
     }
 
     void drawHave()
     {
-        drawVersions();
         drawRelease();
-        const QJsonObject version = plan["macos"].toObject();
-        if (!version.isEmpty()) {
-            dmgTitle->setText(tr("Apple's installer for %1").arg(version["name"].toString()));
-            dmgFetch->setText(tr("Download it from Apple (%1 GB)").arg(version["installer_gb"].toString()));
-            dmgOwn->setText(tr("I have Apple's SharedSupport.dmg for %1 (%2)").arg(version["version"].toString(), macos));
-        }
-        const bool set = engine["set"].toBool(), own = engineOwn->isChecked();
-        // (the library has no way to take a named engine away again: Anthem's own folder is then not used)
-        engineFetch->setEnabled(!set);
-        engineFetchNote->setText(set ? tr("A checkout is named already; another can be named below.") : QString());
-        engineFetchNote->setVisible(set);
-        for (QWidget *x : {checkoutRow, static_cast<QWidget *>(workNote), workRow})
-            x->setVisible(own);
-        QStringList found;
-        if (set) {
-            QString where = shortPath(engine["checkout"].toString());
-            if (!engine["commit"].toString().isEmpty())
-                where += engine["branch"].toString().isEmpty() ? tr(" (commit %1)").arg(engine["commit"].toString())
-                                                               : tr(" (commit %1 on %2)").arg(engine["commit"].toString(), engine["branch"].toString());
-            found << tr("Anathema: %1").arg(where);
-            if (!engine["kdk"].toString().isEmpty())
-                found << tr("Kernel Debug Kit: %1").arg(shortPath(engine["kdk"].toString()));
-            if (!engine["sdk"].toString().isEmpty())
-                found << tr("Kernel headers: %1").arg(shortPath(engine["sdk"].toString()));
-            for (const auto &m : engine["missing"].toArray())
-                found << tr("Missing: %1").arg(m.toString());
-        }
-        engineFound->setText(found.join('\n'));
-        engineFound->setVisible(own && !found.isEmpty());
-        engineWrong->setText(engineError);
-        engineWrong->setVisible(own && !engineError.isEmpty());
-        tint(engineWrong, "stop");
-
-        dmgRow->setVisible(dmgOwn->isChecked());
-        bool here = false;
-        for (const auto &s : plan["steps"].toArray())
-            here = here || (s.toObject()["id"].toString() == "installer" && s.toObject()["state"].toString() == "done");
-        dmgFound->setText(!dmgUsed.isEmpty() ? tr("Used: %1").arg(shortPath(dmgUsed)) : here ? tr("It is here already.") : QString());
-        dmgFound->setVisible(!dmgFound->text().isEmpty());
-        // (asked only while the kit is still to come)
-        bool kdkHere = false;
-        for (const auto &s : plan["steps"].toArray())
-            kdkHere = kdkHere || (s.toObject()["id"].toString() == "kdk" && s.toObject()["state"].toString() == "done");
-        kdkOwn->setText(version.isEmpty() ? tr("I have its Kernel Debug Kit") : tr("I have Apple's Kernel Debug Kit %1").arg(version["kdk"].toString()));
-        kdkOwn->setVisible(!kdkHere);
-        kdkRow->setVisible(!kdkHere && kdkOwn->isChecked());
-        kdkFound->setText(tr("Used: %1").arg(shortPath(kdkUsed)));
-        kdkFound->setVisible(!kdkHere && !kdkUsed.isEmpty());
-        dmgWrong->setText(fileErrors.values().join('\n'));
-        dmgWrong->setVisible(!fileErrors.isEmpty());
-        tint(dmgWrong, "stop");
     }
 
     // ---- step 3: the build
@@ -1996,18 +1675,6 @@ private:
         nv->addWidget(statusLine);
         nowNote = wrapped();
         nv->addWidget(nowNote);
-        kindsRow = new QWidget;
-        auto *kr = new QHBoxLayout(kindsRow);
-        kr->setContentsMargins(0, 4, 0, 0);
-        kr->addWidget(new QLabel(tr("The system disk made at the end:")));
-        kinds = new QComboBox;
-        kinds->addItem(tr("with the macOS desktop"), QStringLiteral("desktop"));
-        kinds->addItem(tr("without a desktop (headless)"), QStringLiteral("headless"));
-        kinds->addItem(tr("one of each"), QStringLiteral("both"));
-        kinds->setAccessibleName(tr("The system disk made at the end"));
-        kr->addWidget(kinds);
-        kr->addStretch(1);
-        nv->addWidget(kindsRow);
         right->addWidget(nowCard);
 
         // a licence to read and to accept, or not: the job waits
@@ -2293,7 +1960,6 @@ private:
             noteLevel = level;
             tint(nowNote, level);
         }
-        kindsRow->setVisible(!plan.isEmpty() && !isRelease() && !running && !starting && !failed() && !plan["ready"].toBool());
     }
 
     // ---- the licence a step asks for
@@ -2360,8 +2026,7 @@ private:
         answer = sha;
         answerError.clear();
         licenceFollows();
-        const QByteArray m = mac();
-        async(this, [m, s, agree] { return take(anthem_setup_answer_json(m.constData(), s.constData(), agree ? 1 : 0)); }, [this](const QJsonObject &r) {
+        async(this, [s, agree] { return take(anthem_setup_answer_json(s.constData(), agree ? 1 : 0)); }, [this](const QJsonObject &r) {
             if (!r["ok"].toBool()) {
                 answer.clear();
                 answerError = r["error"].toString();
@@ -2388,13 +2053,10 @@ private:
         starting = true;
         startError.clear();
         draw();
-        const QByteArray k = kinds->currentData().toString().toUtf8();
-        const QByteArray m = mac();
         QByteArray account;
-        if (isRelease() && !byHand())
+        if (!byHand())
             account = QJsonDocument(QJsonObject{{"user", userEdit->text()}, {"full_name", fullEdit->text().trimmed()}, {"password", passEdit->text()}, {"autologin", autologin->isChecked()}}).toJson(QJsonDocument::Compact);
-        const bool release = isRelease();
-        async(this, [m, k, account, release] { return take(release ? anthem_setup_release_json(account.constData()) : anthem_setup_start_json(m.constData(), k.constData(), "")); }, [this](const QJsonObject &r) {
+        async(this, [account] { return take(anthem_setup_release_json(account.constData())); }, [this](const QJsonObject &r) {
             starting = false;
             if (!r["ok"].toBool()) {
                 startError = r["error"].toString(tr("Set-up could not be started."));
@@ -2418,12 +2080,10 @@ private:
     void stop()
     {
         if (!sure(this, tr("Anthem"), tr("Stop set-up?"),
-                  isRelease() ? tr("What is done stays, and it goes on from there next time.")
-                              : tr("The step it is at starts over next time; a download and the recompiling go on where they stopped."),
+                  tr("What is done stays, and it goes on from there next time."),
                   tr("Stop set-up")))
             return;
-        const QByteArray m = mac();
-        async(this, [m] { return take(anthem_setup_stop_json(m.constData())); }, [this](const QJsonObject &r) {
+        async(this, [] { return take(anthem_setup_stop_json()); }, [this](const QJsonObject &r) {
             complain(this, r);
             askPlan();
             poll();
@@ -2482,7 +2142,7 @@ private:
     void drawDone()
     {
         QJsonArray systems = plan["systems"].toArray();
-        if (isRelease() && plan["installer"].isString() && (byHand() || systems.isEmpty()))
+        if (plan["installer"].isString() && (byHand() || systems.isEmpty()))
             systems = {QJsonObject{{"kind", "installer"}, {"label", plan["macos"].toObject()["label"]}}};
         doneTitle->setText(systems.isEmpty() ? tr("There is no system yet") : byHand() ? tr("Anathema's installer is ready") : tr("macOS is set up"));
         doneLead->setText(systems.isEmpty() ? tr("The build has steps left.") : QString());
@@ -2552,12 +2212,9 @@ private:
         });
     }
 
-    QString macos;                  // the build whose set-up this is; empty: not known yet (the library's usual one)
-    QVBoxLayout *versionsBox;
     // step 2 for what the released installer makes
-    QWidget *releaseBox, *fromCheckout, *accountCard, *versionsCard;
-    QLabel *versionsTitle, *accountNote, *releaseFrom;
-    QPushButton *moreVersions;
+    QWidget *releaseBox, *accountCard;
+    QLabel *accountNote, *releaseFrom, *leftBehind;
     QRadioButton *autoInstall, *handInstall;
     QLineEdit *fullEdit, *userEdit, *passEdit, *passAgain;
     QCheckBox *autologin;
@@ -2573,10 +2230,7 @@ private:
     bool partsTouched = false;      // the user chose in this window
     QString partsOffer;             // "ready", "not-yet", "unreachable": whether what is published can be built here; empty: not known yet
     QJsonObject whole;              // the plan as it was asked (takePlan)
-    bool allVersions = false;       // the other versions were asked for
-    QList<QRadioButton *> versionButtons;
-    QJsonArray shownVersions;
-    QLabel *stepsTitle, *dmgTitle;
+    QLabel *stepsTitle;
     QStringList names;
     QStackedWidget *outer, *pages;
     StepBar *bar;
@@ -2588,7 +2242,7 @@ private:
     int planSkipped = 0;
 
     // what the library says
-    QJsonObject plan, doctor, engine;
+    QJsonObject plan, doctor;
     Job job;
     quint64 from = 0;               // the job's events read so far
     quint64 readings = 0;           // how often the reading began anew (another job)
@@ -2597,7 +2251,7 @@ private:
     bool foreign = false;           // ... one that says nothing here (started in a terminal)
     QElapsedTimer silent;           // since a running set-up was found to say nothing
     QElapsedTimer awaited;          // since a job was started here that is not yet seen to run
-    bool planBusy = false, pollBusy = false, starting = false, haveBusy = false, creating = false;
+    bool planBusy = false, pollBusy = false, starting = false, creating = false;
     bool seenEnd = true;            // the job's end was looked at (the launcher's line about it goes)
     bool advance = false;           // the job ended well while the build was in front: the last step follows, if a system is there
     bool startedHere = false;       // the run read now was started from this window (isJob)
@@ -2611,15 +2265,6 @@ private:
     QLabel *hostTitle, *hostNote;
     QGridLayout *checksGrid;
     bool hostAsked = false;
-    // step 2
-    QRadioButton *engineFetch, *engineOwn, *dmgFetch, *dmgOwn;
-    QCheckBox *kdkOwn;
-    QLineEdit *checkoutEdit, *workEdit, *dmgEdit, *kdkEdit;
-    QWidget *checkoutRow, *workRow, *dmgRow, *kdkRow;
-    QLabel *kdkFound;
-    QLabel *engineFetchNote, *workNote, *engineFound, *engineWrong, *dmgFound, *dmgWrong;
-    QString engineError, dmgUsed, kdkUsed;
-    QMap<QString, QString> fileErrors;      // what was wrong with a file named, by what it was to be
     // step 3
     QLabel *buildTitle, *allLeft, *nowTitle, *nowAbout, *nowTimes, *progressLeft, *nowNote;
     QVBoxLayout *stepsLayout;
@@ -2628,8 +2273,7 @@ private:
     QProgressBar *progress;
     shell::OneLine *progressText, *statusLine, *licenceFile;
     QString noteLevel;
-    QWidget *kindsRow, *logBox;
-    QComboBox *kinds;
+    QWidget *logBox;
     QPlainTextEdit *logView, *licenceText;
     QPushButton *logToggle, *acceptButton, *declineButton;
     QSpacerItem *logSpace, *nowSpace;

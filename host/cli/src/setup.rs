@@ -1,4 +1,4 @@
-//! `setup`: from an empty work folder to a system disk, a step at a time, each one resumable.
+//! `setup`: from an empty work folder to a system disk, a step at a time, each one resumable (release.rs).
 
 use anthem_core::release::{self, Account};
 use anthem_core::setup::{self, Licence};
@@ -115,29 +115,27 @@ fn replay(macos: &Version, file: &std::path::Path) -> Result<i32> {
     Ok(0)
 }
 
-pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Result<i32> {
+pub fn run(args: &[String]) -> Result<i32> {
     let json = has(args, "--json");
-    // macos=BUILD: which version of macOS is set up
-    let named = args.iter().find_map(|a| a.strip_prefix("macos="));
-    let macos = &Version::named_or_default(named)?;
+    let macos = &release::version();
+    // (what earlier versions of Anthem set up, each from a checkout: finished ones are used, none is made or gone on with)
+    if let Some(b) = args.iter().find_map(|a| a.strip_prefix("macos=")).filter(|b| *b != release::BUILD) {
+        let v = Version::named(b)?;
+        if setup::systems(&v).as_array().is_some_and(|s| !s.is_empty()) {
+            println!("{} was set up by an earlier Anthem and can still be used: anthem create NAME system=desktop macos={b}", v.label());
+            return Ok(0);
+        }
+        bail!("Anthem sets up the newest macOS that Anathema supports, not {} by itself: anthem setup run", v.label());
+    }
     match args.iter().filter(|a| !a.starts_with("macos=")).nth(1).map(String::as_str) {
         None | Some("--json") => {
-            let p = setup::plan(macos);
+            let p = release::plan();
             if json {
                 println!("{}", serde_json::to_string_pretty(&p)?);
             } else {
                 print!("{}", setup::plan_text(&p));
             }
             Ok(if p["ready"] == true { 0 } else { 1 })
-        }
-        Some("use") => {
-            let words: Vec<String> = args[2..].iter().filter(|a| a.contains('=')).cloned().collect();
-            if words.is_empty() {
-                bail!("setup use installer=FILE or kdk=FILE [macos=BUILD]");
-            }
-            setup::use_own(macos, &pairs(&words)?)?;
-            print!("{}", setup::plan_text(&setup::plan(macos)));
-            Ok(0)
         }
         Some("run") => {
             // --job: as the window starts it - everything said goes into the system folder's events file,
@@ -159,10 +157,8 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
                 }
             };
             // (the step named: the word after "run" that is neither an option nor an option's value)
-            let given = |a: &&String| [value(args, "--until"), value(args, "--progress")].contains(&Some(a.as_str()));
+            let given = |a: &&String| value(args, "--progress") == Some(a.as_str());
             let only = args.iter().filter(|a| !a.starts_with("--") && !a.contains('=') && !given(a)).nth(2).map(String::as_str);
-            let until = value(args, "--until");
-            let kinds = args.iter().find_map(|a| a.strip_prefix("kinds=")).unwrap_or("desktop");
             let tty = std::io::stdout().is_terminal();
             let passing = std::cell::Cell::new(false);
             let say = |v: &Value| {
@@ -206,17 +202,11 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             } else {
                 &ask_in_terminal
             };
-            if macos.build == release::BUILD {
-                // (asked for by name in a terminal; the window has said it before it started the job)
-                let word = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
-                release::parts::set_source(word("source="), word("commit="), word("drivers="))?;
-                release::parts::choose_words(word("parts="), word("checkout="), word("sdk="))?;
-            }
-            let ran = if macos.build == release::BUILD {
-                release::run(has(args, "--anyway"), only, &|| account(args, events), &say, ask, job)
-            } else {
-                setup::run_steps(macos, has(args, "--anyway"), only, until, kinds, &say, ask, job)
-            };
+            // (asked for by name in a terminal; the window has said it before it started the job)
+            let word = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
+            release::parts::set_source(word("source="), word("commit="), word("drivers="))?;
+            release::parts::choose_words(word("parts="), word("checkout="), word("sdk="))?;
+            let ran = release::run(has(args, "--anyway"), only, &|| account(args, events), &say, ask, job);
             if job {
                 // (its number must not outlive it: a later `setup stop` would signal whoever has it then)
                 setup::job_ends(macos);
@@ -227,16 +217,14 @@ pub fn run(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Resul
             }
             ran?;
             if !events {
-                print!("{}", setup::plan_text(&setup::plan(macos)));
+                print!("{}", setup::plan_text(&release::plan()));
             }
             Ok(0)
         }
         Some("stop") => {
-            // (whichever runs, where none is named)
-            let runs = if named.is_none() { setup::running_any() } else { None };
-            setup::stop_job(runs.as_ref().unwrap_or(macos))?;
+            setup::stop_job(macos)?;
             Ok(0)
         }
-        Some(other) => bail!("setup, setup stop, setup run [STEP] [--until STEP] [kinds=desktop|headless|both] [--progress json], or setup use installer=FILE kdk=FILE, each with macos=BUILD (macos=release: what Anathema's released installer makes, with user=NAME [full_name=] [autologin=on] [parts=released|build] [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL]), not \"{other}\""),
+        Some(other) => bail!("setup, setup stop, or setup run [STEP] [--progress json] [user=NAME] [full_name=NAME] [autologin=on] [parts=released|build] [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL], not \"{other}\""),
     }
 }

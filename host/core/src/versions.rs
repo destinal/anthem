@@ -1,12 +1,11 @@
-//! The builds of macOS Anthem can set up and make sticks for, and where each one's things are.
+//! The builds of macOS there are machines of, and where each one's things are.
 //!
 //! Anathema's loader patches one kernel at fixed addresses, so an Anathema checkout is for one build
 //! of macOS: another build is another checkout, another Kernel Debug Kit, another system. `KNOWN` is
 //! what Anthem knows of each; a checkout's own word (its pipeline's `builds.conf`) is believed over it.
 //!
-//! **A new release of macOS is one more entry in `KNOWN`**, after the ones that are there (the newest
-//! is the last): everything else - set-up's texts, sizes and checks, the choices in the window, the
-//! engine - is made from it.
+//! Only what Anathema's released installer makes is set up now (release.rs). The builds here are those earlier versions of
+//! Anthem set up from a checkout: their machines go on, and their sticks can be built anew.
 //!
 //! A build has two numbers. The *system's* (26C62) is the installer's, and what `sw_vers` says. The
 //! *Kernel Debug Kit's* (26C60) is the kit the kernel and Apple's kernel extensions of the stick come
@@ -41,16 +40,6 @@ pub struct Known {
     pub about: &'static str,
     /// A machine of it was started to its desktop with Anthem. Only ever set from having seen that.
     pub tested: bool,
-    /// the Anathema it is made with: a repository, and a branch, tag or commit of it
-    pub repository: &'static str,
-    pub revision: &'static str,
-    /// What that Anathema cannot do of set-up yet, and what to do about it; "": it can do all of it
-    pub unfinished: &'static str,
-    /// SharedSupport.dmg's size in bytes; 0: not known
-    pub installer_bytes: u64,
-    /// the Kernel Debug Kit's image: its size and SHA-256
-    pub kdk_bytes: u64,
-    pub kdk_sha256: &'static str,
     /// LC_UUID of its x86-64 kernel: how a stick's build is told from the stick itself
     pub kernel_uuid: &'static str,
 }
@@ -64,12 +53,6 @@ pub const KNOWN: &[Known] = &[
         released: false,
         about: "The beta of 27.3 Anthem was made with.",
         tested: true,
-        repository: "https://github.com/destinal/anathema",
-        revision: "dev",
-        unfinished: "",
-        installer_bytes: 18_741_607_681,
-        kdk_bytes: 1_258_924_518,
-        kdk_sha256: "4eabf294cc8f69b881a9d8292b5fbf2ac28765bae48db9a2a9591b077f7d07c7",
         kernel_uuid: "25A80498-96C2-3F44-993F-060B5B3734D6",
     },
     Known {
@@ -81,12 +64,6 @@ pub const KNOWN: &[Known] = &[
         // 2026-12-15, in QEMU: headless and desktop, both with upstream's branch below, its pull requests 124, 129
         // and 130 merged into it, and the adb daemon of destinal/anathema's dev
         tested: true,
-        repository: "https://github.com/summythq/anathema",
-        revision: "claude/final-273-4458f7",
-        unfinished: "The Anathema branch made for it cannot do the last two steps of set-up yet: name a checkout that can.",
-        installer_bytes: 18_021_366_445,
-        kdk_bytes: 1_258_773_035,
-        kdk_sha256: "9950f78107eaab7447598456045c3c0e0478398cd1c915c07d9d61444ea78126",
         kernel_uuid: "A1AA6C15-5137-356B-8795-9A135D3E8A0A",
     },
 ];
@@ -222,26 +199,13 @@ impl Version {
         engine::load(self).is_some() || self.system_dir().join("done").is_dir()
     }
 
-    /// `text` with what is this version's in it: {version}, {build}, {name}, {kdk}, {gb} (the installer's size).
-    pub fn fill(&self, text: &str) -> String {
-        let gb = self.known.map(|k| k.installer_bytes).filter(|b| *b > 0).unwrap_or(18_000_000_000) as f64 / 1e9;
-        text.replace("{version}", self.known.map(|k| k.version).unwrap_or("27"))
-            .replace("{name}", &self.name())
-            .replace("{build}", &self.build)
-            .replace("{kdk}", &self.kdk())
-            .replace("{gb}", &format!("{gb:.1}"))
-    }
-
     pub fn json(&self) -> Value {
         let systems = setup::systems(self);
         json!({
             "build": self.build, "name": self.name(), "label": self.label(), "kdk": self.kdk(),
             "about": if self.build == crate::release::BUILD { crate::release::ABOUT } else { self.known.map(|k| k.about).unwrap_or("A build Anthem knows nothing of but what its Anathema says.") },
-            "version": self.known.map(|k| k.version), "installer_gb": self.fill("{gb}"),
+            "version": self.known.map(|k| k.version),
             "released": self.build == crate::release::BUILD || self.known.is_some_and(|k| k.released), "tested": self.tested(), "state": self.state(),
-            "repository": self.known.map(|k| k.repository), "revision": self.known.map(|k| k.revision),
-            // (not where a checkout is named that can do it all)
-            "unfinished": self.known.map(|k| k.unfinished).filter(|u| !u.is_empty() && !engine::load(self).is_some_and(|e| setup::can_all(&e.checkout))),
             "begun": self.begun(), "ready": systems.as_array().is_some_and(|s| !s.is_empty()), "systems": systems,
             "running": setup::running(self), "folder": self.home(),
         })
@@ -273,15 +237,23 @@ pub fn set_default(word: &str) -> Result<Version> {
     Ok(v)
 }
 
-/// The one that is meant where none is named: the one the user said (`set_default`), else the oldest with a
-/// system here - a version set up later changes nothing for who used the one before -, else the oldest that is
-/// begun, else the one Anathema's installer makes (release.rs).
+/// The one that is meant where none is named: the one the user said (`set_default`), else the oldest with a system
+/// here - a version set up later changes nothing for who used the one before -, else the one Anathema's installer
+/// makes (release.rs), which is the only one that can still be set up.
 pub fn default() -> Version {
-    let all = list();
-    let said = engine::work_json()["macos"].as_str().map(Version::of).filter(|v| all.contains(v));
-    let system = || all.iter().find(|v| setup::systems(v).as_array().is_some_and(|s| !s.is_empty())).cloned();
-    let begun = || all.iter().find(|v| v.begun()).cloned();
-    said.or_else(system).or_else(begun).unwrap_or_else(crate::release::version)
+    let has = |v: &Version| setup::systems(v).as_array().is_some_and(|s| !s.is_empty());
+    let said = engine::work_json()["macos"].as_str().map(Version::of);
+    said.into_iter().chain(list()).find(has).unwrap_or_else(crate::release::version)
+}
+
+/// The one whose sticks are meant where none is named: `default` where it was made from a checkout, else the oldest that
+/// has an engine.
+pub fn engine_default() -> Version {
+    let d = default();
+    if d.build != crate::release::BUILD {
+        return d;
+    }
+    list().into_iter().find(|v| engine::load(v).is_some()).unwrap_or_else(|| Version::of(FIRST))
 }
 
 /// The versions for a program: [{"build", "name", "label", "kdk", "about", "state", ..., "default"}].
@@ -467,7 +439,7 @@ mod tests {
         for (i, k) in KNOWN.iter().enumerate() {
             assert!(is_build(k.build) && is_build(k.kdk), "{k:?}");
             assert!(!KNOWN[..i].iter().any(|o| o.build == k.build || o.kernel_uuid == k.kernel_uuid), "{} twice", k.build);
-            assert!(k.repository.starts_with("https://") && !k.revision.is_empty() && k.about.ends_with('.'), "{k:?}");
+            assert!(k.about.ends_with('.'), "{k:?}");
             assert_eq!(k.kernel_uuid.len(), 36, "{k:?}");
         }
         assert!(KNOWN.iter().any(|k| k.build == FIRST));

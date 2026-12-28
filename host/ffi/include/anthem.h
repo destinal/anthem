@@ -37,18 +37,13 @@ char *anthem_qmp_json(const char *id, const char *command, const char *args_json
 
 /* this computer, the engine, set-up (a job of its own, followed by its events) */
 char *anthem_doctor_json(void);
-/* macos: the build of macOS a call is about ("26C62"; anthem_versions_json says which there are), or NULL or "": the usual one */
 char *anthem_versions_json(void);
-char *anthem_engine_json(const char *macos);
-char *anthem_engine_set_json(const char *changes_json); /* "macos" among them, or the checkout's own */
-char *anthem_setup_plan_json(const char *macos);
-char *anthem_setup_use_json(const char *macos, const char *what_json);
-char *anthem_setup_start_json(const char *macos, const char *kinds, const char *only); /* only NULL or "": every step not done */
-char *anthem_setup_release_json(const char *account_json); /* what Anathema's released installer makes; NULL or "": only the installer is fetched */
+char *anthem_setup_plan_json(void);
+char *anthem_setup_release_json(const char *account_json); /* starts it, with the account of the new system; NULL or "": only the installer is fetched */
 char *anthem_setup_parts_json(const char *choice_json); /* {"build":true,"checkout":"/folder"}: Anathema's own parts built here; NULL or "": only asked. "missing": the programs that lack; {"look":true}: "offered": can what is published be built here */
-char *anthem_setup_stop_json(const char *macos);
-char *anthem_setup_events_json(const char *macos, uint64_t from);
-char *anthem_setup_answer_json(const char *macos, const char *sha256, int agree);
+char *anthem_setup_stop_json(void);
+char *anthem_setup_events_json(uint64_t from);
+char *anthem_setup_answer_json(const char *sha256, int agree);
 
 /* A laptop (laptop=on): its battery, power adapter, lid, brightness and touchpad.
  *   state: {"ok":true,"laptop":null or {"running":true,"charge":42,"battery":"in|out","ac":"on|off","lid":"open|closed",

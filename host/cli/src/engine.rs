@@ -51,9 +51,6 @@ pub fn versions(args: &[String]) -> Result<i32> {
         };
         let usual = if v["default"] == true { "; meant where none is named" } else { "" };
         println!("{:<10} {:<16} {}, {here}{usual}\n           {}", word("build"), word("name"), word("state"), word("about"));
-        if v["unfinished"].is_string() && v["ready"] == false {
-            println!("           {}", word("unfinished"));
-        }
         let kdk = if v["build"] == "release" { String::new() } else { format!("Kernel Debug Kit {}; ", word("kdk")) };
         println!("           {kdk}its folder: {}", word("folder"));
     }
@@ -86,7 +83,7 @@ fn engine_text(d: &Value) -> String {
 pub fn engine(args: &[String], pairs: &dyn Fn(&[String]) -> Result<Value>) -> Result<i32> {
     let words: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let v = match words.get(1).map(|w| w.as_str()) {
-        None => Version::named_or_default(None)?,
+        None => versions::engine_default(),
         Some(w) if w.starts_with("macos=") => Version::named(&w["macos=".len()..])?,
         Some("set") => {
             let set: Vec<String> = words[2..].iter().map(|w| w.to_string()).collect();

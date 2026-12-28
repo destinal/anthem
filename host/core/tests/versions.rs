@@ -2,7 +2,7 @@
 //! its own, with one test at a time: the work folder is named by the environment. Every file is made up.
 
 use anthem_core::machine::{Create, DiskFrom, Machine};
-use anthem_core::setup::{self, Licence};
+use anthem_core::setup;
 use anthem_core::versions::{self, Version};
 use anthem_core::{engine, settings};
 use serde_json::{json, Value};
@@ -109,8 +109,8 @@ fn an_old_work_folder_is_the_beta_and_stays_as_it_is() {
     let before = tree(&w.at);
     let first = Version::of(versions::FIRST);
     assert_eq!(versions::default(), first);
-    let p = setup::plan(&first);
-    assert_eq!((&p["ready"], p["system"].as_str()), (&json!(true), w.at.join("work/system").to_str()), "{p}");
+    assert!(setup::systems(&first)[0]["disk"].as_str().unwrap().starts_with(w.at.join("work/system").to_str().unwrap()));
+    assert_eq!(setup::left_behind(), None, "what was finished is not left behind");
     let d = engine::describe(&first);
     assert!(d["set"] == true && d["kdk"] == json!(w.at.join("m27/kdk")), "{d}");
     assert!(!d["missing"].to_string().contains("Kernel Debug Kit") && !d["missing"].to_string().contains("headers"), "{d}");
@@ -131,14 +131,6 @@ fn a_second_version_stands_beside_the_first() {
     let w = Work::new("second");
     let old = w.old();
     let (first, last) = (Version::of(versions::FIRST), Version::of("26C62"));
-    let p = setup::plan(&last);
-    assert_eq!((&p["ready"], &p["next"]), (&json!(false), &json!("engine")), "{p}");
-    assert_eq!(p["system"], json!(w.at.join("work/macos/26C62/system")));
-    assert!(p["steps"].to_string().contains("Kernel Debug Kit 26C60"), "{p}");
-    for s in p["steps"].as_array().unwrap() {
-        assert!(!["title", "about", "licence"].iter().any(|k| s[k].as_str().is_some_and(|t| t.contains('{'))), "{s}");
-    }
-
     // a checkout goes to the version it is for, and is refused for another
     let checkout = w.checkout("final", Some(FINAL));
     assert!(engine::set(&json!({"checkout": checkout, "macos": "26C5056a"})).is_err());
@@ -149,28 +141,10 @@ fn a_second_version_stands_beside_the_first() {
     assert!(d["missing"].to_string().contains("no extracted Kernel Debug Kit 26C60"), "{d}");
     // the beta's headers serve it, its Kernel Debug Kit does not
     assert_eq!(d["sdk"], json!(w.at.join("m27/sdk/MacOSX.sdk")));
-    assert_eq!(setup::plan(&last)["steps"].as_array().unwrap().iter().filter(|s| s["state"] == "done").count(), 2, "engine, sdk");
     w.file("kits/k_26C60/kdk_files/System/Library/Kernels/kernel", "kernel");
     engine::set(&json!({"kdk": w.at.join("kits"), "macos": "26C62"})).unwrap();
     assert!(!engine::describe(&last)["missing"].to_string().contains("Kernel Debug Kit"));
     assert!(engine::set(&json!({"kdk": w.at.join("kits")})).is_err(), "the usual version is the beta still");
-
-    // the programs of one checkout are not another's: naming another for the same build asks for them anew
-    for p in ["release/anathema-media", "release/anathema-kextld", "aot/release/m27aot"] {
-        w.file(&format!("work/macos/26C62/engine/target/{p}"), "");
-    }
-    w.file("work/macos/26C62/engine/target/anthem-checkout", &format!("{}\n", checkout.display()));
-    let programs = || setup::plan(&last)["steps"][1]["state"].clone();
-    assert_eq!(programs(), "done");
-    engine::set(&json!({"checkout": w.checkout("final-too", Some(FINAL))})).unwrap();
-    assert_eq!(programs(), "todo");
-    engine::set(&json!({ "checkout": checkout })).unwrap();
-    assert_eq!(programs(), "done");
-
-    // an Anathema that cannot do it all says so before a step is run or a licence is asked for
-    let ask = |_: &Licence| -> bool { panic!("nothing is to be asked") };
-    let e = setup::run_steps(&last, true, None, None, "desktop", &|_| {}, &ask, false).unwrap_err();
-    assert!(format!("{e:#}").contains("92-vm-images.sh") && format!("{e:#}").contains("adbd"), "{e:#}");
 
     // its files are its own
     for f in ["deb/anthem-desktop.target.qcow2", "deb/anthem-desktop.stick.img"] {
@@ -187,7 +161,7 @@ fn a_second_version_stands_beside_the_first() {
     w.file("anathema/tools/m27/r273/pipeline/builds.conf", FINAL);
     let d = engine::describe(&first);
     assert!(d["missing"].to_string().contains("is for macOS 26C62 now"), "{d}");
-    assert_eq!(setup::plan(&first)["ready"], true);
+    assert_eq!(setup::systems(&first).as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -250,21 +224,18 @@ fn a_licence_is_accepted_for_one_version() {
 }
 
 #[test]
-fn files_brought_along_are_checked() {
-    let w = Work::new("own");
-    let last = Version::of("26C62");
-    let small = w.file("small.dmg", "x");
-    assert!(setup::use_own(&last, &json!({"installer": small})).is_err());
-    assert!(setup::use_own(&last, &json!({"kdk": small})).is_err());
-    let sized = |name: &str, bytes: u64| {
-        let f = std::fs::File::create(w.at.join(name)).unwrap();
-        f.set_len(bytes).unwrap();
-        w.at.join(name)
-    };
-    let size = |b: &str| versions::KNOWN.iter().find(|k| k.build == b).unwrap().installer_bytes;
-    let e = setup::use_own(&last, &json!({"installer": sized("beta.dmg", size("26C5056a"))})).unwrap_err();
-    assert!(e.to_string().contains("of macOS 27.3 beta (26C5056a), not of macOS 27.3 (26C62)"), "{e}");
-    setup::use_own(&last, &json!({"installer": sized("final.dmg", size("26C62"))})).unwrap();
-    let state = |v: &Version| setup::plan(v)["steps"].as_array().unwrap().iter().find(|s| s["id"] == "installer").unwrap()["state"].clone();
-    assert_eq!((state(&last), state(&Version::of(versions::FIRST))), (json!("done"), json!("todo")));
+fn an_old_set_up_that_was_not_finished_stands_in_nobodys_way() {
+    let w = Work::new("half");
+    w.file("work/macos/26C62/system/done/extract", "");
+    w.file("work/macos/26C62/system/root27/file", "Apple's");
+    // (it was the one meant where none was named)
+    w.file("work/work.json", r#"{"macos": "26C62"}"#);
+    let before = tree(&w.at);
+    assert_eq!(versions::default(), anthem_core::release::version());
+    let p = anthem_core::release::plan();
+    assert_eq!((&p["next"], &p["ready"]), (&json!("get"), &json!(false)), "{p}");
+    let said = p["left_behind"].as_str().unwrap();
+    assert!(said.contains("set up afresh") && said.contains(w.at.join("work/macos/26C62/system").to_str().unwrap()), "{said}");
+    assert!(setup::plan_text(&p).contains(said));
+    assert_eq!(tree(&w.at), before, "nothing of it is touched");
 }

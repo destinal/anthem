@@ -191,7 +191,7 @@ pub fn plan() -> Value {
         "steps": steps().iter().map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s),
             "licence": (s.id == "fetch").then_some("Apple's software licence for macOS"), "state": if done(s.id) { "done" } else { "todo" }})).collect::<Vec<_>>(),
         "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| minutes(s)).sum::<u32>(), "ready": disk().is_some(),
-        "systems": setup::systems(&v), "running": setup::running(&v), "running_macos": setup::running_any().map(|v| v.build),
+        "systems": setup::systems(&v), "running": setup::running(&v), "left_behind": setup::left_behind(),
         "needs_gb": if disk().is_some() || setup::running(&v) { 0 } else { needs_gb() }, "account": state()["user"], "account_name": state()["full_name"],
         // (null: not known before the installer is here)
         "autologin": state()["version"].is_string().then(|| engine_has("--autologin")), "installer": installer_image(),
