@@ -138,6 +138,8 @@ usage: anthem <command>
                                      standard input with the line: AGREE <sha256 of its text>. --anyway: also where
                                      the disk has too little room
   setup run macos=release parts=released|build [checkout=DIR] [sdk=DIR]
+      [source=URL] [commit=HASH] [drivers=URL]  build from another source text than the published one's newest (kept;
+                                              give one empty to go back)
                                      Anathema's own parts (translator, drivers, graphics): the released ones, or built
                                      on this computer from its source text: the newest of Anathema's repository, or
                                      DIR, which is only read. Takes much longer; programs that lack are named first.

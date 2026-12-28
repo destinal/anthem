@@ -4,6 +4,7 @@
 //! Only Anathema.app stays the released one: it can be built on a Mac alone.
 //!
 //!   <work>/release/parts.json          the choice, and the checkout the user named
+//!   <work>/release/source.json         another address or commit to take the source text from ("source=" and so on)
 //!   <work>/release/source/anathema     our own copy: what the user named is only read
 //!   <work>/release/source/work         downloads and builds, gone once the system disk is made
 
@@ -52,6 +53,44 @@ pub fn checkout() -> Option<PathBuf> {
 /// The macOS SDK the user named.
 pub fn sdk() -> Option<PathBuf> {
     choice()["sdk"].as_str().map(PathBuf::from)
+}
+
+fn setting(key: &str) -> Option<String> {
+    let v: Value = serde_json::from_slice(&std::fs::read(home().join("source.json")).ok()?).ok()?;
+    v[key].as_str().map(str::to_string)
+}
+
+/// Where the source text comes from when no checkout is named.
+fn repository() -> String {
+    setting("source").unwrap_or_else(|| REPOSITORY.into())
+}
+
+/// Sets the address, the commit and the drivers' address, for a source text other than the published one's newest.
+/// What is not given stays; an empty one goes back to what it is by itself (the drivers': what the text names).
+pub fn set_source(source: Option<&str>, commit: Option<&str>, drivers: Option<&str>) -> Result<()> {
+    if source.is_none() && commit.is_none() && drivers.is_none() {
+        return Ok(());
+    }
+    if let Some(c) = commit.filter(|c| !c.is_empty()) {
+        ensure!(c.len() == 40 && c.chars().all(|x| x.is_ascii_hexdigit()), "commit= takes the whole hash of a commit, 40 characters, not \"{c}\"");
+    }
+    let file = home().join("source.json");
+    let mut new = serde_json::Map::new();
+    for (key, given) in [("source", source), ("commit", commit), ("drivers", drivers)] {
+        if let Some(v) = given.map(str::to_string).or_else(|| setting(key)).filter(|v| !v.is_empty()) {
+            // (git would read it as one of its own options)
+            ensure!(!v.starts_with('-'), "{key}= takes an address, not \"{v}\"");
+            new.insert(key.into(), v.into());
+        }
+    }
+    let new = Value::Object(new);
+    if std::fs::read(&file).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok()).unwrap_or_else(|| json!({})) == new {
+        return Ok(());
+    }
+    ensure!(!setup::running(&super::version()), "a set-up is running: stop it first, then choose");
+    std::fs::create_dir_all(home())?;
+    std::fs::write(file, crate::jsonfmt::to_string(&new))?;
+    Ok(())
 }
 
 /// Released parts, or built here from `checkout` (None: Anathema's repository), with Apple's headers from `sdk` (None: fetched).
@@ -129,11 +168,11 @@ pub fn offered() -> &'static str {
     if building() && super::done("parts") || checkout().is_some() || begun().is_some() {
         return "ready";
     }
-    offered_by(REPOSITORY)
+    offered_by(&repository(), setting("commit").as_deref())
 }
 
-fn offered_by(repository: &str) -> &'static str {
-    match has_script(repository) {
+fn offered_by(repository: &str, commit: Option<&str>) -> &'static str {
+    match has_script(repository, commit) {
         Ok(true) => "ready",
         Ok(false) => "not-yet",
         Err(_) => "unreachable",
@@ -145,16 +184,16 @@ pub fn source() -> Result<()> {
     if checkout().is_some() || begun().is_some() {
         return Ok(());
     }
-    published(REPOSITORY)
+    published(&repository(), setting("commit").as_deref())
 }
 
-fn published(repository: &str) -> Result<()> {
-    ensure!(has_script(repository)?, "The source text that Anathema has published so far ({}) can't be built on your computer yet: the program that builds all its parts is not in it. Use Anathema's released parts for now, or name a folder with a newer copy of Anathema", repository.trim_start_matches("https://"));
+fn published(repository: &str, commit: Option<&str>) -> Result<()> {
+    ensure!(has_script(repository, commit)?, "The source text that Anathema has published so far ({}) can't be built on your computer yet: the program that builds all its parts is not in it. Use Anathema's released parts for now, or name a folder with a newer copy of Anathema", repository.trim_start_matches("https://"));
     Ok(())
 }
 
-/// Some kilobytes: the names of the files of the repository's newest state, in a folder that is gone afterwards.
-fn has_script(repository: &str) -> Result<bool> {
+/// Some kilobytes: the names of the files of the repository's newest state (or of `commit`), in a folder that is gone afterwards.
+fn has_script(repository: &str, commit: Option<&str>) -> Result<bool> {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let look = std::env::temp_dir().join(format!("anthem-look-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&look)?;
@@ -162,7 +201,7 @@ fn has_script(repository: &str) -> Result<bool> {
         git(&look, &["init", "--quiet", "--bare"])?;
         // (a network that swallows everything must not keep the window waiting, and git must not ask for a name and password)
         let mut c = Command::new("timeout");
-        c.args(["20", "git", "-C"]).arg(&look).args(["fetch", "--quiet", "--depth", "1", "--filter=blob:none", repository, "HEAD"]);
+        c.args(["20", "git", "-C"]).arg(&look).args(["fetch", "--quiet", "--depth", "1", "--filter=blob:none", repository, commit.unwrap_or("HEAD")]);
         let o = c.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").output().context("starting git")?;
         ensure!(o.status.success(), "Anathema's source text can't be reached: is this computer connected to the internet? {}", String::from_utf8_lossy(&o.stderr).trim());
         Ok(git(&look, &["ls-tree", "--name-only", "FETCH_HEAD", SCRIPT])? == SCRIPT)
@@ -175,7 +214,9 @@ fn has_script(repository: &str) -> Result<bool> {
 fn begun() -> Option<(String, String)> {
     let t = std::fs::read_to_string(home().join("source/copied")).ok()?;
     let (commit, from) = t.trim_end().split_once(' ')?;
-    (from == checkout().map(|c| c.display().to_string()).as_deref().unwrap_or(REPOSITORY)).then(|| (commit.to_string(), from.to_string()))
+    let named = checkout().map(|c| c.display().to_string());
+    let other_pin = named.is_none() && setting("commit").is_some_and(|p| p != commit);
+    (from == named.unwrap_or_else(repository) && !other_pin).then(|| (commit.to_string(), from.to_string()))
 }
 
 fn git(at: &Path, args: &[&str]) -> Result<String> {
@@ -187,7 +228,7 @@ fn git(at: &Path, args: &[&str]) -> Result<String> {
 
 /// What the parts were built from, for people: "615a3daa2 of /home/me/anathema".
 pub fn from() -> String {
-    checkout().map(|c| c.display().to_string()).unwrap_or_else(|| REPOSITORY.trim_start_matches("https://").into())
+    checkout().map(|c| c.display().to_string()).unwrap_or_else(|| repository().trim_start_matches("https://").into())
 }
 
 struct Build<'a> {
@@ -231,15 +272,19 @@ impl Build<'_> {
         let named = &self.named;
         let copied = self.src.with_file_name("copied");
         let at = std::fs::read_to_string(&copied).unwrap_or_default();
+        let (repository, pin) = (repository(), setting("commit"));
         let (from, commit) = match named {
             // (a build that was begun is finished from the text it was begun with, whatever is published meanwhile)
-            None if at.trim_end().ends_with(&format!(" {REPOSITORY}")) => return Ok(at.split(' ').next().unwrap_or("").to_string()),
+            None if at.trim_end().ends_with(&format!(" {repository}")) && pin.as_ref().is_none_or(|p| at.starts_with(p.as_str())) => {
+                return Ok(at.split(' ').next().unwrap_or("").to_string())
+            }
             Some(c) => (c.display().to_string(), git(c, &["rev-parse", "HEAD"])?),
+            None if pin.is_some() => (repository, pin.unwrap_or_default()),
             None => {
-                let o = Command::new("git").args(["ls-remote", REPOSITORY, "HEAD"]).output().context("starting git")?;
+                let o = Command::new("git").args(["ls-remote", &repository, "HEAD"]).output().context("starting git")?;
                 let t = String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
                 ensure!(o.status.success() && t.len() == 40, "Anathema's repository can't be reached: is this computer connected to the internet?");
-                (REPOSITORY.to_string(), t)
+                (repository, t)
             }
         };
         if let Some(c) = named {
@@ -274,6 +319,9 @@ impl Build<'_> {
             if let Some(u) = url {
                 git(&self.src, &["config", &format!("submodule.{DRIVERS}.url"), &u])?;
             }
+        }
+        if let (None, Some(u)) = (named, setting("drivers")) {
+            git(&self.src, &["config", &format!("submodule.{DRIVERS}.url"), &u])?;
         }
         self.run(Command::new("git").arg("-C").arg(&self.src).args(["-c", "protocol.file.allow=always", "submodule", "update", "--init"]))?;
         std::fs::write(&copied, whole)?;
@@ -483,15 +531,18 @@ mod tests {
         at(&theirs, &["add", "."]);
         at(&theirs, &["commit", "-qm", "one"]);
         let url = format!("file://{}", theirs.display());
-        let why = published(&url).unwrap_err().to_string();
+        let why = published(&url, None).unwrap_err().to_string();
         assert!(why.contains("can't be built on your computer yet"), "{why}");
-        assert_eq!(offered_by(&url), "not-yet");
-        assert_eq!(offered_by(&format!("{url}-nowhere")), "unreachable");
+        assert_eq!(offered_by(&url, None), "not-yet");
+        assert_eq!(offered_by(&format!("{url}-nowhere"), None), "unreachable");
         std::fs::write(theirs.join(SCRIPT), "x\n").unwrap();
         at(&theirs, &["add", "."]);
         at(&theirs, &["commit", "-qm", "two"]);
-        published(&url).unwrap();
-        assert_eq!(offered_by(&url), "ready", "published: offered without a new Anthem");
+        published(&url, None).unwrap();
+        assert_eq!(offered_by(&url, None), "ready", "published: offered without a new Anthem");
+        // a pinned commit is looked at instead of the newest: the one from before the script is still refused
+        let first = git(&theirs, &["rev-parse", "HEAD~1"]).unwrap();
+        assert_eq!(offered_by(&url, Some(&first)), "not-yet");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
