@@ -81,9 +81,13 @@ machine's, not the system's:
 | Boot | its disk's own boot partition | the same: no stick, so no stick settings either |
 | Disk, network, sound | what is in it | NVMe, Intel e1000e, HDA: the released system has drivers for them; VirtIO is used once the engine can put Apple's driver in |
 | Drivers | chosen by the PC's devices | what the engine takes without being told of a device (it must not look at the host) |
-| Root shell (`adb=on`) | none | none: `adb=off`, the released system has no daemon. So no `anthem adb`, push, pull, file browser, `wait adb`, mounting of the shared folder, clock set after a resume, or autologin as a tweak |
-| Login | asks for the password | the same; the autologin choice works once the engine has `--autologin` |
+| Root shell (`adb=on`) | none | none unless asked for: `helper=on` puts Anthem's own daemon ([guest/adbd](../guest/adbd/README.md)) in, root without a password for every program and user of this computer. Without it (the default): `adb=off`, so no `anthem adb`, push, pull, file browser, `wait adb`, mounting of the shared folder or clock set after a resume |
+| Login | asks for the password | the same; the autologin tick is there when the engine can do it |
 | The volume's making | in the installer | the same steps here; the inputs are deleted before the disk is written |
+| Where it is written | a disk, or a partition beside another system | a whole disk image. The engine's `--target` (a partition) needs root, so it isn't offered |
+| Language, region, keyboard | asked by the installer | not passed to the engine: macOS starts with its defaults |
+| Processors used | all | two fewer than there are (32 at most), so the desktop stays usable |
+| A broken network | the installer tries again for a while | the step stops after 60 s without data and keeps what is there; starting set-up again goes on from it |
 
 `ANTHEM_RELEASE_FROM`, `_MEDIA` and `_TEST_KEY` are for tests: only in debug builds and with `--cfg anthem_test`.
 

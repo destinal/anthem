@@ -40,8 +40,10 @@ with a disk and a stick from an Anathema checkout.
   brightness macOS sets and a touchpad, changed while the machine runs from its Laptop page or with `anthem laptop`.
   See "A laptop" below for what macOS does with them.
 - **Into the guest**, with no adb program and no network needed: `anthem adb ID` (a root shell, or a command with
-  its exit status), `push`, `pull`, `ls`, `console` (the kernel's serial console), `wait ID adb|off|panic`. The
-  stock `adb` works beside it on the machine's port. There is no authentication: the port is on 127.0.0.1 only.
+  its exit status), `push`, `pull`, `ls`, `wait ID adb`. These need Anthem's helper in that macOS, which `anthem setup`
+  puts in only when asked (`helper=on`, see "A first machine"). `console` (the kernel's serial console) and
+  `wait ID off|panic` work without it. The stock `adb` works beside it on the machine's port. There is no
+  authentication: the port is on 127.0.0.1 only.
 - **Sticks built for a machine's settings**: `anthem engine set checkout=... work=...` names an Anathema checkout
   and what its pipeline left; `anthem stick ID build` then builds the stick the settings need (AnathemaFB for
   gpu=virtio, the Wi-Fi driver for wifi=ax200) in under a minute and puts it in the machine. The checkout is read,
@@ -56,11 +58,10 @@ with a disk and a stick from an Anathema checkout.
   no checkout. macOS itself is always downloaded from Apple to this computer. Apple's Kernel Debug Kit (the kernel and
   Apple's drivers) is not: Anathema's installer downloads it from a copy on GitHub that is not Apple's, and checks it
   against a fixed checksum. Anthem never contains or shares any of this.
-  Seen on 2026-12-28 with Anathema 0.1.3 and macOS 26C62, from an empty folder to the desktop through the window, on a
-  busy computer with 20 threads: preparing 18 minutes, the disk 5; stopped in the middle, it went on where it was. 68 GB
-  are used while macOS is prepared (with Apple's download about 78), 26 GB stay. Not seen: Apple's download through
-  Anthem (the files were on this computer already), and an installation by hand to its end (`system=installer` starts
-  to the installer's first page).
+  Seen on 2026-12-28 with Anathema 0.1.4 and macOS 26C62, from an empty folder to the desktop, on a busy computer with 20
+  threads (three set-ups, 12 of the threads used): preparing 25 to 33 minutes, the disk 6 to 11. Apple's download, 10.1 GB, took
+  about 3 minutes on a fast line; stopped in the middle, it went on where it was. 26 GB stay. Not seen: an installation by
+  hand to its end (`system=installer` starts to the installer's first page).
 - **What earlier versions of Anthem set up** from an Anathema checkout, in 14 steps, is still used: those machines start,
   resume and are deleted as before, their sticks can be built anew (`anthem engine`, `anthem stick`), and new ones are made
   with `anthem create NAME system=desktop macos=26C62`. A set-up of that kind that was not finished is not gone on with:
@@ -78,7 +79,7 @@ relative mouse and the pointer is grabbed.
   with KDE Plasma at a fractional scale. The wheel does not scroll in the guest yet.
   Set-up has a page of its own there: the steps with their times, a progress bar with an estimate, what the steps
   say, each licence to read with the agreement to type, stop and go on. It runs as a job that goes on when the
-  window is closed. Seen with recorded runs played back; not yet with a real one.
+  window is closed. Seen from the first click to the desktop of the machine made at the end.
 
 Not there yet, in the order planned: terminals, files and logs as panes of a machine's window (being built);
 kernel debugging as a setting (KDP); kernel extensions of one's own per machine; USB and PCI devices of this
@@ -99,7 +100,7 @@ build.sh also builds virglrenderer (pinned, MIT) and needs epoxy, gbm, libdrm an
 
 ## A first machine
 
-From nothing (85 GB free; about 25 minutes and Apple's download of 10 GB):
+From nothing (85 GB free; 20 to 45 minutes, and Apple's download of 10 GB):
 
     anthem doctor
     anthem setup                             # the steps, and how far they are
@@ -114,7 +115,14 @@ Anthem's helper ([guest/adbd](guest/adbd/README.md)), a command line inside macO
 
 With it Anthem copies files in and out (`anthem push`, `pull`, `adb`), shared folders open by themselves, and the clock is right
 after a pause. Any program and any user of this computer can then do anything in that macOS; other computers can't reach it.
-Without it those three are missing. It is chosen when macOS is set up and can't be changed later without setting it up again.
+Without it those three are missing. The helper, the account and its password are chosen before macOS is set up. A finished
+set-up is not changed any more; Anthem says so if you ask for something else. For a macOS with other choices, set it up in a work
+folder of its own (85 GB free again), and name that folder each time you use it:
+
+    ANTHEM_WORK=~/anthem-second anthem setup run helper=on
+    ANTHEM_WORK=~/anthem-second anthem-gui
+
+A machine starts only on the system disk it was made from. If that disk is gone or was replaced, Anthem says so and doesn't start it.
 
 Anathema's own parts (translator, drivers, graphics) come from its release page. To build them on your computer instead
 (40 to 70 minutes longer, 30 GB more while it builds; the programs it needs are named before anything starts):
