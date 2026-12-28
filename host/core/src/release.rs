@@ -554,7 +554,7 @@ fn options(dir: &Path) -> Result<Vec<&'static str>> {
     Ok(has)
 }
 
-const HIDDEN: &[(&str, &str)] = &[("--test-autologin", "test-autologin"), ("--test-vm", "--test-vm needs assets/nocry-adbd")];
+const HIDDEN: &[(&str, &str)] = &[("--image-from", "--image-from is entries or tree"), ("--test-autologin", "test-autologin"), ("--test-vm", "--test-vm needs assets/nocry-adbd")];
 
 /// zstd frames one after another, as one stream.
 struct Frames<R: BufRead> {
@@ -829,6 +829,12 @@ fn minutes(s: &Step) -> u32 {
     if s.id == "make" { 10 + 70 / jobs() as u32 } else { s.minutes }
 }
 
+/// The volume straight from the lists of what belongs in it, as the installer does it on a PC: the same volume, without a
+/// second copy of 11 GB on the way.
+fn no_second_copy(engine_can: bool) -> Vec<String> {
+    if engine_can { words(&["--image-from", "entries"]) } else { Vec::new() }
+}
+
 fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
     let jobs = jobs();
     let mut args = words(&["build", "--cache", "cache", "--out", "out", "--assets"]);
@@ -844,6 +850,7 @@ fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
     if engine_has("--pci") {
         args.extend(words(&["--pci", DEVICES]));
     }
+    args.extend(no_second_copy(engine_has("--image-from")));
     let virtio = engine_has("--virtio");
     if virtio {
         args.push("--virtio".into());

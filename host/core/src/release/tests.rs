@@ -125,3 +125,21 @@ fn a_system_says_whose_parts_it_has() {
     let own = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3+615a3daa2973"});
     assert_eq!(label_of(&own), "macOS (26C62), Anathema 615a3daa2 built here");
 }
+
+/// What Anthem looks for in an engine's program is there in the words the engine has it in.
+#[test]
+fn an_engine_that_can_is_told_to_make_no_second_copy() {
+    let dir = folder("options");
+    let engine = |more: &str| {
+        let f = dir.join("anathema-core");
+        std::fs::write(&f, format!("#!/bin/sh\necho 'write-stick [--pci LIST]'\n# {more}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        options(&dir).unwrap()
+    };
+    assert_eq!(engine(""), ["--pci"]);
+    let has = engine("--image-from is entries or tree");
+    assert_eq!(has, ["--pci", "--image-from"]);
+    assert_eq!(no_second_copy(has.contains(&"--image-from")), ["--image-from", "entries"]);
+    assert!(no_second_copy(false).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
