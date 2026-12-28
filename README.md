@@ -49,7 +49,16 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
   2026-12-15: set up by Anthem, started headless and to the desktop, with System Settings open.
   Each is set up for itself beside the others, a machine knows the build of its disk and of its stick, and a pair
   that differs is said before it is built or started.
-- **From nothing to a system** (`anthem setup`): 14 steps, each resumable - Anathema fetched and built, Apple's
+- **macOS as Anathema's installer makes it** (`anthem setup`, and the window's first page): Anathema's published
+  installer is downloaded and its signature checked, macOS is downloaded from Apple after you have read Apple's licence
+  and typed your agreement, and Anathema's own engine puts the system disk together on this computer. No compiler and
+  no checkout. macOS itself is always downloaded from Apple to this computer; Anthem never contains or shares it.
+  Seen on 2026-12-28 with Anathema 0.1.3 and macOS 26C62, from an empty folder to the desktop through the window, on a
+  busy computer with 20 threads: preparing 18 minutes, the disk 5; stopped in the middle, it went on where it was. 68 GB
+  are used while macOS is prepared (with Apple's download about 78), 26 GB stay. Not seen: Apple's download through
+  Anthem (the files were on this computer already), and an installation by hand to its end (`system=installer` starts
+  to the installer's first page).
+- **From nothing to a system, the developer's way** (`anthem setup macos=26C5056a`): 14 steps, each resumable - Anathema fetched and built, Apple's
   macOS installer, Kernel Debug Kit and kernel headers downloaded (each only after you have read Apple's
   licence and typed your agreement yourself), the system unpacked, about 1,000 programs recompiled to x86-64,
   installed into a folder, a system disk made. Built from macOS 27 alone: nothing from an older macOS is read or
@@ -90,13 +99,19 @@ build.sh also builds virglrenderer (pinned, MIT) and needs epoxy, gbm, libdrm an
 
 ## A first machine
 
-From nothing (about 140 GB free and an hour and a half, most of it unattended):
+From nothing (85 GB free; about 25 minutes and Apple's download of 10 GB):
 
     anthem doctor
     anthem setup                             # the steps, and how far they are
-    anthem setup run                         # asks you to read and accept Apple's licences, then works
+    anthem setup run                         # asks for your account in macOS and shows Apple's licence, then works
     anthem create "Desktop" system=desktop
     anthem start desktop
+
+Or install macOS yourself, as on a real PC, in a machine with an empty disk and Anathema's installer in a USB port:
+
+    anthem setup run get                     # only the installer
+    anthem create "By hand" system=installer
+    anthem start by-hand
 
 Or with a system disk and a stick you have from an Anathema build:
 

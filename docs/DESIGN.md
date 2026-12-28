@@ -70,6 +70,23 @@ qemu.rs, the need in settings.rs (checked before a start, and by doctor), the dr
 (engine.rs), and what is left to do in the running guest in guest.rs. A new device is first a recipe, tried by
 hand, then a setting.
 
+## The released system in a machine
+
+`anthem setup` (host/core/src/release.rs) runs `anathema-core` out of Anathema's signed release: `fetch`, `build`,
+`write-stick`, each with its JSON lines. What comes out is what the installer puts on a PC; the differences are the
+machine's, not the system's:
+
+| | A PC | A machine of Anthem |
+|---|---|---|
+| Boot | its disk's own boot partition | the same: no stick, so no stick settings either |
+| Disk, network, sound | what is in it | NVMe, Intel e1000e, HDA: the released system has drivers for them; VirtIO is used once the engine can put Apple's driver in |
+| Drivers | chosen by the PC's devices | what the engine takes without being told of a device (it must not look at the host) |
+| Root shell (`adb=on`) | none | none: `adb=off`, the released system has no daemon. So no `anthem adb`, push, pull, file browser, `wait adb`, mounting of the shared folder, clock set after a resume, or autologin as a tweak |
+| Login | asks for the password | the same; the autologin choice works once the engine has `--autologin` |
+| The volume's making | in the installer | the same steps here; the inputs are deleted before the disk is written |
+
+`ANTHEM_RELEASE_FROM`, `_MEDIA` and `_TEST_KEY` are for tests: only in debug builds and with `--cfg anthem_test`.
+
 ## What comes from where
 
 - From scribbler (GPL-2.0-or-later, same author): the framework named in the README, and later its terminal, adb
