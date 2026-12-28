@@ -124,7 +124,9 @@ usage: anthem <command>
   setup [--json]                     the steps from nothing to a system disk machines are made from, and how far they
                                      are: Anathema's published installer fetched and its signature checked, macOS
                                      downloaded from Apple (after you have read and accepted Apple's licence
-                                     yourself), put together here, and the disk made. It says how much disk space it needs
+                                     yourself), put together here, and the disk made. The Kernel Debug Kit, one part of
+                                     Apple's, comes from a copy on GitHub that is not Apple's, and is checked against a
+                                     fixed checksum. It says how much disk space it needs
   setup run [STEP] [user=NAME] [full_name=NAME] [autologin=on] [--progress json] [--anyway]
                                      runs the steps that are not done, in order; STEP: that one alone. The account of
                                      the new system is asked for where it is not given, its password always. A run that

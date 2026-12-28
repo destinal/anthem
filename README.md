@@ -50,7 +50,9 @@ Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a m
 - **macOS as Anathema's installer makes it** (`anthem setup`, and the window's first page): Anathema's published
   installer is downloaded and its signature checked, macOS is downloaded from Apple after you have read Apple's licence
   and typed your agreement, and Anathema's own engine puts the system disk together on this computer. No compiler and
-  no checkout. macOS itself is always downloaded from Apple to this computer; Anthem never contains or shares it.
+  no checkout. macOS itself is always downloaded from Apple to this computer. Apple's Kernel Debug Kit (the kernel and
+  Apple's drivers) is not: Anathema's installer downloads it from a copy on GitHub that is not Apple's, and checks it
+  against a fixed checksum. Anthem never contains or shares any of this.
   Seen on 2026-12-28 with Anathema 0.1.3 and macOS 26C62, from an empty folder to the desktop through the window, on a
   busy computer with 20 threads: preparing 18 minutes, the disk 5; stopped in the middle, it went on where it was. 68 GB
   are used while macOS is prepared (with Apple's download about 78), 26 GB stay. Not seen: Apple's download through

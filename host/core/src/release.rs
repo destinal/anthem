@@ -37,7 +37,7 @@ const NEEDS_GB: u64 = 85;
 pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded from Apple and put together on this computer, the way Anathema's installer does it on a PC.";
 
 /// Where everything comes from: said by the wizard and by `anthem setup`, in these words.
-pub const FROM_APPLE: &str = "macOS itself is always downloaded from Apple to this computer, after you've read Apple's licence, and put together here. Anthem never contains or shares it.";
+pub const FROM_APPLE: &str = "macOS itself is always downloaded from Apple to this computer, after you've read Apple's licence, and put together here. One part of Apple's does not come from Apple's own servers: the Kernel Debug Kit, with the kernel and Apple's drivers. Anathema's installer downloads it from a copy on GitHub that is not Apple's, and checks it against a fixed checksum. Anthem never contains or shares any of this.";
 pub const FROM_ANATHEMA: &str = "Anathema's own parts (installer, translator, drivers, graphics) are downloaded from Anathema's release page.";
 pub const BUILT_HERE: &str = "Anathema's own parts (engine, translator, drivers, graphics) are built on this computer from its source text. Its companion app, which only a Mac can build, comes from Anathema's release page.";
 
