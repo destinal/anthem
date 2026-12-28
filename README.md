@@ -9,12 +9,15 @@ It is made for people who develop for Anathema: testing a kernel extension, tryi
 passing a real device through. Everything the window does, the `anthem` command does too, with JSON where a program
 wants to read it, so scripts and AI agents can drive it.
 
-**State: early.** What is here was started and seen working on one Linux computer (see "What works"). There is no
-release to download.
+**State: early.** What is here was started and seen working on one Linux computer (see "What works"). Releases are source
+only: you build Anthem yourself (see "Build").
 
 ## What works
 
-Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a macOS 27.3 disk built with Anathema:
+Seen on 2026-12-14, Linux (KVM), QEMU 11.1.4 with this repository's patches, a macOS 27.3 disk built with Anathema.
+A macOS that `anthem setup` makes from Anathema's released parts has fewer drivers: no 3D (no Metal), no emulated laptop, no
+Wi-Fi card. Anthem offers its machines only the settings that do something there; what is said of those three below was seen
+with a disk and a stick from an Anathema checkout.
 
 - **Machines.** `anthem create` makes a machine from an existing system disk and stick. By default its disk is an
   overlay: the image it was made from is never written to. `anthem start` boots it to the macOS desktop in the
@@ -114,7 +117,7 @@ after a pause. Any program and any user of this computer can then do anything in
 Without it those three are missing. It is chosen when macOS is set up and can't be changed later without setting it up again.
 
 Anathema's own parts (translator, drivers, graphics) come from its release page. To build them on your computer instead
-(much longer, 30 GB more while it builds; the programs it needs are named before anything starts):
+(40 to 70 minutes longer, 30 GB more while it builds; the programs it needs are named before anything starts):
 
     anthem setup run parts=build                      # commit 123d300bd of github.com/destinal/anathema
     anthem setup run parts=build checkout=DIR         # your own copy; it is only read
@@ -166,6 +169,8 @@ and why it is built so: docs/gpu-3d.md):
     anthem set linux gpu_priority=high
 
 ### A laptop
+
+For a machine with a stick from an Anathema checkout (a macOS from `anthem setup` has no laptop drivers):
 
     anthem set desktop laptop=on gpu=virtio
     anthem stick desktop build               # Anathema's laptop drivers (M27_LAPTOP), in a checkout that has them
