@@ -270,13 +270,15 @@ pub fn stop_job(v: &Version) -> Result<()> {
         .and_then(|t| t.trim().parse().ok())
         .ok_or_else(|| anyhow!("the running set-up was not started as a job: end it where it was started"))?;
     unsafe { libc::kill(-pid, libc::SIGTERM) };
-    for _ in 0..50 {
-        if !running(v) {
-            return Ok(());
-        }
+    let ended = (0..50).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(100));
+        !running(v)
+    });
+    if !ended {
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
     }
-    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    // (its number must not outlive it: a later stop would signal whoever has it then)
+    job_ends(v);
     Ok(())
 }
 

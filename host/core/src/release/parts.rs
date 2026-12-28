@@ -207,11 +207,21 @@ fn published(repository: &str, commit: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// A new folder for a moment, ours alone, with a name nobody can have prepared.
+fn new_folder() -> Result<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let mut name = std::ffi::CString::new(std::env::temp_dir().join("anthem-look-XXXXXX").as_os_str().as_bytes())?.into_bytes_with_nul();
+    // SAFETY: a string that ends with a zero and is ours to write to, as mkdtemp asks for
+    if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+        return Err(std::io::Error::last_os_error()).context("making a temporary folder");
+    }
+    name.pop();
+    Ok(PathBuf::from(std::ffi::OsString::from_vec(name)))
+}
+
 /// Some kilobytes: the names of the files of the repository's newest state (or of `commit`), in a folder that is gone afterwards.
 fn has_script(repository: &str, commit: Option<&str>) -> Result<bool> {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let look = std::env::temp_dir().join(format!("anthem-look-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::create_dir_all(&look)?;
+    let look = new_folder()?;
     let r = (|| {
         git(&look, &["init", "--quiet", "--bare"])?;
         // (a network that swallows everything must not keep the window waiting, and git must not ask for a name and password)
@@ -486,6 +496,16 @@ mod tests {
 
     /// The user's checkout, drivers included, is copied as it is committed: what was changed since is said and left
     /// out, and not a byte of the checkout changes, its index neither.
+    #[test]
+    fn a_folder_for_a_moment_is_ours_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (a, b) = (new_folder().unwrap(), new_folder().unwrap());
+        assert!(a != b && a.is_dir() && a.starts_with(std::env::temp_dir()));
+        assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir(a).unwrap();
+        std::fs::remove_dir(b).unwrap();
+    }
+
     #[test]
     fn a_named_checkout_is_only_read() {
         let d = std::env::temp_dir().join(format!("anthem-parts-{}", std::process::id()));
