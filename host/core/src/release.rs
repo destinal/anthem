@@ -69,18 +69,28 @@ pub struct Account {
     pub password: String,
     /// Anybody who opens the machine is logged in.
     pub autologin: bool,
+    /// Anthem's helper (`HELPER`) is put into the new system: a command line there as its administrator, without a password.
+    pub helper: bool,
 }
+
+/// The program inside macOS that Anthem copies files, opens shared folders and sets the clock with (guest/adbd). Whoever
+/// reaches it is root there and it asks for nothing: it is only in a system whose owner said so. It is reached through the
+/// machine's own console and through a port of 127.0.0.1, never from another computer.
+const HELPER: &[u8] = include_bytes!("../../../guest/adbd/nocry-adbd");
+
+/// What the choice gives and what it costs, in the window and on the command line.
+pub const HELPER_ABOUT: &str = "For copying files in and out, shared folders that open by themselves, and the right time after a pause. Any program and any user of this computer can then do anything in this macOS, without its password. Without it, those three are missing. It can't be changed later without setting macOS up again.";
 
 impl Account {
     pub fn from_json(v: &Value) -> Result<Account> {
         let word = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        let a = Account { user: word("user"), full_name: word("full_name"), password: word("password"), autologin: v["autologin"] == true };
+        let a = Account { user: word("user"), full_name: word("full_name"), password: word("password"), autologin: v["autologin"] == true, helper: v["helper"] == true };
         a.check()?;
         Ok(a)
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"user": self.user, "full_name": self.full_name, "password": self.password, "autologin": self.autologin})
+        json!({"user": self.user, "full_name": self.full_name, "password": self.password, "autologin": self.autologin, "helper": self.helper})
     }
 
     /// Said before anything is fetched; the engine has the last word.
@@ -165,11 +175,14 @@ fn engine_has(option: &str) -> bool {
 
 /// What a machine on this system needs other than the settings' defaults: the released system has the drivers of a PC. Its
 /// disk is NVMe, its network card Intel's; Apple's VirtIO driver is in it only where the engine can add it (--virtio).
+/// adb is on where Anthem's helper is in the system, and pvpanic with it: the engine adds both drivers for it.
 pub fn machine_settings(by_hand: bool) -> Value {
-    if !by_hand && state()["virtio"] == true {
-        json!({"adb": "off"})
+    let (s, on) = (state(), |b: bool| if b { "on" } else { "off" });
+    let helper = !by_hand && s["helper"] == true;
+    if !by_hand && s["virtio"] == true {
+        json!({"adb": on(helper)})
     } else {
-        json!({"adb": "off", "disk_bus": "nvme", "nic": "e1000e", "sound": "hda", "pvpanic": "off"})
+        json!({"adb": on(helper), "disk_bus": "nvme", "nic": "e1000e", "sound": "hda", "pvpanic": on(helper)})
     }
 }
 
@@ -192,9 +205,10 @@ pub fn plan() -> Value {
             "licence": (s.id == "fetch").then_some("Apple's software licence for macOS"), "state": if done(s.id) { "done" } else { "todo" }})).collect::<Vec<_>>(),
         "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| minutes(s)).sum::<u32>(), "ready": disk().is_some(),
         "systems": setup::systems(&v), "running": setup::running(&v), "left_behind": setup::left_behind(),
-        "needs_gb": if disk().is_some() || setup::running(&v) { 0 } else { needs_gb() }, "account": state()["user"], "account_name": state()["full_name"],
+        "needs_gb": if disk().is_some() || setup::running(&v) { 0 } else { needs_gb() }, "account": state()["user"], "account_name": state()["full_name"], "wants": state()["wants"],
         // (null: not known before the installer is here)
-        "autologin": state()["version"].is_string().then(|| engine_has("--autologin")), "installer": installer_image(),
+        "autologin": engine_name().is_some().then(|| engine_has("--autologin") || engine_has("--test-autologin")),
+        "helper": engine_name().is_some().then(|| engine_has("--test-vm")), "helper_about": HELPER_ABOUT, "installer": installer_image(),
         "from_apple": FROM_APPLE, "from_anathema": if parts::building() { BUILT_HERE } else { FROM_ANATHEMA },
         "parts": {"build": parts::building(), "checkout": parts::checkout(), "from": parts::from(),
                   "missing": if parts::building() && !done("parts") { parts::missing() } else { Vec::new() }},
@@ -277,6 +291,7 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
     if !account.user.is_empty() {
         note("user", json!(account.user))?;
         note("full_name", json!(account.full_name))?;
+        note("wants", json!({"autologin": account.autologin, "helper": account.helper}))?;
     }
     if only.is_none_or(|o| o != "get") {
         // (what was started stays as it was started, whatever is proposed to others later)
@@ -508,8 +523,14 @@ fn options(dir: &Path) -> Result<Vec<&'static str>> {
     let help = std::process::Command::new(dir.join("anathema-core")).output().context("starting Anathema's engine")?;
     let help = String::from_utf8_lossy(&[help.stdout, help.stderr].concat()).into_owned();
     ensure!(help.contains("write-stick"), "this version of Anathema's engine is made differently: Anthem has to be updated for it");
-    Ok(["--autologin", "--pci", "--virtio"].into_iter().filter(|o| help.contains(&format!("[{o}"))).collect())
+    let mut has: Vec<&str> = ["--autologin", "--pci", "--virtio"].into_iter().filter(|o| help.contains(&format!("[{o}"))).collect();
+    // (these two are not in its help; the words are in the program where it knows them)
+    let program = std::fs::read(dir.join("anathema-core"))?;
+    has.extend(HIDDEN.iter().filter(|(_, sign)| program.windows(sign.len()).any(|w| w == sign.as_bytes())).map(|(o, _)| *o));
+    Ok(has)
 }
+
+const HIDDEN: &[(&str, &str)] = &[("--test-autologin", "test-autologin"), ("--test-vm", "--test-vm needs assets/nocry-adbd")];
 
 /// zstd frames one after another, as one stream.
 struct Frames<R: BufRead> {
@@ -803,13 +824,22 @@ fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
     if virtio {
         args.push("--virtio".into());
     }
-    if account.autologin && engine_has("--autologin") {
-        args.push("--autologin".into());
+    if let (true, Some(o)) = (account.autologin, ["--autologin", "--test-autologin"].into_iter().find(|o| engine_has(o))) {
+        args.push(o.into());
     } else if account.autologin {
         say(&json!({"kind": "line", "id": "make", "text": "This Anathema can't set up logging in by itself; macOS has it in System Settings, Users & Groups"}));
     }
+    let helper = account.helper && engine_has("--test-vm");
+    if helper {
+        let to = engine(&engine_name().context("the engine is not here yet")?).join("assets/nocry-adbd");
+        std::fs::write(&to, HELPER).with_context(|| to.display().to_string())?;
+        args.push("--test-vm".into());
+    } else if account.helper {
+        say(&json!({"kind": "line", "id": "make", "text": "This Anathema can't put Anthem's helper into macOS: copying files and shared folders that open by themselves will be missing"}));
+    }
     ensure!(drive(&args, Some(&account.password), "make", log, say, &mut |_| ())?.is_none(), "the engine asks for a licence again");
-    note("virtio", json!(virtio))
+    note("virtio", json!(virtio))?;
+    note("helper", json!(helper))
 }
 
 fn write_disk(log: &Path, say: Say) -> Result<()> {

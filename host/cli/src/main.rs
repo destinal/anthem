@@ -127,12 +127,16 @@ usage: anthem <command>
                                      yourself), put together here, and the disk made. The Kernel Debug Kit, one part of
                                      Apple's, comes from a copy on GitHub that is not Apple's, and is checked against a
                                      fixed checksum. It says how much disk space it needs
-  setup run [STEP] [user=NAME] [full_name=NAME] [autologin=on] [--progress json] [--anyway]
+  setup run [STEP] [user=NAME] [full_name=NAME] [autologin=on] [helper=on] [--progress json] [--anyway]
                                      runs the steps that are not done, in order; STEP: that one alone. The account of
                                      the new system is asked for where it is not given, its password always. A run that
                                      was stopped goes on where it was. --progress json: a line of JSON for everything
                                      that happens, for a program; a licence is then answered on standard input with the
-                                     line: AGREE <sha256 of its text>. --anyway: also where the disk has too little room
+                                     line: AGREE <sha256 of its text>. --anyway: also where the disk has too little room.
+                                     helper=on (off where nothing is said): Anthem can work inside this macOS without
+                                     its password: adb, push and pull, shared folders that open by themselves, the
+                                     right time after a pause. Any program and any user of this computer can then do
+                                     anything in it. It can't be changed later without setting macOS up again
   setup run parts=released|build [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL]
                                      Anathema's own parts (translator, drivers, graphics): the released ones, or built
                                      on this computer from its source text: the commit this Anthem was tried with (from

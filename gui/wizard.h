@@ -655,6 +655,8 @@ public:
             passEdit->setText(arg.section(' ', 1));
             passAgain->setText(arg.section(' ', 1));
         }
+        else if (what == "tick")            // "tick helper", "tick autologin"
+            (arg == "helper" ? helper : autologin)->click();
         else if (what == "next")
             next->click();
         else if (what == "back")
@@ -1418,7 +1420,12 @@ private:
         av->addLayout(form);
         autologin = new QCheckBox(tr("Log in without asking for the password"));
         av->addWidget(autologin);
-        av->addWidget(under(tr("Anybody who opens the machine is then logged in.")));
+        autologinAbout = under(tr("Anybody who opens the machine is then logged in."));
+        av->addWidget(autologinAbout);
+        helper = new QCheckBox(tr("Let Anthem work inside macOS without a password"));
+        av->addWidget(helper);
+        helperAbout = under({});
+        av->addWidget(helperAbout);
         accountNote = wrapped();
         tint(accountNote, "stop");
         av->addWidget(accountNote);
@@ -1594,6 +1601,18 @@ private:
         autoInstall->setEnabled(!running && !starting);
         handInstall->setEnabled(!running && !starting);
         accountCard->setVisible(wantsAccount());
+        // (what this Anathema can't do is not offered; before its installer is here nobody knows)
+        const bool canLogin = plan["autologin"] != QJsonValue(false), canHelp = plan["helper"] != QJsonValue(false);
+        for (QWidget *w : {static_cast<QWidget *>(autologin), static_cast<QWidget *>(autologinAbout)})
+            w->setVisible(canLogin);
+        for (QWidget *w : {static_cast<QWidget *>(helper), static_cast<QWidget *>(helperAbout)})
+            w->setVisible(canHelp);
+        if (!wantsSeen && plan["wants"].isObject()) {       // (going on after a stop: as it was ticked then)
+            wantsSeen = true;
+            autologin->setChecked(plan["wants"].toObject()["autologin"].toBool());
+            helper->setChecked(plan["wants"].toObject()["helper"].toBool());
+        }
+        helperAbout->setText(plan["helper_about"].toString());
         if (at == 1 && !parts.isEmpty() && partsOffer.isEmpty() && wantsAccount())
             lookParts();        // (another way was shown when the page opened)
         drawParts();
@@ -2055,7 +2074,7 @@ private:
         draw();
         QByteArray account;
         if (!byHand())
-            account = QJsonDocument(QJsonObject{{"user", userEdit->text()}, {"full_name", fullEdit->text().trimmed()}, {"password", passEdit->text()}, {"autologin", autologin->isChecked()}}).toJson(QJsonDocument::Compact);
+            account = QJsonDocument(QJsonObject{{"user", userEdit->text()}, {"full_name", fullEdit->text().trimmed()}, {"password", passEdit->text()}, {"autologin", autologin->isChecked()}, {"helper", helper->isChecked()}}).toJson(QJsonDocument::Compact);
         async(this, [account] { return take(anthem_setup_release_json(account.constData())); }, [this](const QJsonObject &r) {
             starting = false;
             if (!r["ok"].toBool()) {
@@ -2218,6 +2237,10 @@ private:
     QRadioButton *autoInstall, *handInstall;
     QLineEdit *fullEdit, *userEdit, *passEdit, *passAgain;
     QCheckBox *autologin;
+    QLabel *autologinAbout;
+    QCheckBox *helper;
+    bool wantsSeen = false;
+    QLabel *helperAbout;
     QWidget *partsCard, *partsPick;
     QRadioButton *partsReleased, *partsBuild;
     QLineEdit *partsEdit;

@@ -83,7 +83,12 @@ fn account(args: &[String], from_program: bool) -> Result<Account> {
     if password != ask("The password again", true)? {
         bail!("the two passwords are not the same");
     }
-    let a = Account { full_name: given("full_name=").unwrap_or_default(), user, password, autologin: given("autologin=").as_deref() == Some("on") };
+    let on = |k: &str| match given(k).as_deref() {
+        None | Some("off") => Ok(false),
+        Some("on") => Ok(true),
+        Some(other) => bail!("{k} is on or off, not \"{other}\""),
+    };
+    let a = Account { full_name: given("full_name=").unwrap_or_default(), user, password, autologin: on("autologin=")?, helper: on("helper=")? };
     a.check()?;
     Ok(a)
 }
@@ -225,6 +230,6 @@ pub fn run(args: &[String]) -> Result<i32> {
             setup::stop_job(macos)?;
             Ok(0)
         }
-        Some(other) => bail!("setup, setup stop, or setup run [STEP] [--progress json] [user=NAME] [full_name=NAME] [autologin=on] [parts=released|build] [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL], not \"{other}\""),
+        Some(other) => bail!("setup, setup stop, or setup run [STEP] [--progress json] [user=NAME] [full_name=NAME] [autologin=on] [helper=on] [parts=released|build] [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL], not \"{other}\""),
     }
 }

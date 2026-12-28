@@ -104,6 +104,15 @@ From nothing (85 GB free; about 25 minutes and Apple's download of 10 GB):
     anthem create "Desktop" system=desktop
     anthem start desktop
 
+Nothing that asks for no password is put into macOS by itself. `helper=on` (a tick in the window, off by default) adds
+Anthem's helper ([guest/adbd](guest/adbd/README.md)), a command line inside macOS as its administrator without a password:
+
+    anthem setup run helper=on
+
+With it Anthem copies files in and out (`anthem push`, `pull`, `adb`), shared folders open by themselves, and the clock is right
+after a pause. Any program and any user of this computer can then do anything in that macOS; other computers can't reach it.
+Without it those three are missing. It is chosen when macOS is set up and can't be changed later without setting it up again.
+
 Anathema's own parts (translator, drivers, graphics) come from its release page. To build them on your computer instead
 (much longer, 30 GB more while it builds; the programs it needs are named before anything starts):
 
@@ -201,8 +210,8 @@ says which). Boot args then go onto the copy, and `stick.img` stays as it was bu
 makes the copy again; `anthem stick dev build` writes a new `stick.img` and leaves the copy alone (a start says so).
 
 Autologin is set inside the guest as Anathema's `--test-autologin` sets it (loginwindow's `autoLoginUser`,
-`autoLoginUserScreenLocked`, `/etc/kcpassword`), so it needs the guest's adb daemon (systems Anthem's set-up made
-have it). `/etc/kcpassword` gives the password away to whoever reads it: test machines only. Off keeps it as
+`autoLoginUserScreenLocked`, `/etc/kcpassword`), so it needs the guest's adb daemon (systems set up with
+`helper=on` have it, and those of earlier versions of Anthem). `/etc/kcpassword` gives the password away to whoever reads it: test machines only. Off keeps it as
 `/var/db/anthem-kcpassword` (root only), so that on needs no password again.
 
 `anthem help` lists every command; `anthem settings` every setting with what it needs.
@@ -289,6 +298,7 @@ default BUILD` names. 26C5056a is in `<work>/engine` and `<work>/system`, every 
 | `gui` | the window: Qt 6 Widgets on that interface |
 | `host/cli` | `anthem`, the command line; its `run` is what a started machine is, a process of its own, so machines go on running when the terminal or window that started them is closed |
 | `qemu/`, `build.sh` | the changes to QEMU, applied to one pinned release, and what was learned about QEMU's own devices with macOS: [qemu/README.md](qemu/README.md) |
+| `guest/adbd` | Anthem's helper inside macOS, only in a system whose owner asked for it |
 | `guest/vdagent` | an experiment: the guest's end of QEMU's vdagent channel |
 | `docs/DESIGN.md` | what Anthem is meant to become, and why it is laid out this way |
 

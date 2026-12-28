@@ -92,6 +92,23 @@ fn the_texts_name_both_sources() {
     }
 }
 
+/// The command line inside macOS is there only where it was asked for, and what it means is said beside the choice.
+#[test]
+fn the_helper_is_off_until_it_is_asked_for() {
+    let account = |v: Value| Account::from_json(&v).unwrap();
+    assert!(!account(json!({"user": "a", "password": "b"})).helper);
+    assert!(!account(json!({"user": "a", "password": "b", "helper": "yes"})).helper);
+    assert!(account(json!({"user": "a", "password": "b", "helper": true})).helper);
+    assert_eq!(machine_settings(true)["adb"], "off");
+    assert!(HELPER_ABOUT.contains("without its password") && HELPER_ABOUT.contains("missing"));
+    // nocry-adbd as guest/adbd/build.sh makes it: an x86-64 program that says nothing of where it was built
+    assert_eq!(HELPER[..8], [0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+    let text = String::from_utf8_lossy(HELPER);
+    assert!(!text.contains("/home/") && !text.contains("/Users/"));
+    let wizard = include_str!("../../../../gui/wizard.h");
+    assert!(wizard.contains(r#"plan["helper_about"]"#) && !wizard.contains("helper->setChecked(true)"));
+}
+
 /// What a user gets has no way round Apple's servers and Anathema's signature (run with --release).
 #[test]
 fn test_settings_are_for_tests() {

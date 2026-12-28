@@ -702,7 +702,7 @@ pub extern "C" fn anthem_setup_plan_json() -> *mut c_char {
 
 /// Starts the set-up as a job of its own, which goes on when this program ends: the steps not done yet. Follow it with
 /// anthem_setup_events_json.
-/// account_json: {"user", "full_name", "password", "autologin"}: the new system's account, not kept anywhere here;
+/// account_json: {"user", "full_name", "password", "autologin", "helper"}: the new system's account, not kept anywhere here;
 /// empty or NULL: only the installer is fetched, for a machine to be installed by hand.
 ///
 /// # Safety
