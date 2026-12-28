@@ -22,6 +22,8 @@ const SCRIPT: &str = "tools/release/parts.sh";
 const REPOSITORY: &str = "https://github.com/destinal/anathema";
 const COMMIT: &str = "123d300bdf04d563b85b0ff6cd11dfbc9204d2d5";
 const DRIVERS_REPOSITORY: &str = "https://github.com/destinal/anathema-drivers";
+/// The drivers' commit that goes with it. COMMIT itself still names an older one, without a correction to the Radeon driver.
+const DRIVERS_COMMIT: &str = "1ecdd36486a096da985a0f064b2132c806b60823";
 const DRIVERS: &str = "tools/m27/kext";
 /// Space the copy, the downloads and the builds take while they are there: 26 GB measured in Anathema's own build.
 pub const NEEDS_GB: u64 = 30;
@@ -77,6 +79,17 @@ fn pin() -> Option<String> {
 /// The drivers' address, where it isn't the one the source text names.
 fn drivers_repository() -> Option<String> {
     setting("drivers").or_else(|| (repository() == REPOSITORY).then(|| DRIVERS_REPOSITORY.into()))
+}
+
+/// The drivers' commit, where it isn't the one the source text names: only with the very text Anthem was tried with.
+fn drivers_pin() -> Option<String> {
+    let own = checkout().is_none() && repository() == REPOSITORY && setting("commit").is_none() && setting("drivers").is_none();
+    own.then(|| DRIVERS_COMMIT.into())
+}
+
+/// What a build is of, in one word: the commit, and the drivers' where that isn't the one the commit names.
+fn text_of(commit: &str, drivers: Option<&str>) -> String {
+    drivers.map_or_else(|| commit.to_string(), |d| format!("{commit}.{d}"))
 }
 
 /// Sets the address, the commit and the drivers' address, for a source text other than the one Anthem was tried with.
@@ -235,13 +248,13 @@ fn has_script(repository: &str, commit: Option<&str>) -> Result<bool> {
     r
 }
 
-/// The commit our copy is at and where it came from, written when the copy is whole.
+/// What our copy is of (`text_of`) and where it came from, written when the copy is whole.
 fn begun() -> Option<(String, String)> {
     let t = std::fs::read_to_string(home().join("source/copied")).ok()?;
-    let (commit, from) = t.trim_end().split_once(' ')?;
+    let (text, from) = t.trim_end().split_once(' ')?;
     let named = checkout().map(|c| c.display().to_string());
-    let other_pin = named.is_none() && pin().is_some_and(|p| p != commit);
-    (from == named.unwrap_or_else(repository) && !other_pin).then(|| (commit.to_string(), from.to_string()))
+    let other_pin = named.is_none() && pin().is_some_and(|p| text_of(&p, drivers_pin().as_deref()) != text);
+    (from == named.unwrap_or_else(repository) && !other_pin).then(|| (text.to_string(), from.to_string()))
 }
 
 fn git(at: &Path, args: &[&str]) -> Result<String> {
@@ -260,6 +273,8 @@ struct Build<'a> {
     log: &'a Path,
     say: Say<'a>,
     named: Option<PathBuf>,
+    /// the drivers' commit, where it is another than the source text names
+    drivers: Option<String>,
     src: PathBuf,
     work: PathBuf,
 }
@@ -300,8 +315,10 @@ impl Build<'_> {
         let (repository, pin) = (repository(), pin());
         let (from, commit) = match named {
             // (a build that was begun is finished from the text it was begun with, whatever is published meanwhile)
-            None if at.trim_end().ends_with(&format!(" {repository}")) && pin.as_ref().is_none_or(|p| at.starts_with(p.as_str())) => {
-                return Ok(at.split(' ').next().unwrap_or("").to_string())
+            None if at.trim_end().ends_with(&format!(" {repository}"))
+                && pin.as_ref().is_none_or(|p| at.split(' ').next() == Some(&text_of(p, self.drivers.as_deref()))) =>
+            {
+                return Ok(at.split([' ', '.']).next().unwrap_or("").to_string())
             }
             Some(c) => (c.display().to_string(), git(c, &["rev-parse", "HEAD"])?),
             None if pin.is_some() => (repository, pin.unwrap_or_default()),
@@ -318,7 +335,7 @@ impl Build<'_> {
                 self.line(&format!("{n} changed files in {from} are not committed: they are left out, only what is committed is built"));
             }
         }
-        let whole = format!("{commit} {from}\n");
+        let whole = format!("{} {from}\n", text_of(&commit, self.drivers.as_deref()));
         if at == whole {
             return Ok(commit);
         }
@@ -353,6 +370,13 @@ impl Build<'_> {
             git(&self.src, &["config", &format!("submodule.{DRIVERS}.url"), &u])?;
         }
         self.run(Command::new("git").arg("-C").arg(&self.src).args(["-c", "protocol.file.allow=always", "submodule", "update", "--init"]))?;
+        if let Some(d) = &self.drivers {
+            let at = self.src.join(DRIVERS);
+            self.run(Command::new("git").arg("-C").arg(&at).args(["-c", "protocol.file.allow=always", "fetch", "--quiet", "origin", d]))?;
+            self.run(Command::new("git").arg("-C").arg(&at).args(["-c", "advice.detachedHead=false", "checkout", "--detach", d]))?;
+            // (the build scripts refuse a checkout with changes, and other drivers than the text names are one)
+            git(&self.src, &["config", &format!("submodule.{DRIVERS}.ignore"), "all"])?;
+        }
         std::fs::write(&copied, whole)?;
         Ok(commit)
     }
@@ -400,7 +424,7 @@ fn headers(b: &Build, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
 pub(super) fn build(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
     check()?;
     let root = home().join("source");
-    let b = Build { log, say, named: checkout(), src: root.join("anathema"), work: root.join("work") };
+    let b = Build { log, say, named: checkout(), drivers: drivers_pin(), src: root.join("anathema"), work: root.join("work") };
     std::fs::create_dir_all(b.work.join("tmp"))?;
     let commit = b.copy()?;
     if !done("fetch") {
@@ -408,7 +432,8 @@ pub(super) fn build(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Res
     }
     headers(&b, ask)?;
     let released = state()["version"].as_str().context("the installer is not here yet")?.to_string();
-    let name = format!("{released}+{}", &commit[..12]);
+    let text = text_of(&commit, b.drivers.as_deref());
+    let name = format!("{released}+{}", text_of(&commit[..12], b.drivers.as_ref().map(|d| &d[..12])));
 
     b.line("Building the engine, the loader and the translator");
     b.run(b.cmd("cargo").args(["build", "--locked", "--release", "-p", "anathema-kc", "-p", "anathema-core"]))?;
@@ -424,7 +449,7 @@ pub(super) fn build(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Res
         b.run(b.cmd("bash").arg("tools/m27/rt-manifest.sh").arg(d).env("M27AOT_LIBCXX_INC", libcxx.join("v1")).env("CARGO_TARGET_DIR", b.work.join("target-rt")))
     })?;
 
-    let parts = b.piece("parts", &commit, |d| {
+    let parts = b.piece("parts", &text, |d| {
         b.line("Building the drivers and the graphics (this is the longest part)");
         b.run(b.cmd("bash").arg(SCRIPT).arg(d))
     })?;
@@ -494,8 +519,6 @@ mod tests {
         assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
     }
 
-    /// The user's checkout, drivers included, is copied as it is committed: what was changed since is said and left
-    /// out, and not a byte of the checkout changes, its index neither.
     #[test]
     fn a_folder_for_a_moment_is_ours_alone() {
         use std::os::unix::fs::PermissionsExt;
@@ -506,6 +529,8 @@ mod tests {
         std::fs::remove_dir(b).unwrap();
     }
 
+    /// The user's checkout, drivers included, is copied as it is committed: what was changed since is said and left
+    /// out, and not a byte of the checkout changes, its index neither.
     #[test]
     fn a_named_checkout_is_only_read() {
         let d = std::env::temp_dir().join(format!("anthem-parts-{}", std::process::id()));
@@ -533,7 +558,7 @@ mod tests {
 
         let said = std::cell::RefCell::new(Vec::new());
         let say = |v: &Value| said.borrow_mut().push(v["text"].as_str().unwrap_or("").to_string());
-        let b = Build { log: &d.join("log"), say: &say, named: Some(mine.clone()), src: d.join("copy"), work: d.join("work") };
+        let b = Build { log: &d.join("log"), say: &say, named: Some(mine.clone()), drivers: None, src: d.join("copy"), work: d.join("work") };
         let commit = b.copy().unwrap();
         assert_eq!(commit, git(&mine, &["rev-parse", "HEAD"]).unwrap());
         assert_eq!(std::fs::read_to_string(b.src.join("text")).unwrap(), "committed\n");
@@ -552,6 +577,38 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Drivers newer than the source text names: they are what is built, the text counts as unchanged for its scripts, and
+    /// a copy with the older ones is not used again.
+    #[test]
+    fn the_drivers_are_those_of_the_pin() {
+        let d = std::env::temp_dir().join(format!("anthem-drivers-{}", std::process::id()));
+        let (drivers, text) = (d.join("drivers"), d.join("text"));
+        for r in [&drivers, &text] {
+            std::fs::create_dir_all(r).unwrap();
+            at(r, &["init", "-q"]);
+        }
+        std::fs::write(drivers.join("radeon"), "old\n").unwrap();
+        at(&drivers, &["add", "."]);
+        at(&drivers, &["commit", "-qm", "one"]);
+        at(&text, &["submodule", "--quiet", "add", drivers.to_str().unwrap(), DRIVERS]);
+        at(&text, &["commit", "-qm", "one"]);
+        std::fs::write(drivers.join("radeon"), "new\n").unwrap();
+        at(&drivers, &["commit", "-qam", "two"]);
+        let new = git(&drivers, &["rev-parse", "HEAD"]).unwrap();
+        at(&text.join(DRIVERS), &["fetch", "-q"]);
+
+        let build = |pin: Option<&str>| {
+            let b = Build { log: &d.join("log"), say: &|_| (), named: Some(text.clone()), drivers: pin.map(str::to_string), src: d.join("copy"), work: d.join("work") };
+            assert_eq!(b.copy().unwrap(), git(&text, &["rev-parse", "HEAD"]).unwrap());
+            assert_eq!(git(&b.src, &["status", "--porcelain", "--untracked-files=no"]).unwrap(), "", "parts.sh refuses this");
+            std::fs::read_to_string(b.src.join(DRIVERS).join("radeon")).unwrap()
+        };
+        assert_eq!(build(None), "old\n");
+        assert_eq!(build(Some(&new)), "new\n");
+        assert_eq!(build(None), "old\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn words_that_are_no_choice() {
         for (parts, checkout) in [(Some("released"), Some("/")), (Some("mine"), None), (Some("build"), Some("/no/such/folder")), (None, Some("/"))] {
@@ -562,9 +619,11 @@ mod tests {
     /// The commit that is built by itself is fixed, whole, and in the texts for users; another address has no pin of ours.
     #[test]
     fn the_source_text_is_one_commit() {
-        assert!(COMMIT.len() == 40 && COMMIT.chars().all(|c| c.is_ascii_hexdigit()));
+        for c in [COMMIT, DRIVERS_COMMIT] {
+            assert!(c.len() == 40 && c.chars().all(|c| c.is_ascii_hexdigit()));
+        }
         let readme = include_str!("../../../../README.md");
-        assert!(readme.contains(&COMMIT[..9]) && readme.contains(REPOSITORY.trim_start_matches("https://")), "README.md names another source text");
+        assert!(readme.contains(&COMMIT[..9]) && readme.contains(&DRIVERS_COMMIT[..9]) && readme.contains(REPOSITORY.trim_start_matches("https://")), "README.md names another source text");
     }
 
     /// What is published without the script that builds everything is refused before anything else is fetched.
@@ -597,7 +656,7 @@ mod tests {
     #[test]
     fn a_part_is_whole_or_made_anew() {
         let d = std::env::temp_dir().join(format!("anthem-piece-{}", std::process::id()));
-        let b = Build { log: &d.join("log"), say: &|_| (), named: None, src: d.join("anathema"), work: d.join("work") };
+        let b = Build { log: &d.join("log"), say: &|_| (), named: None, drivers: None, src: d.join("anathema"), work: d.join("work") };
         std::fs::create_dir_all(&b.work).unwrap();
         let n = std::cell::Cell::new(0);
         let make = |of: &str, stop: bool| {

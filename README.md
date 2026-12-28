@@ -132,7 +132,8 @@ Anathema's own parts (translator, drivers, graphics) come from its release page.
     anthem setup run parts=build source=URL commit=HASH [drivers=URL]   # another repository, one commit of it
 
 That commit is the one this version of Anthem was tried with; Anathema's own repository doesn't have the program that builds
-everything yet. The window looks first whether it can be reached and built here, and says why where it can't. What you choose
+everything yet. The drivers come from commit 1ecdd3648 of github.com/destinal/anathema-drivers instead of the older one named in
+that commit: it corrects a fault in the Radeon driver. The window looks first whether it can be reached and built here, and says why where it can't. What you choose
 yourself stays.
 
 Or install macOS yourself, as on a real PC, in a machine with an empty disk and Anathema's installer in a USB port:
