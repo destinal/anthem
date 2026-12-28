@@ -239,3 +239,18 @@ fn an_old_set_up_that_was_not_finished_stands_in_nobodys_way() {
     assert!(setup::plan_text(&p).contains(said));
     assert_eq!(tree(&w.at), before, "nothing of it is touched");
 }
+
+/// A second set-up beside a running one is refused, and leaves the events a window is showing.
+#[test]
+fn a_running_set_up_keeps_its_events() {
+    let _w = Work::new("events");
+    let v = versions::list().remove(0);
+    setup::events_begin(&v).unwrap();
+    let lock = setup::hold(&v).unwrap().unwrap();
+    std::fs::write(setup::events_file(&v), "{}\n").unwrap();
+    assert!(setup::events_begin(&v).is_err());
+    assert_eq!(std::fs::read_to_string(setup::events_file(&v)).unwrap(), "{}\n");
+    drop(lock);
+    setup::events_begin(&v).unwrap();
+    assert_eq!(std::fs::read_to_string(setup::events_file(&v)).unwrap(), "");
+}

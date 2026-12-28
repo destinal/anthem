@@ -210,10 +210,17 @@ pub fn hold(v: &Version) -> Result<Option<std::fs::File>> {
     Ok(lock.try_lock().is_ok().then_some(lock))
 }
 
-/// The job itself. `first`: a line for its standard input, which it reads before anything else.
-pub(crate) fn spawn_job(v: &Version, only: Option<&str>, words: &[String], first: Option<&str>) -> Result<()> {
+/// The events file, empty for a set-up about to begin: not while another runs, whose events a window is showing out of it.
+pub fn events_begin(v: &Version) -> Result<()> {
+    anyhow::ensure!(!running(v), "a set-up is running already: anthem setup says how far it is");
     std::fs::create_dir_all(v.system_dir())?;
     std::fs::write(events_file(v), b"")?;
+    Ok(())
+}
+
+/// The job itself. `first`: a line for its standard input, which it reads before anything else.
+pub(crate) fn spawn_job(v: &Version, only: Option<&str>, words: &[String], first: Option<&str>) -> Result<()> {
+    events_begin(v)?;
     let _ = std::fs::remove_file(answer_file(v));
     let log = std::fs::File::create(v.system_dir().join("job.log"))?;
     let mut args = vec!["setup", "run"];

@@ -197,8 +197,7 @@ pub fn run(args: &[String]) -> Result<i32> {
                 }
             };
             if !job {
-                let _ = std::fs::create_dir_all(macos.system_dir());
-                let _ = std::fs::write(setup::events_file(macos), b"");
+                setup::events_begin(macos)?;
             }
             let ask: &dyn Fn(&Licence) -> bool = if job {
                 &|l: &Licence| setup::await_answer(macos, l)
