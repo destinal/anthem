@@ -48,8 +48,8 @@ pub struct Step {
 pub const STEPS: [Step; 4] = [
     Step { id: "get", title: "Anathema's installer", about: "The published installer (about 150 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
     Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers. Apple's licence is shown first.", minutes: 15 },
-    Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and translates its programs. This is the long part; it is done once, not for every machine.", minutes: 60 },
-    Step { id: "disk", title: "The system disk", about: "The disk all machines start from.", minutes: 3 },
+    Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and translates its programs. This is the long part; it is done once, not for every machine.", minutes: 15 },
+    Step { id: "disk", title: "The system disk", about: "The disk all machines start from.", minutes: 6 },
 ];
 
 /// Who logs in on the new system. The password is never written down here: it goes to the engine's standard input.
@@ -160,11 +160,11 @@ pub fn plan() -> Value {
     let left: Vec<&Step> = STEPS.iter().filter(|s| !done(s.id)).collect();
     json!({
         "macos": v.json(), "versions": crate::versions::describe(), "system": sys(), "free_gb": setup::free_gb(&sys()),
-        "steps": STEPS.iter().map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": s.minutes,
+        "steps": STEPS.iter().map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s),
             "licence": (s.id == "fetch").then_some("Apple's software licence for macOS"), "state": if done(s.id) { "done" } else { "todo" }})).collect::<Vec<_>>(),
-        "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| s.minutes).sum::<u32>(), "ready": disk().is_some(),
+        "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| minutes(s)).sum::<u32>(), "ready": disk().is_some(),
         "systems": setup::systems(&v), "running": setup::running(&v), "running_macos": setup::running_any().map(|v| v.build),
-        "needs_gb": if disk().is_some() { 0 } else { NEEDS_GB.saturating_sub(used_gb()) }, "account": state()["user"],
+        "needs_gb": if disk().is_some() || setup::running(&v) { 0 } else { NEEDS_GB.saturating_sub(used_gb()) }, "account": state()["user"], "account_name": state()["full_name"],
         // (null: not known before the installer is here)
         "autologin": state()["version"].is_string().then(|| engine_has("--autologin")), "installer": installer_image(),
         "from_apple": FROM_APPLE, "from_anathema": FROM_ANATHEMA,
@@ -232,9 +232,10 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
     let account = if done("make") || only.is_some_and(|o| o != "make") { Account::default() } else { account()? };
     if !account.user.is_empty() {
         note("user", json!(account.user))?;
+        note("full_name", json!(account.full_name))?;
     }
     for (n, s) in STEPS.iter().enumerate().filter(|(_, s)| only.is_none_or(|o| o == s.id)) {
-        let event = |state: &str| json!({"kind": "step", "id": s.id, "title": s.title, "about": s.about, "minutes": s.minutes, "n": n + 1, "of": STEPS.len(), "state": state});
+        let event = |state: &str| json!({"kind": "step", "id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s), "n": n + 1, "of": STEPS.len(), "state": state});
         if done(s.id) {
             say(&event("skipped"));
             continue;
@@ -676,8 +677,19 @@ fn fetch(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
 /// The PCI devices the engine is told of (--pci): those Anthem's machines have, not this computer's.
 const DEVICES: &str = "8086:29c0,8086:2918,8086:2922,8086:2930,1b36:000d,1b36:0010,8086:10d3,1234:1111,1af4:1050,1af4:1041,1af4:1042,1af4:1043,1af4:1059,1af4:1053";
 
+/// Programs translated at the same time: two threads stay for the user.
+fn jobs() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 32)
+}
+
+/// About how long a step takes here. Measured with 0.1.3 on 2026-12-28: of 14.5 minutes with 12 jobs, 5.4 were translating,
+/// which is all that gets faster with more threads; the disk 6 minutes with reading it back.
+fn minutes(s: &Step) -> u32 {
+    if s.id == "make" { 10 + 70 / jobs() as u32 } else { s.minutes }
+}
+
 fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
-    let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).clamp(1, 32);
+    let jobs = jobs();
     let mut args = words(&["build", "--cache", "cache", "--out", "out", "--assets"]);
     args.push(engine(state()["version"].as_str().unwrap_or("")).join("assets").to_string_lossy().into_owned());
     args.extend(words(&["--password-stdin", "--installed", "--aot", "all", "--aot-backend", "cranelift", "--jobs"]));

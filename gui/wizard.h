@@ -1228,7 +1228,7 @@ private:
                 next->setVisible(false);
                 if (!foreign && isJob())
                     extra(tr("Stop"), [this] { stop(); });
-                auto *hint = new QLabel(!foreign && !isJob() ? tr("Started in a terminal: it is stopped there.") : tr("You can close this window: set-up goes on."));
+                auto *hint = new QLabel(!foreign && !isJob() ? plan.isEmpty() ? QString() : tr("Started in a terminal: it is stopped there.") : tr("You can close this window: set-up goes on."));
                 QPalette p = hint->palette();
                 p.setColor(QPalette::WindowText, shell::look().softer);
                 hint->setPalette(p);
@@ -1597,8 +1597,11 @@ private:
     {
         bool whole = false;
         const QString wrong = accountWrong(&whole);
-        accountNote->setText(wrong);
-        accountNote->setVisible(!wrong.isEmpty());
+        // (after a stop: the names are known, the password was never written down)
+        const bool again = wrong.isEmpty() && !whole && passEdit->text().isEmpty() && plan["account"].isString();
+        tint(accountNote, again ? "info" : "stop");
+        accountNote->setText(again ? tr("Type the password again to go on. Anthem does not keep it.") : wrong);
+        accountNote->setVisible(!accountNote->text().isEmpty());
     }
 
     void drawRelease()
@@ -1609,6 +1612,9 @@ private:
         autoInstall->setEnabled(!running && !starting);
         handInstall->setEnabled(!running && !starting);
         accountCard->setVisible(wantsAccount());
+        for (auto [field, known] : {std::pair(fullEdit, plan["account_name"]), std::pair(userEdit, plan["account"])})
+            if (field->text().isEmpty() && !field->isModified())
+                field->setText(known.toString());
         const QString apple = plan["from_apple"].toString();
         releaseFrom->setText(apple + QLatin1Char('\n') + plan["from_anathema"].toString());
         releaseFrom->setVisible(!apple.isEmpty());
@@ -1892,7 +1898,7 @@ private:
         logView = new QPlainTextEdit;
         logView->setReadOnly(true);
         logView->setMaximumBlockCount(3000);        // (the recompiling says a line a program: the oldest go)
-        logView->setLineWrapMode(QPlainTextEdit::NoWrap);
+        logView->setLineWrapMode(QPlainTextEdit::WidgetWidth);
         logView->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
         logView->setAccessibleName(tr("What the steps say"));
         // (where its reader puts it - the bars moved by hand, the wheel, the keys - is where it stays)
@@ -2099,7 +2105,7 @@ private:
             noteLevel = level;
             tint(nowNote, level);
         }
-        kindsRow->setVisible(!isRelease() && !running && !starting && !failed() && !plan["ready"].toBool());
+        kindsRow->setVisible(!plan.isEmpty() && !isRelease() && !running && !starting && !failed() && !plan["ready"].toBool());
     }
 
     // ---- the licence a step asks for
@@ -2183,6 +2189,14 @@ private:
     {
         if (starting || running)
             return;
+        bool whole = true;
+        if (wantsAccount())
+            accountWrong(&whole);
+        if (!whole) {       // (the window was closed since)
+            goTo(1);
+            (userEdit->text().isEmpty() ? fullEdit : passEdit)->setFocus();
+            return;
+        }
         starting = true;
         startError.clear();
         draw();
@@ -2216,7 +2230,8 @@ private:
     void stop()
     {
         if (!sure(this, tr("Anthem"), tr("Stop set-up?"),
-                  tr("The step it is at starts over next time; a download and the recompiling go on where they stopped."),
+                  isRelease() ? tr("What is done stays, and it goes on from there next time.")
+                              : tr("The step it is at starts over next time; a download and the recompiling go on where they stopped."),
                   tr("Stop set-up")))
             return;
         const QByteArray m = mac();
