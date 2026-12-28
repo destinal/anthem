@@ -177,6 +177,15 @@ pub(crate) fn qemu_img() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("qemu-img was not found (it comes with QEMU; needed to make a machine's disk)"))
 }
 
+/// Refuses a setting that does nothing in the system the machine has.
+fn can_have(system: &Value, key: &str, value: &Value) -> Result<()> {
+    let v = value.as_str().map_or_else(|| value.to_string(), String::from);
+    if !settings::offered(system, key, &v) {
+        bail!("{key}={v} does nothing in this machine: its macOS has no driver for it");
+    }
+    Ok(())
+}
+
 impl Machine {
     pub fn list() -> Vec<Machine> {
         let mut out: Vec<Machine> = std::fs::read_dir(paths::machines())
@@ -369,7 +378,7 @@ impl Machine {
             bail!("a machine needs a name");
         }
         let installer = (c.disk_from == DiskFrom::Installer).then(|| {
-            crate::release::installer_image().ok_or_else(|| anyhow!("Anathema's installer is not here yet: anthem setup run get macos=release fetches it"))
+            crate::release::installer_image().ok_or_else(|| anyhow!("Anathema's installer is not here yet: anthem setup run get fetches it"))
         });
         let installer = installer.transpose()?;
         let own_boot = installer.is_some() || c.stick.as_os_str().is_empty();
@@ -380,12 +389,15 @@ impl Machine {
             bail!("there is no stick image {}", c.stick.display());
         }
         let mut checked = serde_json::Map::new();
+        let mut system = Value::Null;
         // (what a system of the released installer has drivers for; the caller's own settings go over it)
         if installer.is_some() || crate::release::disk().is_some_and(|d| std::fs::canonicalize(d).ok() == std::fs::canonicalize(&c.disk).ok()) {
-            checked = crate::release::machine_settings(installer.is_some()).as_object().cloned().unwrap_or_default();
+            system = crate::release::machine_system(installer.is_some());
+            checked = system["defaults"].as_object().cloned().unwrap_or_default();
         }
         for (k, v) in c.settings.as_object().into_iter().flatten() {
             if let Some(v) = settings::check(k, v)? {
+                can_have(&system, k, &v)?;
                 checked.insert(k.clone(), v);
             }
         }
@@ -450,6 +462,9 @@ impl Machine {
             if own_boot {
                 meta["boot"] = json!("disk");
             }
+            if !system.is_null() {
+                meta["system"] = system.clone();
+            }
             if let Some(i) = &installer {
                 say("Anathema's installer: in a USB port, until the setting installer is off");
                 meta["installer"] = json!(i);
@@ -489,7 +504,12 @@ impl Machine {
                 }
                 checked.push((k.clone(), Some(json!(n))));
             } else {
-                checked.push((k.clone(), settings::check(k, v)?));
+                let v = settings::check(k, v)?;
+                if let Some(v) = &v {
+                    can_have(&self.meta["system"], k, v)?;
+                }
+                // (back to the default: this machine's, where its system has others)
+                checked.push((k.clone(), v.or_else(|| self.meta["system"]["defaults"].get(k).cloned())));
             }
         }
         if !self.meta["settings"].is_object() {

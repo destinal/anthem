@@ -736,6 +736,71 @@ fn need_words(n: &Need) -> String {
     }
 }
 
+/// The name by which Anthem's helper (release.rs) stands among a system's drivers.
+pub const HELPER: &str = "Anthem's helper";
+
+/// The driver a value needs inside macOS, by the name its file has in Anathema's engine, on a system that engine made.
+/// "" : no released system has one, or nobody has seen it work there. None: none is needed.
+fn driver(key: &str, value: &str) -> Option<&'static str> {
+    Some(match (key, value) {
+        ("nic", "e1000e" | "i210" | "i350" | "igb") => "AnathemaEM",
+        ("nic", "i219" | "i82579") => "AnathemaGbE",
+        ("nic", "rtl8111" | "rtl8111h") => "AnathemaRE",
+        ("nic", "rtl8125" | "rtl8126") => "AnathemaRGE",
+        ("nic", "i226") => "AnathemaIGC",
+        ("nic", "aqc107" | "aqc113") => "AnathemaAQ",
+        ("nic", "bcm57766") => "AnathemaBGE",
+        ("nic", "ar8171") => "AnathemaALC",
+        ("nic", "x550" | "x520") => "AnathemaIX",
+        ("nic", "yukon") => "AnathemaMSK",
+        ("nic", "rtl8153" | "rtl8156" | "ax88179") => "",
+        ("wifi", "ax200" | "ax201") => "AnxWiFi80211",
+        ("gpu", "virtio") | ("displays" | "gpu_blob", _) => "AnathemaFB",
+        ("gpu", "virtio-3d") | ("gpu_priority" | "gpu_vulkan", _) => "AnathemaMetal",
+        ("sound", "hda") => "AnathemaHDA",
+        ("nic" | "disk_bus" | "sound", "virtio") | ("input", "virtio" | "virtio-mouse") | ("vsock", _) => "AppleVirtIO",
+        ("adb" | "share" | "share_tag", _) => HELPER,
+        ("pvpanic" | "on_panic", _) => "ApplePVPanic",
+        // (both need a stick built for them; such a machine has none, and starts from its own disk)
+        ("iommu" | "macos" | "stick_writable" | "laptop" | "battery_design" | "battery_full" | "battery_cycles", _) => "",
+        (k, _) if k.starts_with("laptop_") => "",
+        _ => return None,
+    })
+}
+
+/// Whether a value can do anything in a machine whose system has these drivers (`release::machine_system`). A machine that
+/// says nothing of its system is asked nothing.
+pub fn offered(system: &Value, key: &str, value: &str) -> bool {
+    let Some(have) = system["drivers"].as_array() else { return true };
+    // (what is switched off needs no driver; the machine's own default never does)
+    let quiet = matches!(value, "off" | "none" | "") && find(key).is_some_and(|s| !matches!(s.kind, Kind::Int { .. }));
+    quiet || system["defaults"][key] == value || driver(key, value).is_none_or(|d| have.iter().any(|h| h == d))
+}
+
+/// `describe` for a machine: what its system has no driver for is not in it, and the defaults are those it was made with.
+pub fn describe_for(system: &Value, settings: &Value) -> Value {
+    let mut all = describe(Some(settings));
+    if system["drivers"].is_array() {
+        for s in all.as_array_mut().unwrap() {
+            let (key, value) = (s["key"].as_str().unwrap_or("").to_string(), s["value"].as_str().unwrap_or("").to_string());
+            if let Some(d) = system["defaults"].get(&key) {
+                s["default"] = d.clone();
+                s["is_default"] = json!(*d == value);
+            }
+            if let Some(c) = s["choices"].as_array_mut() {
+                c.retain(|c| c["value"] == value || offered(system, &key, c["value"].as_str().unwrap_or("")));
+            }
+        }
+        // (a setting with nothing to choose; one that is set all the same stays, so that it can be taken back)
+        all.as_array_mut().unwrap().retain(|s| {
+            let (key, value) = (s["key"].as_str().unwrap_or(""), s["value"].as_str().unwrap_or(""));
+            let some = if s["kind"] == "choice" { s["choices"].as_array().is_some_and(|c| c.len() > 1) } else { driver(key, "on").is_none_or(|_| offered(system, key, "on")) };
+            some || s["default"] != value
+        });
+    }
+    all
+}
+
 /// The catalogue for a window or a script; with `settings`, each entry also has the machine's value.
 pub fn describe(settings: Option<&Value>) -> Value {
     Value::Array(
@@ -794,6 +859,29 @@ pub fn help_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A machine of the released system offers what does something there, and nothing else.
+    #[test]
+    fn only_what_the_system_has_a_driver_for_is_offered() {
+        let system = json!({"drivers": ["AnathemaEM", "AnathemaRE", "AnathemaRGE", "AnathemaFB", "AnathemaHDA", "AnxWiFi80211"],
+            "defaults": {"adb": "off", "disk_bus": "nvme", "nic": "e1000e", "sound": "hda", "pvpanic": "off"}});
+        let shown = describe_for(&system, &system["defaults"]);
+        let find = |k: &str| shown.as_array().unwrap().iter().find(|s| s["key"] == k);
+        let values = |k: &str| find(k).unwrap()["choices"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(values("nic"), ["e1000e", "rtl8111", "rtl8111h", "rtl8125", "i210", "i350", "igb", "rtl8126"]);
+        assert_eq!(values("gpu"), ["std", "virtio"]);
+        assert_eq!(values("wifi"), ["off", "ax200", "ax201"]);
+        for gone in ["laptop", "laptop_lid", "battery_cycles", "gpu_vulkan", "adb", "share", "vsock", "iommu", "disk_bus", "macos", "pvpanic"] {
+            assert!(find(gone).is_none(), "{gone}");
+        }
+        for there in ["cpus", "memory", "network", "forward", "displays", "gpu", "input"] {
+            assert!(find(there).is_some(), "{there}");
+        }
+        assert_eq!((&find("nic").unwrap()["default"], &find("nic").unwrap()["is_default"]), (&json!("e1000e"), &json!(true)));
+        assert!(!offered(&system, "laptop", "on") && offered(&system, "laptop", "off") && offered(&system, "sound", "hda"));
+        // a machine of another system is as it always was
+        assert_eq!(describe_for(&Value::Null, &json!({})), describe(Some(&json!({}))));
+    }
 
     #[test]
     fn every_default_passes_its_own_check() {

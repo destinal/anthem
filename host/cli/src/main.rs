@@ -363,7 +363,7 @@ fn main() {
             "settings" => {
                 let m = args.get(1).filter(|a| !a.starts_with("--")).map(|id| Machine::open(id)).transpose()?;
                 if has(&args, "--json") {
-                    show(&settings::describe(m.as_ref().map(|m| m.settings())));
+                    show(&m.as_ref().map_or_else(|| settings::describe(None), |m| settings::describe_for(&m.meta["system"], m.settings())));
                 } else if let Some(m) = m {
                     for s in settings::CATALOGUE {
                         let changed = m.settings().get(s.key).is_some_and(|v| !v.is_null());

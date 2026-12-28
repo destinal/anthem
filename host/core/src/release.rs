@@ -9,6 +9,7 @@
 //!   system/disk.img     the system disk: partitioned as the installer partitions a PC's, with its own boot partition
 //!   system/state.json   the release and macOS version, the account's name, which licence text was accepted
 
+use crate::settings;
 use crate::setup::{self, Licence, Say};
 use crate::versions::Version;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -184,6 +185,29 @@ pub fn machine_settings(by_hand: bool) -> Value {
     } else {
         json!({"adb": on(helper), "disk_bus": "nvme", "nic": "e1000e", "sound": "hda", "pvpanic": on(helper)})
     }
+}
+
+/// The drivers in the system an engine makes: those it carries (it takes them all), and what its helper brings. The settings
+/// of a machine offer only what there is a driver for (settings.rs, `offered`).
+fn drivers(assets: &Path, helper: bool) -> Vec<String> {
+    let mut d: Vec<String> = std::fs::read_dir(assets)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".kext").or(e.file_name().to_str()?.strip_suffix(".bundle"))?.to_string()))
+        .collect();
+    if helper {
+        d.extend(["AppleVirtIO", "ApplePVPanic", settings::HELPER].map(String::from));
+    }
+    d.sort();
+    d
+}
+
+/// What a new machine keeps of the system it is made from: the drivers, and the settings that are its defaults.
+pub fn machine_system(by_hand: bool) -> Value {
+    let s = state();
+    let drivers = if by_hand { json!(engine_name().map(|e| drivers(&engine(&e).join("assets"), false))) } else { s["drivers"].clone() };
+    json!({"drivers": drivers, "defaults": machine_settings(by_hand)})
 }
 
 fn done(id: &str) -> bool {
@@ -839,7 +863,8 @@ fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
     }
     ensure!(drive(&args, Some(&account.password), "make", log, say, &mut |_| ())?.is_none(), "the engine asks for a licence again");
     note("virtio", json!(virtio))?;
-    note("helper", json!(helper))
+    note("helper", json!(helper))?;
+    note("drivers", json!(drivers(&engine(&engine_name().context("the engine is not here yet")?).join("assets"), helper)))
 }
 
 fn write_disk(log: &Path, say: Say) -> Result<()> {

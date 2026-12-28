@@ -100,7 +100,7 @@ pub unsafe extern "C" fn anthem_settings_json(id: *const c_char) -> *mut c_char 
     let id = text(id);
     guarded(move || {
         let m = if id.is_empty() { None } else { Some(Machine::open(&id)?) };
-        Ok(json!({"settings": settings::describe(m.as_ref().map(|m| m.settings()))}))
+        Ok(json!({"settings": m.as_ref().map_or_else(|| settings::describe(None), |m| settings::describe_for(&m.meta["system"], m.settings()))}))
     })
 }
 
