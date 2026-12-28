@@ -106,6 +106,8 @@ fn the_helper_is_off_until_it_is_asked_for() {
     let text = String::from_utf8_lossy(HELPER);
     assert!(!text.contains("/home/") && !text.contains("/Users/"));
     let wizard = include_str!("../../../../gui/wizard.h");
+    // building Anathema's parts here is there to be chosen; the released ones are what the window starts with
+    assert!(wizard.contains("partsReleased->setChecked(true)"));
     assert!(wizard.contains(r#"plan["helper_about"]"#) && !wizard.contains("helper->setChecked(true)"));
 }
 

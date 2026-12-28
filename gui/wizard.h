@@ -1353,7 +1353,7 @@ private:
         pv->addWidget(under(tr("Faster. They are downloaded from Anathema's release page.")));
         partsBuild = new QRadioButton(tr("Build them on this computer"));
         pv->addWidget(partsBuild);
-        pv->addWidget(under(tr("The translator, the drivers and the graphics are built from Anathema's source text. This takes much longer.")));
+        pv->addWidget(under(tr("The translator, the drivers and the graphics are built from Anathema's source text. This takes 40 to 70 minutes longer and needs 30 GB more disk space while it runs.")));
         partsWhy = under(QString());
         pv->addWidget(partsWhy);
         auto *pw = new QHBoxLayout;
@@ -1483,16 +1483,13 @@ private:
         });
     }
 
-    // Building here is what Anthem proposes wherever it works; else the released parts. What the user chose, or a set-up
-    // that was begun, is never changed to building; a choice that can't be carried out any more is open again.
+    // The released parts are what is chosen until the user chooses. A choice of building here that can't be carried out
+    // any more is open again.
     void propose()
     {
         if (running || starting || partsBusy || !wantsAccount())
             return;
-        if (partsOffer == QLatin1String("ready") && at == 1 && !partsTouched && !parts["chosen"].toBool() && parts["missing"].toArray().isEmpty()) {
-            partsBuild->setChecked(true);
-            setParts();
-        } else if (partsOffer != QLatin1String("ready") && partsBuild->isChecked() && partsEdit->text().trimmed().isEmpty()) {
+        if (partsOffer != QLatin1String("ready") && partsBuild->isChecked() && partsEdit->text().trimmed().isEmpty()) {
             partsReleased->setChecked(true);
             partsBusy = true;
             async(this, [] { return take(anthem_setup_parts_json("{\"open\":true}")); }, [this](const QJsonObject &o) {
@@ -2164,8 +2161,11 @@ private:
         if (plan["installer"].isString() && (byHand() || systems.isEmpty()))
             systems = {QJsonObject{{"kind", "installer"}, {"label", plan["macos"].toObject()["label"]}}};
         doneTitle->setText(systems.isEmpty() ? tr("There is no system yet") : byHand() ? tr("Anathema's installer is ready") : tr("macOS is set up"));
-        doneLead->setText(systems.isEmpty() ? tr("The build has steps left.") : QString());
-        doneLead->setVisible(systems.isEmpty());
+        doneLead->setText(systems.isEmpty() ? tr("The build has steps left.")
+                          : byHand()        ? QString()
+                                            : tr("A machine's first start takes longer than later ones: several minutes on a busy computer. Until the login window "
+                                                 "comes, its screen shows white text that can stand still for a while."));
+        doneLead->setVisible(!doneLead->text().isEmpty());
         QStringList now;
         for (const auto &v : systems)
             now << v.toObject()["kind"].toString() + '|' + v.toObject()["disk"].toString();
