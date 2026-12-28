@@ -3,6 +3,7 @@ name = "anthem-core"
 description = "Anthem's library: macOS virtual machines on QEMU and KVM, their settings, starting them and talking to them"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

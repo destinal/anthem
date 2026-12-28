@@ -3,6 +3,7 @@ name = "anthem"
 description = "Anthem from the command line; also what keeps a started machine's QEMU and helpers together"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

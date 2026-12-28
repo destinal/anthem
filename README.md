@@ -93,14 +93,14 @@ computer passed to a machine.
     gui/build/anthem-gui                     # the window (--show ID: with that machine's window; --start ID: started, too)
     ./install.sh                             # for yourself, without root: ~/.local/bin/anthem and anthem-gui, a menu entry
 
-Needs Linux with KVM (`/dev/kvm`), a Rust toolchain, Qt 6 and CMake for the window, and for QEMU: git, a C compiler, meson, ninja, glib2, pixman,
+Needs Linux with KVM (`/dev/kvm`), Rust 1.89 or newer, Qt 6 and CMake for the window, and for QEMU: git, a C compiler, meson, ninja, glib2, pixman,
 libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where --tools` says what it found. For `gpu=virtio-3d`
 build.sh also builds virglrenderer (pinned, MIT) and needs epoxy, gbm, libdrm and the Vulkan loader's development files
 (Debian: `libepoxy-dev libgbm-dev libdrm-dev libvulkan-dev`; Arch: `libepoxy mesa libdrm vulkan-icd-loader`); `ANTHEM_3D=off` leaves it out.
 
 ## A first machine
 
-From nothing (85 GB free; 20 to 45 minutes, and Apple's download of 10 GB):
+From nothing (85 GB free; 30 to 45 minutes on a PC with 20 threads, and Apple's download of 10 GB):
 
     anthem doctor
     anthem setup                             # the steps, and how far they are

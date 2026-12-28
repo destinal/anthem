@@ -818,15 +818,25 @@ fn drive(args: &[String], stdin: Option<&str>, id: &str, log: &Path, say: Say, s
         writeln!(log, "{l}")?;
     }
     let status = child.wait()?;
-    match (status.success(), licence, error) {
-        (true, ..) => Ok(None),
-        (_, Some(l), _) => Ok(Some(l)),
-        (_, _, Some(e)) => {
-            let hint = e["hint"].as_str().filter(|h| !h.is_empty()).map(|h| format!(" ({h})")).unwrap_or_default();
-            bail!("{}{hint}", e["text"].as_str().unwrap_or("Anathema's engine stopped"))
-        }
-        _ => bail!("Anathema's engine ended early ({status})"),
+    if status.success() {
+        return Ok(None);
     }
+    stopped(licence, error).with_context(|| format!("Anathema's engine ended early ({status})"))?
+}
+
+/// What an engine that ended with a failure stopped at: Apple's licence, to be put to the user, or an error in words. It shows the
+/// licence each time, also when the yes to it came along: only its last word says whether that is why it stopped.
+fn stopped(licence: Option<Value>, error: Option<Value>) -> Option<Result<Option<Value>>> {
+    let Some(e) = error else { return licence.map(|l| Ok(Some(l))) };
+    if e["code"] == "license" && licence.is_some() {
+        return Some(Ok(licence));
+    }
+    let text = e["text"].as_str().unwrap_or("Anathema's engine stopped");
+    if e["code"] == "fetch" {
+        return Some(Err(anyhow!("the download broke off: is this computer connected to the internet? What is here is kept: start set-up again to go on")));
+    }
+    let hint = e["hint"].as_str().filter(|h| !h.is_empty()).map(|h| format!(" ({h})")).unwrap_or_default();
+    Some(Err(anyhow!("{text}{hint}")))
 }
 
 fn words(w: &[&str]) -> Vec<String> {

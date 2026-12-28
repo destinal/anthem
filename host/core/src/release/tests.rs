@@ -176,3 +176,17 @@ fn a_silent_download_ends_and_keeps_what_is_here() {
     assert!(!answered(&because(ureq::Error::HostNotFound)) && !answered(&because(ureq::Error::ConnectionFailed)));
     assert!(answered(&because(ureq::Error::StatusCode(416))) && answered(&anyhow!("the download can't be continued")));
 }
+
+/// The engine shows Apple's licence each time, before the download too: a download that breaks off after the yes is said
+/// as that, and doesn't end as "the licence could not be read". (Events as the engine of 0.1.4 sends them.)
+#[test]
+fn a_broken_download_is_not_taken_for_the_licence() {
+    let shown = || Some(json!({"event": "license", "sha256": "00", "text": "..."}));
+    let error = |code: &str| Some(json!({"event": "error", "code": code, "text": "why", "hint": "what to do"}));
+    let words = |l, e| stopped(l, e).unwrap().unwrap_err().to_string();
+    assert_eq!(stopped(shown(), error("license")).unwrap().unwrap(), shown());
+    assert!(words(shown(), error("fetch")).contains("broke off"));
+    assert_eq!(words(shown(), error("space")), "why (what to do)");
+    assert_eq!(words(None, error("failed")), "why (what to do)");
+    assert!(stopped(None, None).is_none());
+}

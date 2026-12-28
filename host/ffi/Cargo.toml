@@ -3,6 +3,7 @@ name = "anthem-ffi"
 description = "C interface to anthem-core for the Qt front end"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 
