@@ -107,12 +107,13 @@ From nothing (85 GB free; about 25 minutes and Apple's download of 10 GB):
 Anathema's own parts (translator, drivers, graphics) come from its release page. To build them on your computer instead
 (much longer, 30 GB more while it builds; the programs it needs are named before anything starts):
 
-    anthem setup run parts=build                      # the newest source text from Anathema's repository
+    anthem setup run parts=build                      # commit 123d300bd of github.com/destinal/anathema
     anthem setup run parts=build checkout=DIR         # your own copy; it is only read
     anthem setup run parts=build source=URL commit=HASH [drivers=URL]   # another repository, one commit of it
 
-The window asks GitHub first whether what Anathema has published can be built, and proposes building wherever it can; until
-then it proposes the released parts and says why. What you choose yourself stays.
+That commit is the one this version of Anthem was tried with; Anathema's own repository doesn't have the program that builds
+everything yet. The window looks first whether it can be reached and built here, and says why where it can't. What you choose
+yourself stays.
 
 Or install macOS yourself, as on a real PC, in a machine with an empty disk and Anathema's installer in a USB port:
 

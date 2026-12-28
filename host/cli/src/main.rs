@@ -135,9 +135,9 @@ usage: anthem <command>
                                      line: AGREE <sha256 of its text>. --anyway: also where the disk has too little room
   setup run parts=released|build [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL]
                                      Anathema's own parts (translator, drivers, graphics): the released ones, or built
-                                     on this computer from its source text: that of Anathema's repository, of another one
-                                     (source=, commit=, drivers=: kept; one given empty goes back), or DIR, which is only
-                                     read. Takes much longer; programs that lack are named first. sdk=: a macOS SDK you
+                                     on this computer from its source text: the commit this Anthem was tried with (from
+                                     github.com/destinal/anathema), another repository or commit (source=, commit=,
+                                     drivers=: kept; one given empty goes back), or DIR, which is only read. Takes much longer; programs that lack are named first. sdk=: a macOS SDK you
                                      have, in place of a download. The choice is kept
   setup stop                         ends a set-up the window started, with the step it is at
   engine [macos=BUILD] [--json]      the Anathema checkout that builds a version's sticks: where it is, what it can

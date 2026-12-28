@@ -17,7 +17,11 @@ use std::process::Command;
 
 /// Builds everything that runs in macOS' kernel, and the graphics.
 const SCRIPT: &str = "tools/release/parts.sh";
-const REPOSITORY: &str = "https://github.com/summythq/anathema";
+/// The source text that is built where nobody names another: one commit, the one this Anthem was tried with. (Anathema's own
+/// repository doesn't have the program that builds everything yet; this copy of it does.)
+const REPOSITORY: &str = "https://github.com/destinal/anathema";
+const COMMIT: &str = "123d300bdf04d563b85b0ff6cd11dfbc9204d2d5";
+const DRIVERS_REPOSITORY: &str = "https://github.com/destinal/anathema-drivers";
 const DRIVERS: &str = "tools/m27/kext";
 /// Space the copy, the downloads and the builds take while they are there: 26 GB measured in Anathema's own build.
 pub const NEEDS_GB: u64 = 30;
@@ -65,8 +69,19 @@ fn repository() -> String {
     setting("source").unwrap_or_else(|| REPOSITORY.into())
 }
 
-/// Sets the address, the commit and the drivers' address, for a source text other than the published one's newest.
-/// What is not given stays; an empty one goes back to what it is by itself (the drivers': what the text names).
+/// The commit of it, where one is fixed; else its newest is taken.
+fn pin() -> Option<String> {
+    setting("commit").or_else(|| (repository() == REPOSITORY).then(|| COMMIT.into()))
+}
+
+/// The drivers' address, where it isn't the one the source text names.
+fn drivers_repository() -> Option<String> {
+    setting("drivers").or_else(|| (repository() == REPOSITORY).then(|| DRIVERS_REPOSITORY.into()))
+}
+
+/// Sets the address, the commit and the drivers' address, for a source text other than the one Anthem was tried with.
+/// What is not given stays; an empty one goes back to what it is by itself (another address: its newest commit, and the
+/// drivers' address the text names).
 pub fn set_source(source: Option<&str>, commit: Option<&str>, drivers: Option<&str>) -> Result<()> {
     if source.is_none() && commit.is_none() && drivers.is_none() {
         return Ok(());
@@ -168,7 +183,7 @@ pub fn offered() -> &'static str {
     if building() && super::done("parts") || checkout().is_some() || begun().is_some() {
         return "ready";
     }
-    offered_by(&repository(), setting("commit").as_deref())
+    offered_by(&repository(), pin().as_deref())
 }
 
 fn offered_by(repository: &str, commit: Option<&str>) -> &'static str {
@@ -184,7 +199,7 @@ pub fn source() -> Result<()> {
     if checkout().is_some() || begun().is_some() {
         return Ok(());
     }
-    published(&repository(), setting("commit").as_deref())
+    published(&repository(), pin().as_deref())
 }
 
 fn published(repository: &str, commit: Option<&str>) -> Result<()> {
@@ -215,7 +230,7 @@ fn begun() -> Option<(String, String)> {
     let t = std::fs::read_to_string(home().join("source/copied")).ok()?;
     let (commit, from) = t.trim_end().split_once(' ')?;
     let named = checkout().map(|c| c.display().to_string());
-    let other_pin = named.is_none() && setting("commit").is_some_and(|p| p != commit);
+    let other_pin = named.is_none() && pin().is_some_and(|p| p != commit);
     (from == named.unwrap_or_else(repository) && !other_pin).then(|| (commit.to_string(), from.to_string()))
 }
 
@@ -267,12 +282,12 @@ impl Build<'_> {
         choice()["sdk"].as_str().map(PathBuf::from).unwrap_or_else(|| self.work.join("sdk/MacOSX.sdk"))
     }
 
-    /// Our own copy of the source text, at the commit the user's checkout is at (or the newest of the repository).
+    /// Our own copy of the source text, at the commit the user's checkout is at (or the fixed one, or the newest).
     fn copy(&self) -> Result<String> {
         let named = &self.named;
         let copied = self.src.with_file_name("copied");
         let at = std::fs::read_to_string(&copied).unwrap_or_default();
-        let (repository, pin) = (repository(), setting("commit"));
+        let (repository, pin) = (repository(), pin());
         let (from, commit) = match named {
             // (a build that was begun is finished from the text it was begun with, whatever is published meanwhile)
             None if at.trim_end().ends_with(&format!(" {repository}")) && pin.as_ref().is_none_or(|p| at.starts_with(p.as_str())) => {
@@ -309,6 +324,10 @@ impl Build<'_> {
         self.line(&format!("Copying Anathema's source text {} from {from}", &commit[..9]));
         // (no hard links: the copy shares no file with the checkout)
         self.run(Command::new("git").args(["clone", "--no-hardlinks", "--no-checkout", &from]).arg(&self.src))?;
+        if named.is_none() {
+            // (a commit no branch leads to any more is not in the clone, but still to be had by its name)
+            self.run(Command::new("git").arg("-C").arg(&self.src).args(["fetch", "--quiet", "origin", &commit]))?;
+        }
         self.run(Command::new("git").arg("-C").arg(&self.src).args(["-c", "advice.detachedHead=false", "checkout", "--detach", &commit]))?;
         let drivers = git(&self.src, &["rev-parse", &format!("HEAD:{DRIVERS}")])?;
         if let Some(c) = named {
@@ -320,7 +339,7 @@ impl Build<'_> {
                 git(&self.src, &["config", &format!("submodule.{DRIVERS}.url"), &u])?;
             }
         }
-        if let (None, Some(u)) = (named, setting("drivers")) {
+        if let (None, Some(u)) = (named, drivers_repository()) {
             git(&self.src, &["config", &format!("submodule.{DRIVERS}.url"), &u])?;
         }
         self.run(Command::new("git").arg("-C").arg(&self.src).args(["-c", "protocol.file.allow=always", "submodule", "update", "--init"]))?;
@@ -518,6 +537,14 @@ mod tests {
         for (parts, checkout) in [(Some("released"), Some("/")), (Some("mine"), None), (Some("build"), Some("/no/such/folder")), (None, Some("/"))] {
             assert!(choose_words(parts, checkout, None).is_err(), "{parts:?} {checkout:?}");
         }
+    }
+
+    /// The commit that is built by itself is fixed, whole, and in the texts for users; another address has no pin of ours.
+    #[test]
+    fn the_source_text_is_one_commit() {
+        assert!(COMMIT.len() == 40 && COMMIT.chars().all(|c| c.is_ascii_hexdigit()));
+        let readme = include_str!("../../../../README.md");
+        assert!(readme.contains(&COMMIT[..9]) && readme.contains(REPOSITORY.trim_start_matches("https://")), "README.md names another source text");
     }
 
     /// What is published without the script that builds everything is refused before anything else is fetched.
