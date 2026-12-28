@@ -186,6 +186,15 @@ fn can_have(system: &Value, key: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
+/// What tells one system disk from another, wherever the file lies: the number its partition table was given when it was
+/// made. None: no raw image with such a table.
+fn disk_id(image: &Path) -> Option<String> {
+    use std::os::unix::fs::FileExt;
+    let mut b = [0; 72];
+    std::fs::File::open(image).ok()?.read_exact_at(&mut b, 512).ok()?;
+    (b.starts_with(b"EFI PART")).then(|| b[56..].iter().map(|x| format!("{x:02x}")).collect())
+}
+
 impl Machine {
     pub fn list() -> Vec<Machine> {
         let mut out: Vec<Machine> = std::fs::read_dir(paths::machines())
@@ -424,7 +433,7 @@ impl Machine {
                     if !out.status.success() {
                         bail!("qemu-img could not make the disk: {}", String::from_utf8_lossy(&out.stderr).trim());
                     }
-                    json!({"from": "overlay", "base": base})
+                    json!({"from": "overlay", "base": base, "base_id": disk_id(&base)})
                 }
                 DiskFrom::Copy => {
                     if format != "qcow2" {
@@ -615,6 +624,7 @@ impl Machine {
     /// A suspended machine's start: the run reads its state back (suspend::incoming); this returns once the guest
     /// goes on, or with why it did not (its saved state is kept then).
     fn resume_with(&mut self, saved: &Value, tied: bool) -> Result<(Option<String>, Option<Tie>)> {
+        self.check_base()?;
         let mut notes = crate::suspend::check(self, saved)?;
         crate::suspend::resume_plan(saved)?;
         notes.push(format!("Resumed: it was suspended {}", crate::suspend::ago(saved["saved"].as_f64().unwrap_or(0.0))));
@@ -660,6 +670,24 @@ impl Machine {
             std::thread::sleep(Duration::from_millis(150));
         }
         Ok(tie)
+    }
+
+    /// The disk under an overlay has to be the one the machine was made from: on another one, in its place under the same
+    /// name, its macOS would be damaged at the first start. (Machines made before the id was kept have none.)
+    pub fn check_base(&self) -> Result<()> {
+        let how = &self.meta["disk"];
+        let Some(base) = how["base"].as_str().filter(|_| how["from"] == "overlay").map(Path::new) else { return Ok(()) };
+        if !base.is_file() {
+            bail!("the disk this machine was made from is gone: {}. Without it the machine can't start; put it back if you still have it. Nothing of the machine was changed", base.display());
+        }
+        if how["base_id"].as_str().is_some_and(|id| disk_id(base).as_deref() != Some(id)) {
+            bail!(
+                "{} is not the disk this machine was made from (macOS was set up again in its place?). The machine was not started, since that would damage \
+                 its macOS. It starts again when the old disk is back; if that is gone, make a new machine and delete this one",
+                base.display()
+            );
+        }
+        Ok(())
     }
 
     /// Pulls the plug: QEMU is told to quit. What the guest had not written to its disk is lost.

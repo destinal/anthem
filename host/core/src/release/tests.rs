@@ -145,3 +145,34 @@ fn an_engine_that_can_is_told_to_make_no_second_copy() {
     assert!(no_second_copy(false).is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A connection that goes silent ends the download in words, what came before it is passed on whole, and only a server's
+/// answer (not a missing connection) makes a half download begin anew.
+#[test]
+fn a_silent_download_ends_and_keeps_what_is_here() {
+    struct Silent(usize);
+    impl Read for Silent {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+            let n = b.len().min(self.0).min(1000);
+            b[..n].fill(7);
+            self.0 -= n;
+            Ok(n)
+        }
+    }
+    let soon = std::time::Duration::from_millis(200);
+    let mut got = Vec::new();
+    let why = Live::new(Silent(1_000_500), soon).read_to_end(&mut got).unwrap_err();
+    assert_eq!((got.len(), why.kind()), (1_000_500, std::io::ErrorKind::TimedOut));
+    assert!(why.to_string().contains("What is here is kept"));
+    let whole: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    got.clear();
+    Live::new(std::io::Cursor::new(whole.clone()), soon * 100).read_to_end(&mut got).unwrap();
+    assert!(got == whole);
+
+    let because = |e: ureq::Error| anyhow::Error::from(e).context("fetching");
+    assert!(!answered(&because(ureq::Error::HostNotFound)) && !answered(&because(ureq::Error::ConnectionFailed)));
+    assert!(answered(&because(ureq::Error::StatusCode(416))) && answered(&anyhow!("the download can't be continued")));
+}

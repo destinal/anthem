@@ -80,7 +80,7 @@ pub struct Account {
 const HELPER: &[u8] = include_bytes!("../../../guest/adbd/nocry-adbd");
 
 /// What the choice gives and what it costs, in the window and on the command line.
-pub const HELPER_ABOUT: &str = "For copying files in and out, shared folders that open by themselves, and the right time after a pause. Any program and any user of this computer can then do anything in this macOS, without its password. Without it, those three are missing. It can't be changed later without setting macOS up again.";
+pub const HELPER_ABOUT: &str = "For copying files in and out, shared folders that open by themselves, and the right time after a pause. Any program and any user of this computer can then do anything in this macOS, without its password. Without it, those three are missing. It can't be changed later: a macOS with another choice is set up in a work folder of its own (the README says how).";
 
 impl Account {
     pub fn from_json(v: &Value) -> Result<Account> {
@@ -252,11 +252,32 @@ fn enough_room(anyway: bool) -> Result<()> {
     Ok(())
 }
 
+/// There is one system disk in a work folder, and machines lie on it: it is not made anew with other choices. `asked`: what
+/// was asked for that a finished set-up can't take in any more.
+pub fn refuse_changes(asked: &[&str]) -> Result<()> {
+    let Some(disk) = disk().filter(|_| !asked.is_empty()) else { return Ok(()) };
+    let s = state();
+    let user = s["user"].as_str().map(|u| format!(", account {u}, {} Anthem's helper", if s["helper"] == true { "with" } else { "without" })).unwrap_or_default();
+    bail!(
+        "macOS is set up here already ({}{user}), and that can't be changed afterwards: nothing was done with {}. For a macOS with other choices \
+         take a new, empty work folder: ANTHEM_WORK=FOLDER anthem setup run ... (the window: ANTHEM_WORK=FOLDER anthem-gui). It needs its own room \
+         and time; the machines you have stay in {} and go on working",
+        label_of(&s), asked.join(", "), disk.ancestors().nth(3).unwrap_or(&disk).display()
+    )
+}
+
+/// Only its owner looks into the folder: the system disk has the account's password in it (a hash, and with autologin
+/// macOS's own readable form).
+fn private(dir: &Path) -> Result<()> {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).with_context(|| dir.display().to_string())
+}
+
 /// The set-up as a job of its own (setup.rs), which goes on when this program ends. None: only the installer is fetched.
 pub fn start_job(account: Option<&Account>) -> Result<()> {
     if let Some(r) = setup::running_any() {
         bail!("a set-up of {} is running already", r.label());
     }
+    refuse_changes(if account.is_some() { &["the new account"] } else { &[] })?;
     if let Some(a) = account.filter(|_| !done("make")) {
         a.check()?;
     }
@@ -300,7 +321,9 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         // (a run that was stopped right after the disk had its name left these)
         let _ = std::fs::remove_dir_all(sys().join("out"));
         parts::tidy();
+        private(&sys())?;
         say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": BUILD}));
+        say(&json!({"kind": "line", "id": "disk", "text": format!("{} is set up already; nothing was changed", label())}));
         return Ok(());
     }
     if parts::building() && !done("parts") && only.is_none_or(|o| o == "parts") {
@@ -308,6 +331,7 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
     }
     enough_room(anyway || only == Some("get"))?;
     std::fs::create_dir_all(sys())?;
+    private(&sys())?;
     let _lock = setup::hold(&v)?.ok_or_else(|| anyhow!("a set-up is running already in {}", sys().display()))?;
     say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": BUILD}));
     // (asked for before the long downloads, not after them)
@@ -458,7 +482,57 @@ fn open(from: &str, at: u64) -> Result<(Box<dyn Read>, Option<u64>)> {
     let r = q.call().with_context(|| format!("fetching {from}: is this computer connected to the internet?"))?;
     ensure!(at == 0 || r.status() == 206, "the download can't be continued");
     let n = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).map(|n| n + at);
-    Ok((Box::new(r.into_body().into_reader()), n))
+    Ok((Box::new(Live::new(r.into_body().into_reader(), std::time::Duration::from_secs(60))), n))
+}
+
+/// A download that notices when nothing comes any more (a connection can go silent without ending): it is read by a
+/// thread of its own, and waited for only so long.
+struct Live {
+    from: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    now: std::io::Cursor<Vec<u8>>,
+    patience: std::time::Duration,
+}
+
+impl Live {
+    fn new(mut r: impl Read + Send + 'static, patience: std::time::Duration) -> Live {
+        let (to, from) = std::sync::mpsc::sync_channel(4);
+        std::thread::spawn(move || loop {
+            let mut b = vec![0; 1 << 18];
+            let got = r.read(&mut b).map(|n| {
+                b.truncate(n);
+                b
+            });
+            let last = !got.as_ref().is_ok_and(|b| !b.is_empty());
+            if to.send(got).is_err() || last {
+                return;
+            }
+        });
+        Live { from, now: Default::default(), patience }
+    }
+}
+
+impl Read for Live {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        if self.now.position() == self.now.get_ref().len() as u64 {
+            self.now = std::io::Cursor::new(match self.from.recv_timeout(self.patience) {
+                Ok(b) => b?,
+                // (the end was read already)
+                Err(Disconnected) => return Ok(0),
+                Err(Timeout) => {
+                    let text = format!("nothing has arrived for {} seconds. What is here is kept: try again", self.patience.as_secs());
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, text));
+                }
+            });
+        }
+        self.now.read(buf)
+    }
+}
+
+/// Whether a download that could not be continued is worth beginning anew: the server answered, only not with the rest.
+/// Without a connection the half that is here is kept.
+fn answered(why: &anyhow::Error) -> bool {
+    why.downcast_ref::<ureq::Error>().is_none_or(|e| matches!(e, ureq::Error::StatusCode(_)))
 }
 
 fn small(from: &str) -> Result<Vec<u8>> {
@@ -497,7 +571,10 @@ fn get(say: Say) -> Result<()> {
     let have = part.metadata().map(|m| m.len()).unwrap_or(0);
     let from = format!("{base}/{}", name(&version));
     if have == 0 || sha256(&part)? != digest {
-        let (mut r, total) = open(&from, have).or_else(|_| {
+        let (mut r, total) = open(&from, have).or_else(|why| {
+            if have == 0 || !answered(&why) {
+                return Err(why);
+            }
             let _ = std::fs::remove_file(&part);
             open(&from, 0)
         })?;

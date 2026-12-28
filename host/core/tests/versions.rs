@@ -254,3 +254,57 @@ fn a_running_set_up_keeps_its_events() {
     setup::events_begin(&v).unwrap();
     assert_eq!(std::fs::read_to_string(setup::events_file(&v)).unwrap(), "");
 }
+
+/// One system disk in a work folder: other choices are refused in words that say what to do, and a machine on it does not
+/// start on another disk that was put in its place.
+#[test]
+fn a_finished_set_up_and_its_machines_keep_their_disk() {
+    use anthem_core::release::{self, Account};
+    use std::os::unix::fs::PermissionsExt;
+    let w = Work::new("base");
+    let asked = ["helper=on", "user=bob"];
+    release::refuse_changes(&asked).unwrap();
+    // (a partition table's first sector with the number of the disk, and nothing else)
+    let disk = |id: u8| {
+        let mut b = vec![0u8; 1 << 20];
+        b[512..520].copy_from_slice(b"EFI PART");
+        b[568..584].fill(id);
+        let f = w.at.join("work/release/system/disk.img");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b).unwrap();
+        f
+    };
+    let base = disk(1);
+    w.file("work/release/system/state.json", r#"{"macos": "26C62", "version": "0.1.4", "user": "ann", "helper": false}"#);
+    release::refuse_changes(&[]).unwrap();
+    let why = release::refuse_changes(&asked).unwrap_err().to_string();
+    for said in ["set up here already (macOS (26C62), Anathema 0.1.4, account ann, without Anthem's helper)", "helper=on, user=bob", "ANTHEM_WORK=FOLDER", "go on working"] {
+        assert!(why.contains(said), "{why}");
+    }
+    let bob = Account { user: "bob".into(), password: "p".into(), helper: true, ..Default::default() };
+    assert!(release::start_job(Some(&bob)).unwrap_err().to_string().contains("can't be changed afterwards"));
+    // a run without choices says that nothing is done; the folder is its owner's alone
+    let said = std::cell::RefCell::new(String::new());
+    release::run(false, None, &|| panic!("no account is asked for"), &|v| said.borrow_mut().push_str(&v.to_string()), &|_| false, false).unwrap();
+    assert!(said.borrow().contains("is set up already; nothing was changed"), "{}", said.borrow());
+    assert_eq!(std::fs::metadata(base.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+
+    let c = Create { name: "On It".into(), disk: base.clone(), stick: PathBuf::new(), disk_from: DiskFrom::Overlay, kind: String::new(), settings: json!({}) };
+    let Ok(m) = Machine::create(&c, &|_| {}) else { return eprintln!("no qemu-img: not tried") };
+    assert_eq!(m.meta["disk"]["base_id"], "01".repeat(16));
+    m.check_base().unwrap();
+    disk(2);
+    let mut m = Machine::open("on-it").unwrap();
+    let before = tree(&m.dir);
+    let why = m.start().unwrap_err().to_string();
+    assert!(why.contains("is not the disk this machine was made from") && why.contains("not started"), "{why}");
+    assert_eq!(tree(&m.dir), before);
+    std::fs::remove_file(&base).unwrap();
+    assert!(m.start().unwrap_err().to_string().contains("is gone"));
+    disk(1);
+    m.check_base().unwrap();
+    // (one of an earlier Anthem has no number and starts as before)
+    m.meta["disk"].as_object_mut().unwrap().remove("base_id");
+    disk(2);
+    m.check_base().unwrap();
+}

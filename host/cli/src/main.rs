@@ -136,12 +136,14 @@ usage: anthem <command>
                                      helper=on (off where nothing is said): Anthem can work inside this macOS without
                                      its password: adb, push and pull, shared folders that open by themselves, the
                                      right time after a pause. Any program and any user of this computer can then do
-                                     anything in it. It can't be changed later without setting macOS up again
+                                     anything in it. It can't be changed later: a macOS with other choices needs a
+                                     work folder of its own (ANTHEM_WORK=FOLDER anthem setup run ...)
   setup run parts=released|build [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL]
                                      Anathema's own parts (translator, drivers, graphics): the released ones, or built
                                      on this computer from its source text: the commit this Anthem was tried with (from
                                      github.com/destinal/anathema), another repository or commit (source=, commit=,
-                                     drivers=: kept; one given empty goes back), or DIR, which is only read. Takes 40 to 70 minutes longer and 30 GB more; programs that lack are named first. sdk=: a macOS SDK you
+                                     drivers=: kept; one given empty goes back), or DIR, which is only read. Takes 40 to 70
+                                     minutes longer and 30 GB more; missing programs are named first. sdk=: a macOS SDK you
                                      have, in place of a download. The choice is kept
   setup stop                         ends a set-up the window started, with the step it is at
   engine [macos=BUILD] [--json]      the Anathema checkout that builds a version's sticks: where it is, what it can

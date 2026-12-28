@@ -7,6 +7,9 @@ use anyhow::{bail, Result};
 use serde_json::Value;
 use std::io::{BufRead, IsTerminal, Write};
 
+/// What a set-up is told once and keeps.
+const CHOICES: [&str; 10] = ["user=", "full_name=", "autologin=", "helper=", "parts=", "checkout=", "sdk=", "source=", "commit=", "drivers="];
+
 fn has(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
 }
@@ -146,6 +149,9 @@ pub fn run(args: &[String]) -> Result<i32> {
             // --job: as the window starts it - everything said goes into the system folder's events file,
             // a licence is answered through that folder (setup::answer)
             let job = has(args, "--job");
+            // (before anything of it is written down)
+            let asked: Vec<&str> = args.iter().filter(|a| CHOICES.iter().any(|c| a.starts_with(c))).map(String::as_str).collect();
+            release::refuse_changes(&asked)?;
             if job {
                 setup::job_begins(macos)?;
                 // ANTHEM_SETUP_REPLAY=FILE (for trying the window): no step is run; the events recorded in FILE

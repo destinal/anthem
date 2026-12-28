@@ -190,6 +190,7 @@ pub fn iommu_conflicts(s: &serde_json::Value) -> Vec<&'static str> {
 }
 
 pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
+    m.check_base()?;
     let s = m.settings();
     let text = |k: &str| settings::text(s, k);
     let on = |k: &str| settings::on(s, k);
