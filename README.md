@@ -91,7 +91,7 @@ computer passed to a machine.
 ## Build
 
 In one go, from nothing to the first machine (it names the packages that are missing and asks before it installs them with sudo;
-`start.sh experimental` takes the preview of Anathema's next version instead):
+`start.sh experimental` takes Anathema's next version instead):
 
     git clone https://github.com/destinal/anthem && anthem/start.sh
 
@@ -149,13 +149,13 @@ A machine starts only on the system disk it was made from. If that disk is gone 
 Anathema's own parts (translator, drivers, graphics) come from its release page. To build them on your computer instead
 (40 to 70 minutes longer, 30 GB more while it builds; the programs it needs are named before anything starts):
 
-    anthem setup run parts=build                      # commit 123d300bd of github.com/destinal/anathema
+    anthem setup run parts=build                      # commit e58b6b412 of github.com/destinal/anathema
     anthem setup run parts=build checkout=DIR         # your own copy; it is only read
     anthem setup run parts=build source=URL commit=HASH [drivers=URL]   # another repository, one commit of it
 
-That commit is the one this version of Anthem was tried with; Anathema's own repository doesn't have the program that builds
-everything yet. The drivers come from commit 1ecdd3648 of github.com/destinal/anathema-drivers instead of the older one named in
-that commit: it corrects a fault in the Radeon driver. The window looks first whether it can be reached and built here, and says why where it can't. What you choose
+That commit, of the branch Anathema 0.2.0 is developed in, is the one this version of Anthem was tried with; Anathema's own
+repository doesn't have it. The drivers come from commit 8885f7c02 of github.com/destinal/anathema-drivers, the one that commit
+names. The window looks first whether it can be reached and built here, and says why where it can't. What you choose
 yourself stays.
 
 There are two release channels. **Stable** (the default) is Anathema's final releases. **Experimental** is previews of the next
@@ -167,7 +167,11 @@ version from the fork it is developed in, signed with a key of their own that An
 
 Each channel has a system disk of its own (`release` and `experimental` in Anthem's work folder), so both can be set up side by side,
 each with its own disk space. A machine stays with the channel it was created from. As long as no preview is published that this
-version of Anthem has a key for, the experimental channel can't be chosen, and Anthem says so.
+version of Anthem has a key for, the experimental channel builds Anathema 0.2.0 on your computer from the public source (commit
+above). Only the companion app and the licence texts come from the newest final release. SELF_BUILT_README
+
+Before a release is set up, Anthem reads Anathema's signed list of withdrawn releases. A withdrawn one is refused, and without
+a list that can be checked nothing is set up.
 
 Or install macOS yourself, as on a real PC, in a machine with an empty disk and Anathema's installer in a USB port:
 

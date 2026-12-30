@@ -29,6 +29,9 @@ const STABLE_KEY: &str = "bo++Osqea+ROdaIokT0764V8K63te7v+SF35kVCUTZw=";
 /// Never Anathema's own: a preview has to stay a preview, whatever its release page says.
 const EXPERIMENTAL_KEY: Option<&str> = None;
 
+/// (measured: docs/DESIGN.md)
+const SELF_BUILT: &str = "SELF_BUILT_TEXT";
+
 thread_local!(static MEANT: Cell<Option<Channel>> = const { Cell::new(None) });
 static FIXED: OnceLock<Channel> = OnceLock::new();
 
@@ -99,6 +102,7 @@ impl Channel {
     pub fn about(self) -> &'static str {
         match self {
             Stable => "Anathema's final releases (github.com/summythq/anathema).",
+            Experimental if self.self_built() => "Anathema 0.2.0, the next version, built on this PC from the fork it is developed in (github.com/destinal/anathema).",
             Experimental => "Previews of Anathema 0.2.0, the next version, from the fork it is developed in (github.com/destinal/anathema).",
         }
     }
@@ -131,9 +135,20 @@ impl Channel {
         test_setting(if self == Stable { "ANTHEM_RELEASE_FROM" } else { "ANTHEM_PREVIEW_FROM" })
     }
 
-    /// Why nothing can be set up from it.
-    pub fn why_not(self) -> Option<&'static str> {
-        self.key().is_none().then_some("No preview has been published yet that this version of Anthem can verify.")
+    /// No preview can be verified, so the next version is built on this computer from its source text (parts.rs).
+    pub fn self_built(self) -> bool {
+        self == Experimental && self.key().is_none()
+    }
+
+    /// Whose installer is fetched. A build takes the companion app and the licence texts from a release: without a preview,
+    /// from the final one.
+    pub(super) fn source(self) -> Channel {
+        if self.self_built() { Stable } else { self }
+    }
+
+    /// Said in the channel's row where it is built here. None: it is downloaded.
+    pub fn note(self) -> Option<&'static str> {
+        self.self_built().then_some(SELF_BUILT)
     }
 
     /// A version's numbers, for the newest of them; None: not one this channel takes. A preview is "0.2.0-preview.3", and
@@ -163,8 +178,8 @@ impl Channel {
 
     fn json(self) -> Value {
         self.with(|| {
-            json!({"id": self.id(), "name": self.name(), "about": self.about(), "warning": self.warning(), "release": state()["version"],
-                "installed": super::disk().is_some(), "folder": home(), "available": self.why_not().is_none(), "why_not": self.why_not()})
+            json!({"id": self.id(), "name": self.name(), "about": self.about(), "warning": self.warning(), "release": if self.self_built() { Value::Null } else { state()["version"].clone() },
+                "installed": super::disk().is_some(), "folder": home(), "available": true, "why_not": null, "how": if self.self_built() { "build" } else { "release" }, "note": self.note()})
         })
     }
 }
@@ -178,10 +193,6 @@ pub fn describe() -> Value {
 pub fn choose(c: Channel) -> Result<()> {
     if c == chosen() {
         return Ok(());
-    }
-    if let Some(why) = c.why_not() {
-        // (one that is set up can be gone back to)
-        ensure!(c.with(super::disk).is_some(), "The {} channel can't be chosen: {why}", c.name());
     }
     if let Some(r) = setup::running_any() {
         bail!("a set-up of {} is running: stop it first, then choose the channel", r.label());

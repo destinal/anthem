@@ -20,6 +20,7 @@ use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub mod channel;
+mod revoked;
 pub mod parts;
 
 /// What stands for the stable release where the others have a build of macOS (the previews': channel.rs).
@@ -295,9 +296,6 @@ pub fn start_job(account: Option<&Account>) -> Result<()> {
         bail!("a set-up of {} is running already", r.label());
     }
     refuse_changes(if account.is_some() { &["the new account"] } else { &[] })?;
-    if let Some(why) = channel::now().why_not() {
-        bail!("{why}");
-    }
     if let Some(a) = account.filter(|_| !done("make")) {
         a.check()?;
     }
@@ -331,9 +329,6 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         outer(&v);
     };
     let v = version();
-    if let Some(why) = channel::now().why_not().filter(|_| disk().is_none()) {
-        bail!("{why}");
-    }
     if let Some(o) = only.filter(|o| !steps().iter().any(|s| s.id == *o)) {
         bail!("there is no step \"{o}\" (anthem setup lists them)");
     }
@@ -446,14 +441,20 @@ fn base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// SHA256SUMS under its signature: the version it names and the digest of `name`. Nothing of the text is read before the
-/// signature over it is good.
-fn verified(sums: &[u8], sig: &[u8], key: &str, name: &dyn Fn(&str) -> String) -> Result<(String, String)> {
+/// Whether `sig` is `key`'s signature over `data`.
+fn signed(data: &[u8], sig: &[u8], key: &str) -> Result<()> {
     let key: [u8; 32] = base64(key).and_then(|k| k.try_into().ok()).context("the key is not an Ed25519 key")?;
     let sig: [u8; 64] = std::str::from_utf8(sig).ok().and_then(base64).and_then(|s| s.try_into().ok()).context("the release's signature is damaged")?;
     ed25519_dalek::VerifyingKey::from_bytes(&key)?
-        .verify_strict(sums, &ed25519_dalek::Signature::from_bytes(&sig))
+        .verify_strict(data, &ed25519_dalek::Signature::from_bytes(&sig))
         .map_err(|_| anyhow!("the release's signature is not Anathema's: nothing of it is used"))?;
+    Ok(())
+}
+
+/// SHA256SUMS under its signature: the version it names and the digest of `name`. Nothing of the text is read before the
+/// signature over it is good.
+fn verified(sums: &[u8], sig: &[u8], key: &str, name: &dyn Fn(&str) -> String) -> Result<(String, String)> {
+    signed(sums, sig, key)?;
     let text = std::str::from_utf8(sums)?;
     let version = text.lines().next().and_then(|l| l.strip_prefix("version:")).context("the release does not say its version")?.trim().to_string();
     ensure!(channel::Channel::Experimental.order(&version).is_some(), "the release has a strange version");
@@ -549,9 +550,9 @@ fn sha256(path: &Path) -> Result<String> {
 fn get(say: Say) -> Result<()> {
     let line = |t: String| say(&json!({"kind": "line", "id": "get", "text": t}));
     line(FROM_ANATHEMA.into());
-    let from = channel::now();
-    // (first of all: without a key of its own a channel fetches nothing)
-    let key = from.key().ok_or_else(|| anyhow!(from.why_not().unwrap_or_default()))?;
+    let from = channel::now().source();
+    // (first of all: without a key a channel fetches nothing)
+    let key = from.key().context("there is no key to check this channel's releases with")?;
     let base = match from.folder() {
         Some(f) => f,
         None => {
@@ -566,6 +567,10 @@ fn get(say: Say) -> Result<()> {
     ensure!(from.order(&version).is_some(), "Anathema {version} is a preview, and the {} channel doesn't take one", from.name());
     ensure!(!base.starts_with(from.downloads()) || base.ends_with(&format!("/installer-v{version}")), "the release is of another version than its name says");
     line(format!("Anathema {version}; the signature is good"));
+    revoked::check(&version)?;
+    if channel::now().self_built() {
+        line("Of this release only the companion app and the licence texts are used; the rest is built here".into());
+    }
     let dir = home().join("engine");
     std::fs::create_dir_all(&dir)?;
     // one fetched half goes on where it stopped; a wrong one is said and thrown away
