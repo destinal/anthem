@@ -333,7 +333,7 @@ public:
 
     // For pictures and tests: "step 1..3", "profile general|app|driver|kernel", "name TEXT", "ram GB", "vcpus N", "size GB",
     // "source install|import|installer|SYSTEM'S NUMBER", "disk FILE", "stick FILE", "kind desktop|headless|", "from overlay|copy|link",
-    // "set KEY=VALUE" (one of the devices' boxes), "next", "make"
+    // "set KEY=VALUE" (one of the devices' boxes), "next", "make", "say"
     void play(const QString &what, const QString &arg)
     {
         if (what == "step")
@@ -365,6 +365,9 @@ public:
                 c->setCurrentIndex(qMax(0, c->findData(arg.section('=', 1))));
         } else if (what == "next")
             forward();
+        else if (what == "say")
+            printf("new: step %d, name \"%s\", Next %s, \"%s\"\n", steps->currentIndex() + 1, qPrintable(name->text()), next->isEnabled() ? "on" : "off",
+                    nameTaken->isHidden() ? "" : qPrintable(nameTaken->text()));
         else if (what == "make")
             make();
     }
@@ -449,6 +452,14 @@ private:
         connect(name, &QLineEdit::returnPressed, this, [this] { forward(); });
         v->addSpacing(l.px(8));
         v->addWidget(labelled(tr("Name"), name));
+        nameTaken = new QLabel;
+        nameTaken->setTextFormat(Qt::PlainText);
+        nameTaken->setWordWrap(true);
+        QPalette red = nameTaken->palette();
+        red.setColor(QPalette::WindowText, l.badText);
+        nameTaken->setPalette(red);
+        nameTaken->hide();
+        v->addWidget(nameTaken);
         v->addStretch(1);
         return scrolled(w);
     }
@@ -750,7 +761,9 @@ private:
         }
     }
 
-    bool complete() const { return !name->text().trimmed().isEmpty() && (chosen() != "import" || !diskFile->text().trimmed().isEmpty()); }
+    // Two machines of one name can't be told apart in the library
+    bool taken() const { return names && names().contains(name->text().trimmed(), Qt::CaseInsensitive); }
+    bool complete() const { return !name->text().trimmed().isEmpty() && !taken() && (chosen() != "import" || !diskFile->text().trimmed().isEmpty()); }
 
     void draw()
     {
@@ -793,7 +806,9 @@ private:
         for (QPushButton *b : {cancel, back})
             b->setEnabled(!making);
         quick->setEnabled(!making && complete());
-        next->setEnabled(!making && !n.isEmpty() && (step < 2 || complete()));
+        next->setEnabled(!making && !n.isEmpty() && !taken() && (step < 2 || complete()));
+        nameTaken->setText(tr("A virtual machine named \"%1\" already exists.").arg(n));
+        nameTaken->setVisible(!making && taken());
     }
 
     void forward()
@@ -899,7 +914,7 @@ private:
     Summary *summary;
     QList<QFrame *> barList;
     QList<QLabel *> barNames;
-    QLabel *title, *wrong, *about;
+    QLabel *title, *wrong, *about, *nameTaken;
     QStackedWidget *steps;
     QList<ProfileCard *> cards;
     QLineEdit *name, *diskFile, *stickFile;
