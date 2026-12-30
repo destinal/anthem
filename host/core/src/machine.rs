@@ -409,8 +409,11 @@ impl Machine {
             checked.extend(system["defaults"].as_object().cloned().unwrap_or_default());
         }
         for (k, v) in c.settings.as_object().into_iter().flatten() {
-            if let Some(v) = settings::check(k, v)? {
-                can_have(&system, k, &v)?;
+            let taken = settings::check(k, v)?;
+            if let Some(v) = &taken {
+                can_have(&system, k, v)?;
+            }
+            if let Some(v) = settings::kept(&system, k, v, taken) {
                 checked.insert(k.clone(), v);
             } else if system["defaults"][k.as_str()].is_null() {
                 checked.remove(k); // (the catalogue's own value was asked for, not this host's)
@@ -540,12 +543,12 @@ impl Machine {
                 }
                 checked.push((k.clone(), Some(json!(n))));
             } else {
-                let v = settings::check(k, v)?;
-                if let Some(v) = &v {
+                let taken = settings::check(k, v)?;
+                if let Some(v) = &taken {
                     can_have(&self.meta["system"], k, v)?;
                 }
                 // (back to the default: this machine's, where its system has others)
-                checked.push((k.clone(), v.or_else(|| self.meta["system"]["defaults"].get(k).cloned())));
+                checked.push((k.clone(), settings::kept(&self.meta["system"], k, v, taken)));
             }
         }
         if !self.meta["settings"].is_object() {

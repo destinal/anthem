@@ -42,7 +42,7 @@ pub struct Plan {
     pub screen: String,
 }
 
-fn rw(path: &str) -> bool {
+pub(crate) fn rw(path: &str) -> bool {
     std::fs::OpenOptions::new().read(true).write(true).open(path).is_ok()
 }
 
@@ -144,7 +144,7 @@ fn has_dbus_display(program: &Path) -> bool {
     out.map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim() == "dbus")).unwrap_or(false)
 }
 
-fn device_help(program: &Path) -> String {
+pub(crate) fn device_help(program: &Path) -> String {
     let out = std::process::Command::new(program).args(["-device", "help"]).output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
 }
@@ -189,6 +189,10 @@ pub fn iommu_conflicts(s: &serde_json::Value) -> Vec<&'static str> {
     fix
 }
 
+pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
+    plan_without(m, ends, None)
+}
+
 /// The processor model for this host. An AMD host's KVM gives an Intel model AMD's vendor, and macOS then divides by the
 /// threads per core that only topoext's CPUID leaf 0x8000001e says: without it the kernel panics at its start.
 fn cpu_model(model: &str, cpuinfo: &str) -> String {
@@ -199,14 +203,22 @@ fn cpu_model(model: &str, cpuinfo: &str) -> String {
     format!("{model},+topoext{}", if named("xlevel") { "" } else { ",xlevel=0x8000001e" })
 }
 
-pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
+/// `plan` once more, after a QEMU with the 3D that gpu=auto chose ended at once; `failed` is what it said.
+pub fn plan_without(m: &Machine, ends: &mut Endpoints, failed: Option<&str>) -> Result<Plan> {
+    let chosen = settings::text(m.settings(), "qemu");
+    let (program, own) = if chosen.is_empty() { paths::qemu()? } else { (PathBuf::from(&chosen), true) };
+    let Some((m, gpu, why)) = crate::graphics::resolved(m, &program, own, failed) else { return plan_named(m, ends, program, own) };
+    let mut p = plan_named(&m, ends, program, own)?;
+    p.screen.push_str(&format!("; gpu=auto: {gpu}{}", why.map(|w| format!(" ({w})")).unwrap_or_default()));
+    Ok(p)
+}
+
+fn plan_named(m: &Machine, ends: &mut Endpoints, program: PathBuf, own: bool) -> Result<Plan> {
     m.check_base()?;
     let s = m.settings();
     let text = |k: &str| settings::text(s, k);
     let on = |k: &str| settings::on(s, k);
 
-    let chosen = text("qemu");
-    let (program, own) = if chosen.is_empty() { paths::qemu()? } else { (PathBuf::from(&chosen), true) };
     if !Path::new("/dev/kvm").exists() {
         bail!("this computer has no /dev/kvm: the machines need KVM (a Linux host with virtualization on in its firmware setup)");
     }

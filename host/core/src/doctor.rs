@@ -306,7 +306,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
             "3D for guests",
             Level::Ok,
             format!("a Vulkan driver for a graphics card: {found}"),
-            "Needed for gpu=virtio-3d.".to_string(),
+            format!("Needed for gpu=virtio-3d. {}", crate::graphics::on_this_host()),
         ),
         Err(why) => Check::new(
             "vulkan",

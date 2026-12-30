@@ -136,6 +136,16 @@ guest's file cache fills any RAM it has, and the host does not get it back while
 the machine's `machine.json` when it is created, so existing machines keep theirs, also on another host. `anthem resources` and
 `anthem_resources_json` give the ranges, defaults and warnings to a user interface.
 
+### Graphics card of a new machine
+
+`gpu=auto`: virtio-gpu with 3D where the host's Vulkan driver is proven with macOS (AMD so far), else virtio-gpu 2D, else the
+standard VGA; chosen at each start, never a reason not to start. Only for a system whose AnathemaFB takes a virtio-gpu by itself
+(0.2.0 on); the catalogue's default stays `std`, so existing machines keep theirs. With 3D a machine cannot be suspended. Measurements
+and what is not tested: [gpu-3d.md](gpu-3d.md#the-default-of-new-machines-gpuauto).
+
+An AMD host's KVM needs `+topoext,xlevel=0x8000001e` on the Intel CPU model macOS gets (`cpu_model` in qemu.rs): without it the
+27.3 kernel panics at its start.
+
 ## What comes from where
 
 - From scribbler (GPL-2.0-or-later, same author): the framework named in the README, and later its terminal, adb
