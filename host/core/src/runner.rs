@@ -213,7 +213,16 @@ pub fn run(m: &Machine) -> Result<()> {
     let mine = std::process::id().to_string();
     std::fs::write(owner_file(&m.dir), &mine)?;
     let mut children: Vec<Child> = Vec::new();
-    let result = run_once(m, &run, &mut children);
+    let mut result = run_once(m, &run, &mut children, None);
+    // 3D that gpu=auto chose and QEMU could not start (the host's EGL or Vulkan driver): the same start again in 2D
+    if let Some(failed) = result.as_ref().err().and_then(|e| e.downcast_ref::<No3d>()).map(|e| e.0.clone()) {
+        eprintln!("3D acceleration did not start ({failed}); starting again with virtio-gpu 2D");
+        for c in children.iter_mut().rev() {
+            end(c, Duration::from_secs(3));
+        }
+        children.clear();
+        result = run_once(m, &run, &mut children, Some(&failed));
+    }
     for c in children.iter_mut().rev() {
         end(c, Duration::from_secs(3));
     }
@@ -224,7 +233,27 @@ pub fn run(m: &Machine) -> Result<()> {
     result
 }
 
-fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
+/// QEMU ended at its start with the 3D that gpu=auto had chosen; what it said.
+#[derive(Debug)]
+struct No3d(String);
+
+impl std::fmt::Display for No3d {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "QEMU did not start with 3D acceleration: {}", self.0)
+    }
+}
+
+impl std::error::Error for No3d {}
+
+/// A QEMU that ended by itself sooner than this never got as far as the guest's system.
+const AT_START: Duration = Duration::from_secs(10);
+
+/// Is it worth another start without 3D? Not where the card was asked for by name: that start says what went wrong.
+fn without_3d(settings: &Value, args: &[String], ran: Duration) -> bool {
+    crate::settings::text(settings, "gpu") == crate::graphics::AUTO && crate::graphics::card_of(args) == "virtio-3d" && ran < AT_START
+}
+
+fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>, no_3d: Option<&str>) -> Result<()> {
     let mut ends = Endpoints::new(run);
     // a suspended machine: the command line it was suspended with, waiting for its state (suspend.rs)
     let saved = crate::suspend::saved(m);
@@ -239,7 +268,7 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
             crate::suspend::tidy(m);
             // stick_writable=on: the machine's writable copy of its stick, made where there is none yet
             Machine::open(&m.id)?.prepare_stick(false, &mut |s| println!("{s}"))?;
-            crate::qemu::plan(m, &mut ends)?
+            crate::qemu::plan_without(m, &mut ends, no_3d)?
         }
     };
     ends.save()?;
@@ -277,6 +306,7 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     crate::priority::at_start(&mut c, nice);
     let mut qemu = c.spawn().with_context(|| format!("starting {}", plan.program.display()))?;
     let started = crate::machine::now();
+    let since = Instant::now();
     if let Some(s) = &saved {
         // its state read back before anything else talks to it; the saved files are kept when that fails
         let resumed = (|| -> Result<()> {
@@ -342,7 +372,8 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     crate::laptop::watch(m, ends.get(crate::laptop::MONITOR), adb_stop.clone());
     let mine = ends.get("run-qmp");
     let mut monitor: Option<Qmp> = None;
-    let mut state = json!({"started": started, "qemu_pid": qemu.id(), "own_qemu": plan.own, "displays": plan.vnc, "status": "starting"});
+    let mut state = json!({"started": started, "qemu_pid": qemu.id(), "own_qemu": plan.own, "displays": plan.vnc, "status": "starting",
+                           "gpu": crate::graphics::card_of(&plan.args), "screen": plan.screen});
     let mut written = Value::Null;
     let mut seen = 0u64;
     let mut asked = Instant::now() - Duration::from_secs(5);
@@ -357,6 +388,10 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
                 Ok(())
             } else {
                 let said = last_line(&err);
+                if saved.is_none() && without_3d(m.settings(), &plan.args, since.elapsed()) {
+                    adb_stop.store(true, Ordering::SeqCst);
+                    return Err(No3d(if said.is_empty() { st.to_string() } else { said }).into());
+                }
                 Err(anyhow::anyhow!("QEMU ended by itself ({st}){}", if said.is_empty() { String::new() } else { format!(": {said}") }))
             };
         }
@@ -440,6 +475,16 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_is_tried_again_without_3d_only_where_auto_chose_it() {
+        let (gl, flat) = (vec!["-device".to_string(), "virtio-vga-gl,id=vgpu".to_string()], vec!["virtio-vga,id=vgpu".to_string()]);
+        let (auto, named) = (json!({"gpu": "auto"}), json!({"gpu": "virtio-3d"}));
+        assert!(without_3d(&auto, &gl, Duration::from_secs(1)));
+        assert!(!without_3d(&auto, &flat, Duration::from_secs(1)), "2D that fails is not tried for ever");
+        assert!(!without_3d(&named, &gl, Duration::from_secs(1)));
+        assert!(!without_3d(&auto, &gl, Duration::from_secs(60)), "a machine that ran is not started again");
+    }
 
     #[test]
     fn the_tie_is_kept_by_its_letter() {

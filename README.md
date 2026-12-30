@@ -193,6 +193,9 @@ Two displays on a VirtIO GPU need another stick, which the engine builds:
     anthem stick desktop build
     anthem start desktop
 
+New machines from Anathema 0.2.0 on have `gpu=auto`: VirtIO GPU with 3D on hosts where it is proven (AMD so far), else VirtIO
+GPU 2D; `anthem status` says which one a machine runs with. A machine running with 3D cannot be suspended, `gpu=virtio` can.
+
 3D (experimental): the same VirtIO GPU with Vulkan passed through to this computer's graphics card (Venus). Linux
 guests with Mesa's Venus driver use it now, and macOS guests whose system disk was made with Anathema's Vulkan package
 (docs/gpu-3d.md; `anthem engine` lists `vulkan` when the checkout can). `anthem doctor` says which Vulkan driver
@@ -294,7 +297,7 @@ back, lets the guest go on unless it was paused, sets the guest's clock (it stoo
 the adb line comes back by itself. The suspend is done by the machine's run, so a window or terminal closed in
 the middle of it does not leave the guest held still.
 
-What refuses a suspend, before the guest is touched: `gpu=virtio-3d`, a `share`, a USB network card (QEMU cannot
+What refuses a suspend, before the guest is touched: 3D graphics (`gpu=virtio-3d`, or `gpu=auto` where it took 3D), a `share`, a USB network card (QEMU cannot
 save these), and anything QEMU itself cannot save (said as QEMU says it; the guest then goes on as it was). The
 VirtIO sound card and the emulated Wi-Fi card (`wifi=ax200`, `ax201`, with the simulated access points and the
 guest's association and keys) are saved by Anthem's QEMU from the pin that has the fork's `anthem/suspend-state`

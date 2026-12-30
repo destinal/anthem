@@ -532,7 +532,7 @@ fn main() {
                 let file = args.get(2).filter(|a| !a.starts_with("--")).ok_or_else(|| anyhow!("screenshot ID FILE.ppm [--display N]"))?;
                 let file = std::path::absolute(file)?;
                 let mut a = json!({"filename": file});
-                let gpu = settings::text(m.settings(), "gpu");
+                let gpu = anthem_core::graphics::card(&m);
                 let mut head = 0;
                 if let Some(n) = value(&args, "--display") {
                     head = n.parse().map_err(|_| anyhow!("--display N: a number from 0"))?;

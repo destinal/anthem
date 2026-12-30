@@ -185,11 +185,23 @@ fn engine_has(option: &str) -> bool {
 pub fn machine_settings(by_hand: bool) -> Value {
     let (s, on) = (state(), |b: bool| if b { "on" } else { "off" });
     let helper = !by_hand && s["helper"] == true;
-    if !by_hand && s["virtio"] == true {
+    let mut set = if !by_hand && s["virtio"] == true {
         json!({"adb": on(helper)})
     } else {
         json!({"adb": on(helper), "disk_bus": "nvme", "nic": "e1000e", "sound": "hda", "pvpanic": on(helper)})
+    };
+    // (a machine an installer runs in keeps the card every system has a driver for)
+    if !by_hand && s["virtio_gpu"] == true {
+        set["gpu"] = json!(crate::graphics::AUTO);
     }
+    set
+}
+
+/// Whether AnathemaFB takes a virtio-gpu, and its 3D, without a boot argument (Anathema 0.2.0; before it: anfb=1 only).
+fn takes_virtio_gpu(assets: &Path) -> bool {
+    let has = |t: &[u8], w: &str| t.windows(w.len()).any(|x| x == w.as_bytes());
+    std::fs::read(assets.join("AnathemaFB.kext/Contents/MacOS/AnathemaFB"))
+        .is_ok_and(|t| has(&t, "taken by default (no anfb boot-arg") && has(&t, "virtio: 3D on by default"))
 }
 
 /// The drivers in the system an engine makes: those it carries (it takes them all), and what its helper brings. The settings
@@ -948,7 +960,9 @@ fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
     ensure!(drive(&args, Some(&account.password), "make", log, say, &mut |_| ())?.is_none(), "the engine asks for a licence again");
     note("virtio", json!(virtio))?;
     note("helper", json!(helper))?;
-    note("drivers", json!(drivers(&engine(&engine_name().context("the engine is not here yet")?).join("assets"), helper)))
+    let assets = engine(&engine_name().context("the engine is not here yet")?).join("assets");
+    note("virtio_gpu", json!(takes_virtio_gpu(&assets)))?;
+    note("drivers", json!(drivers(&assets, helper)))
 }
 
 fn write_disk(log: &Path, say: Say) -> Result<()> {
