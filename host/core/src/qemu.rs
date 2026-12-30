@@ -189,6 +189,16 @@ pub fn iommu_conflicts(s: &serde_json::Value) -> Vec<&'static str> {
     fix
 }
 
+/// The processor model for this host. An AMD host's KVM gives an Intel model AMD's vendor, and macOS then divides by the
+/// threads per core that only topoext's CPUID leaf 0x8000001e says: without it the kernel panics at its start.
+fn cpu_model(model: &str, cpuinfo: &str) -> String {
+    let named = |w: &str| model.contains(w);
+    if !cpuinfo.contains("AuthenticAMD") || named("topoext") || model.split(',').next() == Some("host") {
+        return model.to_string();
+    }
+    format!("{model},+topoext{}", if named("xlevel") { "" } else { ",xlevel=0x8000001e" })
+}
+
 pub fn plan(m: &Machine, ends: &mut Endpoints) -> Result<Plan> {
     m.check_base()?;
     let s = m.settings();
@@ -360,7 +370,7 @@ fn arguments(
             if iommu { ",kernel-irqchip=split" } else { "" }
         ),
     ]);
-    add(&["-cpu", &text("cpu"), "-m", &memory, "-smp", &text("cpus")]);
+    add(&["-cpu", &cpu_model(&text("cpu"), &std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default()), "-m", &memory, "-smp", &text("cpus")]);
     if memfd {
         // guest RAM in a shared memfd: vhost-user (the shared folder) maps it, and virtio-gpu blobs reach it through udmabuf
         add(&["-object", &format!("memory-backend-memfd,id=mem,size={memory},share=on")]);
@@ -581,6 +591,15 @@ fn installer_at(made_with: &str, now: Option<PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_amd_host_gets_a_processor_macos_starts_on() {
+        let (amd, intel) = ("vendor_id\t: AuthenticAMD\n", "vendor_id\t: GenuineIntel\n");
+        assert_eq!(cpu_model("Haswell-noTSX,stepping=3", amd), "Haswell-noTSX,stepping=3,+topoext,xlevel=0x8000001e");
+        assert_eq!(cpu_model("Haswell-noTSX,stepping=3", intel), "Haswell-noTSX,stepping=3");
+        assert_eq!(cpu_model("host,+x", amd), "host,+x");
+        assert_eq!(cpu_model("EPYC,-topoext", amd), "EPYC,-topoext", "what the settings say about it stays");
+    }
 
     #[test]
     fn an_empty_disk_always_has_its_installer() {
