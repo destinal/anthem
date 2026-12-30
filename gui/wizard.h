@@ -13,6 +13,7 @@
 // The frame - the steps along the top, the marks, the footer whose buttons change with the step
 // and its state - is scribbler's wizard.h (same author, GPL-2.0-or-later).
 #pragma once
+#include <utility>
 #include <QRegularExpression>
 #include <QFormLayout>
 #include <QtWidgets>
@@ -523,6 +524,7 @@ public:
     // what the launcher does for the page
     std::function<void(bool)> onActive;         // the steps are in front (true), or the welcome is (false)
     std::function<void()> onNewMachine;         // the dialog for a machine from image files
+    std::function<void(const QString &, const QString &)> onFirstMade;      // the machine made here, and the console layout asked for
     std::function<void()> onChanged;            // the plan, or how far the job is, is another: brief() and the plan say what
     std::function<void(const QString &)> selectMachine, startMachineOf;     // mark a machine in the list; switch it on
 
@@ -578,6 +580,19 @@ public:
         if (onActive)
             onActive(false);
     }
+
+    // A new installation, as the page for a new machine has it: {"name", "settings", "disk_size", "layout"}. Kept until
+    // the machine is made from it, also when the window was closed in between (the set-up takes a while)
+    void install(const QJsonObject &machine)
+    {
+        QSettings().setValue("setup/machine", QString::fromUtf8(QJsonDocument(machine).toJson(QJsonDocument::Compact)));
+        nameEdit->setText(machine["name"].toString());
+        begin();
+        // (a system is there already, and another is asked for: from its first step)
+        if (at == 3 && !running)
+            goTo(0);
+    }
+    static QJsonObject machineAsked() { return QJsonDocument::fromJson(QSettings().value("setup/machine").toString().toUtf8()).object(); }
 
     // From the File menu and the welcome's button: the build where a job runs or has something to say,
     // the last step where a system is ready, else from the first step
@@ -724,11 +739,15 @@ private:
     void askPlan()
     {
         planSkipped = 0;
-        if (planBusy)
+        if (planBusy) {
+            planAgain = true;       // (the answer under way may be of before what this one is asked for)
             return;
+        }
         planBusy = true;
         async(this, [] { return take(anthem_setup_plan_json()); }, [this](const QJsonObject &r) {
             planBusy = false;
+            if (std::exchange(planAgain, false))
+                return askPlan();
             if (!r["ok"].toBool())
                 return;
             const bool other = r != whole;
@@ -1072,6 +1091,7 @@ private:
     void takePlan(const QJsonObject &asked)
     {
         plan = whole = asked;
+        drawChannels();
         if (byHand()) {
             QJsonArray steps;
             for (const auto &s : whole["steps"].toArray())
@@ -1303,6 +1323,95 @@ private:
         return w;
     }
 
+    // Which of Anathema's release channels: final releases, or previews of the next version
+    QWidget *buildChannels()
+    {
+        channelCard = card();
+        auto *v = new QVBoxLayout(channelCard);
+        v->setContentsMargins(18, 14, 18, 14);
+        v->setSpacing(6);
+        v->addWidget(heading(tr("Anathema version"), 1.1));
+        channelRows = new QVBoxLayout;
+        channelRows->setSpacing(6);
+        v->addLayout(channelRows);
+        channelNote = wrapped();
+        v->addWidget(channelNote);
+        channelCard->hide();
+        return channelCard;
+    }
+
+    void drawChannels()
+    {
+        const QJsonObject c = whole["channel"].toObject();
+        const QJsonArray all = c["channels"].toArray();
+        channelCard->setVisible(!all.isEmpty());
+        if (all.isEmpty() || c == channelShown)
+            return;
+        channelShown = c;
+        const QWidget *had = QApplication::focusWidget();
+        const bool focused = had && channelCard->isAncestorOf(had);
+        while (QLayoutItem *i = channelRows->takeAt(0)) {
+            if (QWidget *w = i->widget()) {
+                w->hide();
+                w->deleteLater();
+            }
+            delete i;
+        }
+        QString warning;
+        for (const auto &x : all) {
+            const QJsonObject o = x.toObject();
+            const QString id = o["id"].toString(), release = o["release"].toString();
+            const bool chosen = id == c["chosen"].toString();
+            // (one that is set up can be gone back to, though nothing newer of it can be had)
+            const bool can = chosen || o["available"].toBool() || o["installed"].toBool();
+            auto *row = new QWidget;
+            auto *rv = new QVBoxLayout(row);
+            rv->setContentsMargins(0, 0, 0, 0);
+            rv->setSpacing(4);
+            auto *b = new QRadioButton(release.isEmpty() ? o["name"].toString() : tr("%1 (%2)").arg(o["name"].toString(), release));
+            b->setChecked(chosen);
+            b->setEnabled(can);
+            rv->addWidget(b);
+            QString text = o["about"].toString();
+            if (!can)
+                text += QLatin1Char(' ') + o["why_not"].toString();
+            else if (o["installed"].toBool())
+                text += QLatin1Char(' ') + tr("Its system disk is installed.");
+            b->setAccessibleDescription(text);
+            rv->addWidget(under(text));
+            if (chosen)
+                warning = o["warning"].toString();
+            // (each row has its own parent, so the buttons do not exclude each other by themselves: the answer redraws them)
+            connect(b, &QRadioButton::clicked, this, [this, id] { chooseChannel(id); });
+            channelRows->addWidget(row);
+            if (chosen && focused)
+                b->setFocus();
+        }
+        channelNote->setText(warning);
+        tint(channelNote, "warn");
+        channelNote->setVisible(!warning.isEmpty());
+    }
+
+    void chooseChannel(const QString &id)
+    {
+        channelRows->parentWidget()->setEnabled(false);
+        const QByteArray to = id.toUtf8();
+        async(this, [to] { return take(anthem_setup_channel_json(to.constData())); }, [this](const QJsonObject &r) {
+            channelCard->setEnabled(true);
+            channelShown = QJsonObject();       // (drawn anew, also when it was refused: the button pressed goes back)
+            if (r["ok"].toBool()) {
+                if (!running && !starting)
+                    job = Job();                // (the other channel's set-up has its own steps and its own disk)
+                askPlan();
+                return;
+            }
+            drawChannels();
+            channelNote->setText(r["error"].toString());
+            tint(channelNote, "stop");
+            channelNote->show();
+        });
+    }
+
     // What Anathema's released installer makes: who installs it, and the account
     QWidget *buildRelease()
     {
@@ -1310,6 +1419,7 @@ private:
         auto *v = new QVBoxLayout(releaseBox);
         v->setContentsMargins(0, 0, 0, 0);
         v->setSpacing(12);
+        v->addWidget(buildChannels());
         v->addWidget(heading(tr("How do you want to install macOS?")));
         auto *h = card();
         auto *hv = new QVBoxLayout(h);
@@ -2071,7 +2181,7 @@ private:
         draw();
         QByteArray account;
         if (!byHand())
-            account = QJsonDocument(QJsonObject{{"user", userEdit->text()}, {"full_name", fullEdit->text().trimmed()}, {"password", passEdit->text()}, {"autologin", autologin->isChecked()}, {"helper", helper->isChecked()}}).toJson(QJsonDocument::Compact);
+            account = QJsonDocument(QJsonObject{{"user", userEdit->text()}, {"full_name", fullEdit->text().trimmed()}, {"password", passEdit->text()}, {"autologin", autologin->isChecked()}, {"helper", helper->isChecked()}, {"disk_size", machineAsked()["disk_size"].toString()}}).toJson(QJsonDocument::Compact);
         async(this, [account] { return take(anthem_setup_release_json(account.constData())); }, [this](const QJsonObject &r) {
             starting = false;
             if (!r["ok"].toBool()) {
@@ -2209,8 +2319,12 @@ private:
         createButton->setEnabled(false);
         createButton->setText(tr("Creating…"));
         firstNote->hide();
-        const QByteArray o = QJsonDocument(QJsonObject{{"name", name}, {"disk", s["disk"]}, {"stick", s["stick"]}, {"kind", s["kind"]}, {"disk_from", s["kind"].toString() == "installer" ? "installer" : "overlay"}})
-                                 .toJson(QJsonDocument::Compact);
+        const QJsonObject asked = machineAsked();
+        QJsonObject options{{"name", name}, {"disk", s["disk"]}, {"stick", s["stick"]}, {"kind", s["kind"]}, {"disk_from", s["kind"].toString() == "installer" ? "installer" : "overlay"}};
+        for (const char *k : {"settings", "disk_size"})
+            if (asked.contains(QLatin1String(k)))
+                options.insert(QLatin1String(k), asked[QLatin1String(k)]);
+        const QByteArray o = QJsonDocument(options).toJson(QJsonDocument::Compact);
         async(this, [o] { return take(anthem_create_json(o.constData(), nullptr, nullptr)); }, [this](const QJsonObject &r) {
             creating = false;
             createButton->setText(tr("Create"));
@@ -2220,6 +2334,9 @@ private:
                 firstNote->setText(tr("\"%1\" is made.").arg(madeName));
                 tint(firstNote, "ok");
                 nameEdit->clear();
+                if (onFirstMade)
+                    onFirstMade(madeId, machineAsked()["layout"].toString());
+                QSettings().remove("setup/machine");
                 if (selectMachine)
                     selectMachine(madeId);
             } else {
@@ -2232,7 +2349,10 @@ private:
     }
 
     // step 2 for what the released installer makes
-    QWidget *releaseBox, *accountCard;
+    QWidget *releaseBox, *accountCard, *channelCard;
+    QVBoxLayout *channelRows;
+    QLabel *channelNote;
+    QJsonObject channelShown;       // (what the rows were drawn from)
     QLabel *accountNote, *releaseFrom, *leftBehind;
     QRadioButton *autoInstall, *handInstall;
     QLineEdit *fullEdit, *userEdit, *passEdit, *passAgain;
@@ -2274,7 +2394,7 @@ private:
     bool foreign = false;           // ... one that says nothing here (started in a terminal)
     QElapsedTimer silent;           // since a running set-up was found to say nothing
     QElapsedTimer awaited;          // since a job was started here that is not yet seen to run
-    bool planBusy = false, pollBusy = false, starting = false, creating = false;
+    bool planBusy = false, planAgain = false, pollBusy = false, starting = false, creating = false;
     bool seenEnd = true;            // the job's end was looked at (the launcher's line about it goes)
     bool advance = false;           // the job ended well while the build was in front: the last step follows, if a system is there
     bool startedHere = false;       // the run read now was started from this window (isJob)
