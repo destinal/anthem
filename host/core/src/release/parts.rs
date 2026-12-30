@@ -8,7 +8,7 @@
 //!   <work>/release/source/anathema     our own copy: what the user named is only read
 //!   <work>/release/source/work         downloads and builds, gone once the system disk is made
 
-use super::{done, engine, home, jobs, note, state, sys};
+use super::{done, engine, home, jobs, note, revoked, state, sys};
 use crate::setup::{self, Licence, Say};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -381,6 +381,14 @@ impl Build<'_> {
         Ok(commit)
     }
 
+    /// The version the built system calls itself.
+    fn system_version(&self) -> Result<String> {
+        let file = self.src.join("crates/anathema-rootapply/src/lib.rs");
+        let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
+        let v = text.lines().find_map(|l| l.strip_prefix("pub const SYSTEM_VERSION: &str = \"")?.strip_suffix("\";"));
+        v.map(str::to_string).with_context(|| format!("{} names no version", file.display()))
+    }
+
     /// One part of the build in a folder of its own: made whole or not at all, and kept while the text is the same.
     fn piece(&self, name: &str, of: &str, make: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
         let (dir, whole) = (self.work.join(name), self.work.join(format!("{name}.whole")));
@@ -427,6 +435,8 @@ pub(super) fn build(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Res
     let b = Build { log, say, named: checkout(), drivers: drivers_pin(), src: root.join("anathema"), work: root.join("work") };
     std::fs::create_dir_all(b.work.join("tmp"))?;
     let commit = b.copy()?;
+    // (before the hours of building: what comes out says it is this version, and that one may have been withdrawn)
+    revoked::check(&b.system_version()?)?;
     if !done("fetch") {
         super::apple_licence(&sys().join("fetch.log"), say, ask)?;
     }

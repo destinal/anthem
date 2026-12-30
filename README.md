@@ -169,6 +169,9 @@ Each channel has a system disk of its own (`release` and `experimental` in Anthe
 each with its own disk space. A machine stays with the channel it was created from. As long as no preview is published that this
 version of Anthem has a key for, the experimental channel can't be chosen, and Anthem says so.
 
+Before a release is set up, Anthem reads Anathema's signed list of withdrawn releases. A withdrawn one is refused, and without
+a list that can be checked nothing is set up.
+
 Or install macOS yourself, as on a real PC, in a machine with an empty disk and Anathema's installer in a USB port:
 
     anthem setup run get                     # only the installer
