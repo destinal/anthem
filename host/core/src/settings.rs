@@ -789,6 +789,12 @@ pub fn kept(system: &Value, key: &str, given: &Value, checked: Option<Value>) ->
     checked.or_else(|| own.map(|d| if catalogue && offered(system, key, &given) { json!(given) } else { d.clone() }))
 }
 
+/// What each setting is by itself in a machine of this system, those `describe_for` leaves out too (one choice only): a
+/// window that shows them says what they are.
+pub fn defaults_of(system: &Value) -> Value {
+    Value::Object(CATALOGUE.iter().map(|s| (s.key.to_string(), system["defaults"].get(s.key).cloned().unwrap_or_else(|| json!(s.default)))).collect())
+}
+
 /// `describe` for a machine: what its system has no driver for is not in it, and the defaults are those it was made with.
 pub fn describe_for(system: &Value, settings: &Value) -> Value {
     let mut all = describe(Some(settings));
@@ -878,6 +884,10 @@ mod tests {
         let system = json!({"drivers": ["AnathemaEM", "AnathemaRE", "AnathemaRGE", "AnathemaFB", "AnathemaHDA"],
             "defaults": {"adb": "off", "disk_bus": "nvme", "nic": "e1000e", "sound": "hda", "pvpanic": "off"}});
         let shown = describe_for(&system, &system["defaults"]);
+        // (without AnathemaFB Standard VGA is the only card: not in the list, and still known)
+        let bare = json!({"drivers": ["AnathemaEM"], "defaults": {"nic": "e1000e"}});
+        assert!(!describe_for(&bare, &json!({})).as_array().unwrap().iter().any(|s| s["key"] == "gpu"));
+        assert_eq!((defaults_of(&bare)["gpu"].as_str(), defaults_of(&bare)["nic"].as_str()), (Some("std"), Some("e1000e")));
         let find = |k: &str| shown.as_array().unwrap().iter().find(|s| s["key"] == k);
         let values = |k: &str| find(k).unwrap()["choices"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(values("nic"), ["e1000e", "rtl8111", "rtl8111h", "rtl8125", "i210", "i350", "igb", "rtl8126"]);

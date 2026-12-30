@@ -235,7 +235,7 @@ pub fn new_machine(source: &str) -> Value {
     let by_hand = source == "installer";
     let of = if by_hand { Some(channel::now()) } else { channel::of_disk(Path::new(source)) };
     let system = of.map_or(Value::Null, |c| c.with(|| machine_system(by_hand)));
-    json!({"settings": settings::describe_for(&system, &json!({})), "defaults": system["defaults"], "gpu_auto": crate::graphics::for_new(&system),
+    json!({"settings": settings::describe_for(&system, &json!({})), "defaults": settings::defaults_of(&system), "gpu_auto": crate::graphics::for_new(&system),
         "gpu_std": if by_hand { None } else { crate::graphics::std_why(&system) }})
 }
 
