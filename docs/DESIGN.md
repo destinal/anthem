@@ -109,7 +109,10 @@ A smaller size is refused: APFS would have to be shrunk from inside first, and a
 Tried with Anathema 0.2.0's system (macOS 27.3): 80 GB at set-up, 260 GB at creation, then 300 GB; it booted from the disk each
 time, and the running system extended its container from 85.9 to 321.6 GB (diskutil's units) in 22 seconds, volumes verified before and after.
 
-The lowest size is 64 GB: the set-up system has 26.6 GB on its disk, and what is left has to hold swap, an account's files and apps.
+The lowest size is 64 GB. Measured with the same system: 29 GB are in use once an account exists and its desktop is open, and
+`diskutil apfs resizeContainer` gives 31.3 GB as the container's minimum. With the container shrunk to 48 GB it started, logged
+in and had 19 GB free 10 minutes after its start, with no swap (6 GB of RAM); no apps were installed there. The rest up to 64 GB is for
+swap, files and apps.
 
 ### vCPUs and RAM of a new machine
 
