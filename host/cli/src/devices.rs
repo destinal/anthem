@@ -97,7 +97,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     if v["ok"] == true {
         if !has(args, "--json") {
-            println!("{which}: {what}ed. {}", word(&v, "note"));
+            println!("{which}: {} the machine. {}", if what == "attach" { "assigned to" } else { "removed from" }, word(&v, "note").trim());
         }
         return Ok(());
     }

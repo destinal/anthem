@@ -445,10 +445,10 @@ pub fn suspend(m: &Machine, say: &mut dyn FnMut(&str)) -> Result<()> {
     }
     let run = m.run_dir();
     let args = words_of(&run_plan(&run)?);
-    let mut no = unsaveable(&args);
+    let no = unsaveable(&args);
     let usb = crate::passthrough::connected_usb(m);
-    if !usb.is_empty() {
-        no.push(format!("a USB device of the host attached ({}): detach it first", usb.join(", ")));
+    if no.is_empty() && !usb.is_empty() {
+        bail!("it cannot be suspended with a USB device of the host attached ({}): detach it first", usb.join(", "));
     }
     if !no.is_empty() {
         bail!(

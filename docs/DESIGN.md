@@ -136,6 +136,21 @@ guest's file cache fills any RAM it has, and the host does not get it back while
 the machine's `machine.json` when it is created, so existing machines keep theirs, also on another host. `anthem resources` and
 `anthem_resources_json` give the ranges, defaults and warnings to a user interface.
 
+## PCI and USB passthrough
+
+`hostdev.rs` reads the host's devices from sysfs and judges them (refusals, warnings; its tests use made-up `/sys`
+trees), `passthrough.rs` keeps what a machine has in `machine.json` (`pci`, `usb`) and hands it over, `passthrough.sh`
+is the only part run as root.
+
+- The program that starts the machine runs the script, since the password dialog belongs to it. The script's standard
+  input is a pipe whose other end the machine's run inherits: its closing is the end of the run, whatever ended it, and
+  the script's sign to give the devices back. It moves itself out of the starter's cgroup.
+- The kernel blocks an unbind from `vfio-pci` while a QEMU has the group open: the script waits for that first.
+- The limit of locked memory is raised for the run's process only (`prlimit`), which its QEMU inherits: RAM + 1 GiB.
+- USB device files are opened by the run or the caller and given to QEMU over its monitor (`add-fd`), so the rights
+  of the file are changed only until it is open.
+- The program text goes to `pkexec` as an argument, so no file the user can write is run as root.
+
 ## What comes from where
 
 - From scribbler (GPL-2.0-or-later, same author): the framework named in the README, and later its terminal, adb

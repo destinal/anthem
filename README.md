@@ -82,8 +82,8 @@ relative mouse and the pointer is grabbed.
   window is closed. Seen from the first click to the desktop of the machine made at the end.
 
 Not there yet, in the order planned: terminals, files and logs as panes of a machine's window (being built);
-kernel debugging as a setting (KDP); kernel extensions of one's own per machine; USB and PCI devices of this
-computer passed to a machine.
+kernel debugging as a setting (KDP); kernel extensions of one's own per machine; pages for PCI and USB passthrough
+in the window (the commands are there: "PCI and USB passthrough").
 
 ## Build
 
@@ -94,7 +94,7 @@ computer passed to a machine.
     ./install.sh                             # for yourself, without root: ~/.local/bin/anthem and anthem-gui, a menu entry
 
 Needs Linux with KVM (`/dev/kvm`), Rust 1.89 or newer, Qt 6 and CMake for the window, and for QEMU: git, a C compiler, meson, ninja, glib2, pixman,
-libslirp, and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where --tools` says what it found. For `gpu=virtio-3d`
+libslirp, libusb (for USB passthrough), and UEFI firmware (Debian: `ovmf`; Arch: `edk2-ovmf`). `anthem where --tools` says what it found. For `gpu=virtio-3d`
 build.sh also builds virglrenderer (pinned, MIT) and needs epoxy, gbm, libdrm and the Vulkan loader's development files
 (Debian: `libepoxy-dev libgbm-dev libdrm-dev libvulkan-dev`; Arch: `libepoxy mesa libdrm vulkan-icd-loader`); `ANTHEM_3D=off` leaves it out.
 
@@ -243,6 +243,36 @@ Autologin is set inside the guest as Anathema's `--test-autologin` sets it (logi
 
 `anthem help` lists every command; `anthem settings` every setting with what it needs.
 
+### PCI and USB passthrough
+
+    anthem pci dev                           # the host's PCI devices: IOMMU group, driver, what speaks against it
+    anthem pci attach dev 0000:03:00.0       # from the next power-on, with its whole IOMMU group
+    anthem usb dev                           # the host's USB devices, by port
+    anthem usb attach dev 1-4                # to the running machine at once
+    anthem usb attach dev 0403:6001 --any-port --at-power-on    # by vendor and product, at each power-on
+    anthem usb detach dev 1-4
+
+**PCI** needs the IOMMU on (VT-d or AMD-Vi in the firmware setup; `anthem doctor` checks it). At power-on the devices
+are bound to `vfio-pci`, at power-off each goes back to the driver it had. Refused, with the reason: the GPU that
+drives the host's display or is in use, a controller with a disk that is mounted, swap or part of a volume, bridges,
+and whatever shares an IOMMU group with one of these. Attached only once you accept a warning (`--accept CODE`): the
+network card with the default route or an interface that is up, the boot GPU, controllers with your keyboard or
+mouse, Bluetooth, disks not in use. All of it is looked at again at each power-on. All of the guest's RAM is locked in the
+host's memory for as long, and the machine can't be suspended.
+
+**USB** goes to a running machine at once. A device unplugged from the host and plugged in again has to be attached
+again. Needs a QEMU built with libusb.
+
+**Root.** Binding a driver, the rights of `/dev/vfio/GROUP` or of a USB device file, and the limit of locked memory
+need it. Anthem runs one short script for that (`host/core/src/passthrough.sh`, part of the program) with `pkexec`: polkit asks
+for the administrator's password at every power-on of a machine with PCI devices, and for a USB device your user
+may not open. The dialog names `/bin/sh`, as nothing is installed that could give it another name. The script
+stays until the machine's run ends, then gives everything back: also when QEMU, Anthem or the window was killed.
+Nothing is installed setuid, no file under `/etc` is written; the `vfio-pci` module stays loaded until the
+host restarts. It is not asked for when the devices are on `vfio-pci` already with rights for your user and
+enough lockable memory; such devices are left on `vfio-pci`. Without polkit: `ANTHEM_ELEVATE="sudo"` names
+the program that runs the script instead.
+
 ### Pausing and suspending
 
 Two ways to put a running machine aside without losing what it is doing. Never stop its QEMU with a signal
@@ -273,7 +303,7 @@ back, lets the guest go on unless it was paused, sets the guest's clock (it stoo
 the adb line comes back by itself. The suspend is done by the machine's run, so a window or terminal closed in
 the middle of it does not leave the guest held still.
 
-What refuses a suspend, before the guest is touched: `gpu=virtio-3d`, a `share`, a USB network card (QEMU cannot
+What refuses a suspend, before the guest is touched: a PCI or USB device of the host that is attached, `gpu=virtio-3d`, a `share`, a USB network card (QEMU cannot
 save these), and anything QEMU itself cannot save (said as QEMU says it; the guest then goes on as it was). The
 VirtIO sound card and the emulated Wi-Fi card (`wifi=ax200`, `ax201`, with the simulated access points and the
 guest's association and keys) are saved by Anthem's QEMU from the pin that has the fork's `anthem/suspend-state`
