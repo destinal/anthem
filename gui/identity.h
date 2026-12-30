@@ -56,7 +56,7 @@ public:
             connect(f.edit, &QLineEdit::editingFinished, this, [this] { save(); });
             fields << f;
         }
-        v->addWidget(words(tr("Changing the hardware UUID hides the guest’s data protection keychain: passwords saved in it are no longer found."), l.soft));
+        v->addWidget(words(tr("The VM gets this as its SMBIOS system UUID; macOS shows a different Hardware UUID. Changing the hardware UUID hides the guest’s data protection keychain: passwords saved in it are no longer found."), l.soft));
         state = words(QString(), l.soft);
         v->addWidget(state);
         connect(on, &QCheckBox::clicked, this, [this](bool ticked) { ticked ? turnOn() : turnOff(); });
