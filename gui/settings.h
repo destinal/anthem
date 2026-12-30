@@ -758,7 +758,7 @@ private:
             }
             if (it.note->text() != note.first || it.note->isHidden() == !note.first.isEmpty()) {
                 QPalette p = it.note->palette();
-                p.setColor(QPalette::WindowText, note.second ? l.badText : l.waitText);
+                p.setColor(QPalette::WindowText, note.second ? l.badText : key == "gpu" && value == "auto" ? l.soft : l.waitText);
                 it.note->setPalette(p);
                 it.note->setText(note.first);
                 it.note->setVisible(!note.first.isEmpty());
