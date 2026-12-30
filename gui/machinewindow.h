@@ -469,7 +469,7 @@ public:
     }
 
     // For pictures and tests. Of the window: "page NAME"; "layout screen|laptop|appdev|driver|kernel|network|graphics|developer|custom|named:NAME",
-    // "layout save NAME"; "panel NAME on|off|float|dock|tab OTHER"; "keep" (what the window keeps with the
+    // "layout save NAME"; "layout reset"; "panel NAME on|off|float|dock|tab OTHER"; "keep" (what the window keeps with the
     // machine, written now); "closewindow"; "grab FILE.png"; "display N"; "zoom 0|1".
     // Of the terminal last in front: "type TEXT" (\r Enter, \e Escape, \cX Ctrl+X), "size" (tell the far end
     // the window's size), "scroll LINES", "attach" / "detach" (the console's buttons), "connect" / "disconnect"
@@ -485,6 +485,8 @@ public:
                 QSettings().setValue("layouts/" + arg.mid(5), saveState(2));
                 layout = "named:" + arg.mid(5);
                 fillLayouts();
+            } else if (arg == "reset") {
+                resetLayout();
             } else {
                 chooseLayout(arg);
             }

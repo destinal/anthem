@@ -362,7 +362,6 @@ private:
     // The names of the pages that have something, and the rows of the one in front
     void drawPages()
     {
-        const shell::Look l = shell::look();
         clear(tabsBox);
         diskSize = nullptr;
         QStringList there = names::pages();
@@ -397,6 +396,7 @@ private:
             return (x < 0 ? 1000 : x) < (y < 0 ? 1000 : y);
         });
         const auto rule = [this] { groups->addWidget(new shell::Rule); };
+        sayFoot();
         if (page == names::pages()[1] && !mine.isEmpty())
             groups->addWidget(diskRow());
         devices = nullptr;
@@ -435,7 +435,13 @@ private:
             delete it;
         }
     }
-    void sayFoot() { lead->setText(running ? tr("The VM is running. Changes take effect at the next power-on.") : tr("Changes are saved immediately.")); }
+    // (a USB device goes in and out of a running VM)
+    void sayFoot()
+    {
+        lead->setText(!running ? tr("Changes are saved immediately.")
+                      : page == names::pages()[4] ? tr("The VM is running. USB devices are attached and detached immediately.")
+                                                    : tr("The VM is running. Changes take effect at the next power-on."));
+    }
 
     // ---- the virtual disk's size: it can only grow, and only while the machine is off
 
