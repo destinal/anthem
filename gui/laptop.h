@@ -728,6 +728,14 @@ protected:
         QScrollArea::resizeEvent(e);
         place();
     }
+    // (rows come and go with the machine's state: the buttons' while it runs)
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        const bool r = QScrollArea::eventFilter(o, e);
+        if (o == widget() && e->type() == QEvent::LayoutRequest)
+            fit();
+        return r;
+    }
 
 private:
     static QLabel *words(const QString &text, const QColor &color, int weight = QFont::Normal)
@@ -816,8 +824,13 @@ private:
             grid->addLayout(columns[i], 0, i);
             grid->setColumnStretch(i, i == 0 || wide ? 1 : 0);
         }
-        // (a pane beside the screen is never too narrow for what is in it)
-        if (!wide)
+        fit();
+    }
+    // One column is never too narrow for what is in it: there is no scroll bar for the width, so the right-hand
+    // edge with the switches would be out of reach.
+    void fit()
+    {
+        if (widget() && placed.startsWith('n'))
             setMinimumWidth(widget()->minimumSizeHint().width() + verticalScrollBar()->sizeHint().width());
     }
 

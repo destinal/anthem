@@ -519,7 +519,9 @@ public:
         } else if (what == "closewindow") {
             close();
         } else if (what == "grab") {
-            grab().save(arg);
+            // (from the screen where the platform allows it: grab() loses the words drawn over a guest's picture)
+            const QPixmap seen = screen()->grabWindow(winId());
+            (seen.isNull() ? grab() : seen).save(arg);
         } else if (what == "grabpane") {            // "grabpane NAME FILE.png": one pane alone (a window of its own, too)
             if (QDockWidget *d = byName.value(arg.section(' ', 0, 0)))
                 d->grab().save(arg.section(' ', 1));
