@@ -49,7 +49,7 @@ public:
         presses << button;
         send();
     }
-    // A hand is on it (charge, brightness): its value here stays until the hand lets go
+    // A hand is on it (the charge): its value here stays until the hand lets go
     void hold(const QString &key) { held = key; }
     void letGo()
     {
@@ -124,7 +124,7 @@ private:
     bool reading = false;
 };
 
-// Something from 0 to 100 % that is dragged: the base of the battery and of the brightness bar. A click puts it
+// Something from 0 to 100 % that is dragged: the base of the battery. A click puts it
 // there, the arrow keys move it by 1, Page Up and Page Down by 10, the wheel by 2.
 class DragBar : public QAbstractSlider
 {
@@ -293,40 +293,40 @@ private:
     bool in = true, charging = false, low = false, critical = false;
 };
 
-// The screen's brightness, as a bar between a dim and a bright sun
-class BrightnessBar : public DragBar
+// The screen's brightness as macOS has set it, as a bar between a dim and a bright sun: to be read, not dragged
+class BrightnessBar : public QWidget
 {
 public:
-    // (by hand 1 % at least: 0 is the display switched off, which the guest does)
-    BrightnessBar() : DragBar(1)
+    BrightnessBar()
     {
-        setAccessibleName(tr("Screen brightness, in percent"));
+        setAccessibleName(tr("Backlight level, set by the guest"));
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
-    QSize sizeHint() const override { return QSize(300, 34); }
-    QSize minimumSizeHint() const override { return QSize(160, 34); }
+    void show(int v)
+    {
+        value = v;
+        setAccessibleDescription(tr("%1 %").arg(v));
+        update();
+    }
+    QSize sizeHint() const override { return QSize(300, 26); }
+    QSize minimumSizeHint() const override { return QSize(160, 26); }
 
 protected:
-    QRectF track() const override { return QRectF(36, height() / 2.0 - 4, qMin(width(), 460) - 76, 8); }
     void paintEvent(QPaintEvent *) override
     {
         const shell::Look l = shell::look();
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
-        const QRectF t = track();
+        const QRectF t(36, height() / 2.0 - 3, qMin(width(), 460) - 76, 6);
         sun(p, QPointF(14, t.center().y()), 3.2, l.softer);
         sun(p, QPointF(t.right() + 22, t.center().y()), 4.8, l.softer);
         p.setPen(Qt::NoPen);
         p.setBrush(shell::blend(l.card, l.text, 0.16));
-        p.drawRoundedRect(t, 4, 4);
-        if (!value())
+        p.drawRoundedRect(t, 3, 3);
+        if (!value)
             return;         // (the display is off: no level)
-        const double x = t.left() + t.width() * value() / 100;
-        p.setBrush(l.accent);
-        p.drawRoundedRect(QRectF(t.left(), t.top(), qMax(8.0, x - t.left()), t.height()), 4, 4);
-        p.setBrush(Qt::white);
-        p.setPen(QPen(hasFocus() ? l.mark : l.dark ? l.line : l.softer, hasFocus() ? 2.5 : 1));
-        p.drawEllipse(QPointF(x, t.center().y()), 9, 9);
+        p.setBrush(l.softer);
+        p.drawRoundedRect(QRectF(t.left(), t.top(), qMax(6.0, t.width() * value / 100), t.height()), 3, 3);
     }
 
 private:
@@ -341,6 +341,7 @@ private:
             p.drawLine(at + d * (r + 2.2), at + d * (r + 4.2));
         }
     }
+    int value = 100;
 };
 
 // A laptop, as a picture, whose lid opens and closes; a click on it does that. Its screen is as bright as the
@@ -570,6 +571,7 @@ class LaptopPane : public QScrollArea
 {
 public:
     std::function<void(bool)> onLid;        // the lid was closed (true) or opened
+    std::function<void(int)> onBright;      // the backlight level the guest set, in percent
 
     explicit LaptopPane(const QString &id)
     {
@@ -654,21 +656,12 @@ public:
         c->addWidget(words(tr("macOS notices, but does not go to sleep for it yet."), l.softer));
 
         // ---- the screen
-        c = card(tr("Screen brightness"), &screenCard);
+        // (macOS's to set, as on any laptop: shown here, and the picture is dimmed with it)
+        c = card(tr("Backlight level (read-only)"), &screenCard);
         brightness = new BrightnessBar;
-        brightness->onDrag = [this](int v) { link->change({{"brightness", v}}); };
-        brightness->onHand = [this](bool on) { on ? link->hold("brightness") : link->letGo(); };
         c->addWidget(brightness);
-        auto *keys = new QHBoxLayout;
-        keys->setSpacing(8);
-        shines = words(QString(), l.text, QFont::Medium);
-        keys->addWidget(shines, 1);
-        keys->addWidget(dimmer = small(tr("Darker"), [this] { link->press("brightness-down"); }));
-        keys->addWidget(brighter = small(tr("Brighter"), [this] { link->press("brightness-up"); }));
-        dimmer->setToolTip(tr("The keyboard's key for a darker screen"));
-        brighter->setToolTip(tr("The keyboard's key for a brighter screen"));
-        c->addLayout(keys);
-        c->addWidget(keysNote = words(tr("The two buttons are the keyboard's brightness keys. The slider in macOS does not reach the screen yet."), l.softer));
+        c->addWidget(shines = words(QString(), l.text, QFont::Medium));
+        c->addWidget(words(tr("Set by the guest through the ACPI backlight device. The brightness keys work; the brightness slider in macOS has no effect yet."), l.softer));
 
         // ---- the buttons
         c = card(tr("Buttons"), &buttonCard);
@@ -679,6 +672,14 @@ public:
         both->addStretch(1);
         c->addLayout(both);
         c->addWidget(words(tr("Pressed once, as by a finger. macOS does not answer them yet."), l.softer));
+        keyRow = new QWidget;
+        auto *keys = new QHBoxLayout(keyRow);
+        keys->setContentsMargins(0, 0, 0, 0);
+        keys->setSpacing(8);
+        keys->addWidget(small(tr("Brightness down"), [this] { link->press("brightness-down"); }));
+        keys->addWidget(small(tr("Brightness up"), [this] { link->press("brightness-up"); }));
+        keys->addWidget(words(tr("Sends the brightness key to the guest"), l.softer), 1);
+        c->addWidget(keyRow);
 
         // ---- the touchpad
         c = card(tr("Touchpad"), &padCard);
@@ -691,16 +692,15 @@ public:
     }
     QSize sizeHint() const override { return QSize(360, 620); }
 
-    // For pictures and tests, done as a hand would: "drag charge|brightness FROM TO [SECONDS]" (a press, the way
+    // For pictures and tests, done as a hand would: "drag charge FROM TO [SECONDS]" (a press, the way
     // there, the release), "press BUTTON" (a button or a switch by its words), "lid" (a click on the picture), "stroke X Y X Y"
     // (a finger on the touchpad, 0 to 1), "wheel NOTCHES" (on the touchpad), "show battery|quick|lid|screen|buttons|touchpad"
     void play(const QString &what, const QString &arg)
     {
         const QStringList a = arg.split(' ', Qt::SkipEmptyParts);
-        if (what == "drag" && a.size() >= 3) {
-            DragBar *bar = a[0] == "charge" ? static_cast<DragBar *>(battery) : brightness;
-            const QPointF from = bar->at(a[1].toInt()), to = bar->at(a[2].toInt());
-            hand(bar, from, to, a.value(3, "0.6").toDouble());
+        if (what == "drag" && a.size() >= 3 && a[0] == "charge") {
+            const QPointF from = battery->at(a[1].toInt()), to = battery->at(a[2].toInt());
+            hand(battery, from, to, a.value(3, "0.6").toDouble());
         } else if (what == "stroke" && a.size() >= 4) {
             const QSizeF s(qMin(pad->width(), pad->height() * 11 / 7), pad->height());
             hand(pad, QPointF(a[0].toDouble() * s.width(), a[1].toDouble() * s.height()), QPointF(a[2].toDouble() * s.width(), a[3].toDouble() * s.height()), a.value(4, "0.4").toDouble());
@@ -870,9 +870,10 @@ private:
 
         brightness->show(s["brightness"].toInt());
         set(shines, dark ? tr("Display off") : tr("%1 %").arg(s["brightness"].toInt()));
-        for (QWidget *w : {static_cast<QWidget *>(dimmer), static_cast<QWidget *>(brighter), static_cast<QWidget *>(keysNote)})
-            w->setVisible(on);
+        keyRow->setVisible(s["brightness"].isDouble());
         place();
+        if (onBright)
+            onBright(s["brightness"].isDouble() && on ? s["brightness"].toInt() : 100);
         if (closed != wasClosed && onLid)
             onLid(closed);
         wasClosed = closed;
@@ -897,14 +898,15 @@ private:
     QGridLayout *grid;
     QString placed;             // how the boxes are placed, and which there are
     QFrame *batteryCard, *quickCard, *lidCard, *screenCard, *buttonCard, *padCard;
-    QLabel *lead, *wrong, *doing, *worn, *outNote, *lidWord, *shines, *keysNote;
+    QLabel *lead, *wrong, *doing, *worn, *outNote, *lidWord, *shines;
     BatteryView *battery;
     BrightnessBar *brightness;
     LidView *lid;
     TouchArea *pad;
     Switch *plugged, *fitted, *moves;
     QComboBox *speed;
-    QPushButton *lidButton, *dimmer, *brighter, *sleep, *power;
+    QWidget *keyRow;
+    QPushButton *lidButton, *sleep, *power;
     QList<QPushButton *> presets;
     bool wasClosed = false;
 };

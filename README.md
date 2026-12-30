@@ -186,7 +186,7 @@ For a machine with a stick from an Anathema checkout (a macOS from `anthem setup
     anthem start desktop
     anthem laptop desktop                    # how it is: charge, adapter, lid, brightness (--json for a program)
     anthem laptop desktop charge=5 ac=off    # 5 % left, unplugged
-    anthem laptop desktop lid=closed brightness=40
+    anthem laptop desktop lid=closed charge=40
     anthem laptop desktop auto=on speed=60   # drains and charges by itself, an hour in a minute
     anthem laptop desktop brightness-up      # a key; also brightness-down, sleep, power, tap, tap2 (a right click)
 
@@ -200,8 +200,9 @@ What macOS 27.3 does with it today:
   battery. It is right at any `speed`: the battery then tells macOS that it gives so many times as much power.
 - On battery macOS does not believe a charge that goes up. Anthem therefore plugs the adapter in for a quarter of a
   second after such a change, and macOS estimates the time left anew.
-- The brightness keys work; the slider in System Settings and Control Centre does not reach the screen. The
-  brightness is 0 while the display sleeps ("display off").
+- The guest sets the backlight level; on the host it is read-only, and the window dims the display to match. The
+  brightness keys work, the slider in System Settings and Control Centre has no effect yet. The level is 0 while
+  the display sleeps ("display off").
 - Closing the lid is noticed and does not put macOS to sleep; the sleep and power buttons do nothing yet.
 - A battery that was taken out stays in the menu bar with its last charge.
 - The touchpad moves the pointer, clicks and scrolls as a mouse would. macOS does not see a trackpad: no gestures

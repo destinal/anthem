@@ -8,6 +8,8 @@
 //! - `laptop.json` in the machine's folder is what the next start is given: the charge, whether
 //!   the adapter is plugged in, the lid, the brightness, and how the charge moves by itself.
 //!   `set` on a machine that is off changes that alone.
+//! - The brightness is the guest's to say, as on a real laptop: it is read, never set here. What a
+//!   hand has is the keyboard's two brightness keys, and the guest does what it likes with them.
 //! - `laptop.json` in the run folder is the whole state as it was last read from QEMU, for whoever
 //!   looks at it often (the window). The machine's run writes it (`watch`: twice a second, and at
 //!   once when the guest changed the brightness), and `set`.
@@ -42,7 +44,7 @@ const MOST: i64 = 1_000_000;
 
 /// The state a machine that was never changed starts with.
 fn fresh() -> Value {
-    json!({"charge": 80, "ac": "on", "battery": "in", "lid": "open", "brightness": 80, "auto": "off", "speed": 1})
+    json!({"charge": 80, "ac": "on", "battery": "in", "lid": "open", "brightness": 100, "auto": "off", "speed": 1})
 }
 
 /// The settings' parts, each with the devices it is made of.
@@ -114,6 +116,14 @@ pub fn arguments(s: &Value, kept: &Value) -> Vec<String> {
 
 // ---- what can be changed
 
+/// A change of `key` as asked for from outside: what `check` takes, but for what only the guest sets.
+fn asked(key: &str, value: &Value) -> Result<Value> {
+    if key == "brightness" {
+        bail!("brightness is read-only: the guest sets the panel's backlight level. brightness-up and brightness-down send the brightness keys");
+    }
+    check(key, value)
+}
+
 /// A value for `key` as given, checked and in one form.
 pub fn check(key: &str, value: &Value) -> Result<Value> {
     let text = match value {
@@ -147,7 +157,7 @@ pub fn check(key: &str, value: &Value) -> Result<Value> {
             Ok(json!(xy))
         }
         _ => bail!(
-            "\"{key}\" is nothing a laptop has here: charge, ac, battery, lid, brightness, auto, speed; move and scroll on the touchpad"
+            "\"{key}\" is nothing a laptop has here: charge, ac, battery, lid, auto, speed; move and scroll on the touchpad"
         ),
     }
 }
@@ -158,7 +168,6 @@ fn device_of(key: &str, value: &Value) -> (&'static str, &'static str) {
         "charge" | "battery" | "auto" | "speed" => ("battery0", "battery (laptop_battery=off)"),
         "ac" => ("ac0", "power adapter (laptop_battery=off)"),
         "lid" => ("lid0", "lid (laptop_lid=off)"),
-        "brightness" => ("backlight0", "panel whose brightness can be set (laptop_backlight=off)"),
         "move" | "scroll" => ("touchpad0", "touchpad (laptop_touchpad=off)"),
         _ => match value.as_str().unwrap_or("") {
             "sleep" => ("sleep0", "sleep button"),
@@ -179,7 +188,6 @@ fn apply(q: &mut Qmp, key: &str, value: &Value) -> Result<()> {
         "battery" => put(q, "battery0", "present", json!(value == "in")),
         "ac" => put(q, "ac0", "online", json!(value == "on")),
         "lid" => put(q, "lid0", "open", json!(value == "open")),
-        "brightness" => put(q, "backlight0", "brightness", value.clone()),
         "press" => match value.as_str().unwrap_or("") {
             "sleep" => put(q, "sleep0", "press", json!(true)),
             "power" => q.cmd("system_powerdown", Value::Null).map(|_| ()),
@@ -385,7 +393,7 @@ pub fn set(m: &Machine, changes: &Value) -> Result<Value> {
     let Some(changes) = changes.as_object().filter(|c| !c.is_empty()) else { bail!("what to change is given as KEY=VALUE") };
     let mut checked = Map::new();
     for (k, v) in changes {
-        checked.insert(k.clone(), check(k, v)?);
+        checked.insert(k.clone(), asked(k, v)?);
     }
     let p = Place::of(m);
     let momentary = |k: &str| matches!(k, "press" | "move" | "scroll");
@@ -646,6 +654,18 @@ mod tests {
         assert_eq!(d.step(0, "discharging", 900000.0, 52000.0, 60.0), 0);
         assert_eq!(d.step(99, "charging", 900000.0, 52000.0, 60.0), 100);
         assert_eq!(d.step(100, "full", 0.0, 52000.0, 60.0), 100);
+    }
+
+    #[test]
+    fn the_backlight_level_is_the_guests() {
+        let e = asked("brightness", &json!(40)).unwrap_err().to_string();
+        assert!(e.contains("read-only") && e.contains("brightness-up"), "{e}");
+        // the brightness keys are the keyboard's, and what the guest set is still kept for the next start
+        assert!(asked("press", &json!("brightness-up")).is_ok() && asked("charge", &json!(40)).is_ok());
+        let mut k = fresh();
+        assert_eq!(k["brightness"], 100);
+        merge(&mut k, &json!({"brightness": 40}));
+        assert_eq!(k["brightness"], 40);
     }
 
     #[test]

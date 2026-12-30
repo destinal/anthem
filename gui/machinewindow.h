@@ -54,6 +54,11 @@ public:
         shut = on;
         screen->setShut(on);
     }
+    void setBright(int percent)
+    {
+        bright = percent;
+        screen->setBright(percent);
+    }
 
     // the display of that number (its place in the status's run.displays) in front
     void setDisplay(int n)
@@ -71,7 +76,9 @@ public:
     {
         on = st.on;
         say();
-        setShut(st.on && status["laptop"].toObject()["lid"] == "closed");
+        const QJsonObject laptop = status["laptop"].toObject();
+        setShut(st.on && laptop["lid"] == "closed");
+        setBright(st.on ? laptop["brightness"].toInt(100) : 100);
         QStringList now;
         for (const auto &v : status["run"].toObject()["displays"].toArray())
             now << v.toString();
@@ -96,6 +103,7 @@ private:
         screen = new ScreenView(id, n);
         screen->setZoom(zoom);
         screen->setShut(shut);
+        screen->setBright(bright);
         screen->onKeyboard = [this](bool here) {
             if (onKeyboard)
                 onKeyboard(here);
@@ -113,6 +121,7 @@ private:
     int shownDisplay = 0;
     double zoom = 0;
     bool on = false, shut = false;
+    int bright = 100;           // a laptop's backlight level (setBright)
 };
 
 // A box to choose among a machine's displays, kept in step with a ScreenPane; hidden while there is one only
@@ -632,6 +641,7 @@ private:
         // a laptop's battery, lid and the rest: there only for a machine with laptop mode (showLaptop)
         laptopPane = new LaptopPane(id);
         laptopPane->onLid = [this](bool closed) { pane->setShut(closed && state.on); };
+        laptopPane->onBright = [this](int percent) { pane->setBright(state.on ? percent : 100); };
         addPane("laptop", tr("Laptop"), laptopPane, tr("Battery, power adapter, lid, brightness, touchpad"));
     }
 

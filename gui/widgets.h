@@ -345,6 +345,12 @@ public:
             update();
         }
     }
+    // A laptop's backlight level as the guest set it, in percent: the picture is dimmed with it
+    void setBright(int percent)
+    {
+        if (std::exchange(bright, qBound(0, percent, 100)) != percent)
+            update();
+    }
     // A laptop's lid: closed, the picture is in the dark (it is still the machine's, and takes the pointer and keys)
     void setShut(bool on)
     {
@@ -547,7 +553,6 @@ protected:
         if (!onGpu())
             drawPixels(p, r, smooth);
         if (shut) {
-            p.fillRect(r, QColor(0, 0, 0, 190));
             p.setPen(QColor(200, 200, 205));
             p.drawText(QRectF(visibleRegion().boundingRect()) & r, Qt::AlignCenter, tr("The lid is closed"));
         }
@@ -658,8 +663,8 @@ protected:
                 "void main() { v = uv; gl_Position = vec4(pos, 0.0, 1.0); }\n");
             program->addShaderFromSourceCode(QOpenGLShader::Fragment,
                 "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
-                "uniform sampler2D tex; uniform float bgr; varying vec2 v;\n"
-                "void main() { vec4 c = texture2D(tex, v); gl_FragColor = vec4(mix(c.rgb, c.bgr, bgr), 1.0); }\n");
+                "uniform sampler2D tex; uniform float bgr; uniform float level; varying vec2 v;\n"
+                "void main() { vec4 c = texture2D(tex, v); gl_FragColor = vec4(mix(c.rgb, c.bgr, bgr) * level, 1.0); }\n");
             program->bindAttributeLocation("pos", 0);
             program->bindAttributeLocation("uv", 1);
             program->link();
@@ -686,6 +691,8 @@ protected:
         glTexParameteri(kind, GL_TEXTURE_MIN_FILTER, filter);
         glTexParameteri(kind, GL_TEXTURE_MAG_FILTER, filter);
         prog->setUniformValue("tex", 0);
+        // a closed lid, or a laptop's backlight level (never black, not even at 0: the machine is still to be seen)
+        prog->setUniformValue("level", shut ? 0.25f : 0.35f + 0.65f * float(bright) / 100.f);
         if (!external)
             prog->setUniformValue("bgr", bgr ? 1.f : 0.f);
         prog->enableAttributeArray(0);
@@ -842,8 +849,8 @@ protected:
         oesProgram->addShaderFromSourceCode(QOpenGLShader::Fragment,
             "#extension GL_OES_EGL_image_external : require\n"
             "#ifdef GL_ES\nprecision mediump float;\n#endif\n"
-            "uniform samplerExternalOES tex; varying vec2 v;\n"
-            "void main() { gl_FragColor = vec4(texture2D(tex, v).rgb, 1.0); }\n");
+            "uniform samplerExternalOES tex; uniform float level; varying vec2 v;\n"
+            "void main() { gl_FragColor = vec4(texture2D(tex, v).rgb * level, 1.0); }\n");
         oesProgram->bindAttributeLocation("pos", 0);
         oesProgram->bindAttributeLocation("uv", 1);
         return oesProgram->link();
@@ -1168,6 +1175,7 @@ private:
     QPoint pointerAt;                   // where the guest's pointer was put last, in its pixels
     QList<QPair<int, int>> held;        // the keys held in the guest: (evdev, keysym)
     bool shut = false;                  // the machine's lid is closed (setShut)
+    int bright = 100;                   // its panel's brightness in percent (setBright)
     bool hidden = false;                // this computer's pointer is hidden (it is over the picture)
     bool trace = false;                 // what is sent to the guest is said on standard error
     bool desktopKeys = false;           // the window system gives us the desktop's own shortcuts too

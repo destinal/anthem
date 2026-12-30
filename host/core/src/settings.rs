@@ -439,10 +439,10 @@ pub const CATALOGUE: &[Setting] = &[
     Setting {
         key: "laptop_backlight",
         group: "Laptop",
-        label: "Screen brightness",
+        label: "Backlight",
         kind: Kind::OnOff,
         default: ON,
-        help: "With laptop mode: a screen whose brightness macOS sets. Its brightness keys do; the slider in macOS does not reach the screen yet.",
+        help: "With laptop mode: an ACPI backlight device. The guest sets the backlight level with the brightness keys; the brightness slider in macOS has no effect on it yet. The level is read-only on the host, and the display is dimmed to match.",
         needs: &[],
     },
     Setting {
