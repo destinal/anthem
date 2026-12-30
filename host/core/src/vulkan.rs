@@ -116,7 +116,7 @@ pub fn choose(wanted: &str, icds: &[Icd], nodes: &[(PathBuf, String)]) -> Result
         let have = if have.is_empty() { "none".to_string() } else { have.join(", ") };
         match wanted {
             "auto" => bail!(
-                "gpu=virtio-3d found no Vulkan driver for a graphics card of this computer (drivers found: {have}). \
+                "gpu=virtio-3d found no Vulkan driver for a graphics card of this host (drivers found: {have}). \
                  Install your card's Vulkan driver, or set gpu_vulkan=lavapipe (the processor draws: slow, for tests)"
             ),
             "lavapipe" => bail!("gpu_vulkan=lavapipe: Mesa's lavapipe is not installed (Debian: mesa-vulkan-drivers; Arch: vulkan-swrast)"),

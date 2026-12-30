@@ -401,7 +401,7 @@ impl Sync {
                         bail!("the machine's adb service sent a piece of {n} bytes");
                     }
                     self.get(&mut buf[..n as usize])?;
-                    out.write_all(&buf[..n as usize]).map_err(|e| anyhow!("writing on this computer: {e}"))?;
+                    out.write_all(&buf[..n as usize]).map_err(|e| anyhow!("writing on this host: {e}"))?;
                     total += n as u64;
                     if !on(n as u64) {
                         bail!("stopped");
@@ -462,7 +462,7 @@ impl Sync {
                         Ok(0) => break,
                         Ok(k) => n += k,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(e) => bail!("reading on this computer: {e}"),
+                        Err(e) => bail!("reading on this host: {e}"),
                     }
                 }
                 if n == 0 {
@@ -915,7 +915,7 @@ pub fn pull_as(
     ctl: &Control,
 ) -> Result<()> {
     if !dest.is_dir() {
-        bail!("{}: no such folder on this computer", dest.display());
+        bail!("{}: no such folder on this host", dest.display());
     }
     ctl.start(sources.iter().map(|(_, name)| name.clone()).collect());
     let mut sync = Some(Sync::open(c)?);
@@ -1016,7 +1016,7 @@ pub fn pull_as(
         s.quit();
     }
     ctl.finish(|files| {
-        format!("Stopped. {files} file(s) copied before that stay on this computer; the file that was being copied is not left half.")
+        format!("Stopped. {files} file(s) copied before that stay on this host; the file that was being copied is not left half.")
     });
     Ok(())
 }

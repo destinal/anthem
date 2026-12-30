@@ -81,7 +81,7 @@ fn account(args: &[String], from_program: bool) -> Result<Account> {
         read?;
         Ok(line.trim_end_matches(['\n', '\r']).to_string())
     };
-    println!("macOS is put together on this computer. Your account in it:");
+    println!("macOS is assembled on this host. Your account in it:");
     let user = given("user=").map_or_else(|| ask("Account name", false), Ok)?;
     let password = ask("Password", true)?;
     if password != ask("The password again", true)? {

@@ -533,9 +533,9 @@ public:
             deleteSelected();
         } else if (what == "copypath") {
             copyPaths();
-        } else if (what == "drop") {            // as if these files of this computer were dropped on the machine's side
+        } else if (what == "drop") {            // as if these files of this host were dropped on the machine's side
             startCopy(true, names, model->folder);
-        } else if (what == "dropback") {        // as if these names of the machine's folder were dropped on this computer's side
+        } else if (what == "dropback") {        // as if these names of the machine's folder were dropped on this host's side
             QStringList paths;
             for (const QString &n : names)
                 paths << files::joined(model->folder, n);
@@ -917,7 +917,7 @@ private:
             const QString name = upload ? QFileInfo(s).fileName() : s.section('/', -1);
             row->setText(0, name.isEmpty() ? s : name);
             row->setIcon(0, upload ? themed("go-next", QStyle::SP_ArrowRight) : themed("go-previous", QStyle::SP_ArrowLeft));
-            row->setText(1, upload ? tr("to the guest: %1").arg(dest) : tr("to this computer: %1").arg(QDir::toNativeSeparators(dest)));
+            row->setText(1, upload ? tr("to the guest: %1").arg(dest) : tr("to this host: %1").arg(QDir::toNativeSeparators(dest)));
             row->setToolTip(0, s);
             row->setToolTip(1, row->text(1));
             row->setText(3, tr("Waiting"));

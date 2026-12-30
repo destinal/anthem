@@ -247,7 +247,7 @@ fn has_script(repository: &str, commit: Option<&str>) -> Result<bool> {
         let mut c = Command::new("timeout");
         c.args(["20", "git", "-C"]).arg(&look).args(["fetch", "--quiet", "--depth", "1", "--filter=blob:none", repository, commit.unwrap_or("HEAD")]);
         let o = c.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").output().context("starting git")?;
-        ensure!(o.status.success(), "Anathema's source text can't be reached: is this computer connected to the internet? {}", String::from_utf8_lossy(&o.stderr).trim());
+        ensure!(o.status.success(), "Anathema's source text can't be reached: is this host connected to the internet? {}", String::from_utf8_lossy(&o.stderr).trim());
         Ok(git(&look, &["ls-tree", "--name-only", "FETCH_HEAD", SCRIPT])? == SCRIPT)
     })();
     let _ = std::fs::remove_dir_all(&look);
@@ -331,7 +331,7 @@ impl Build<'_> {
             None => {
                 let o = Command::new("git").args(["ls-remote", &repository, "HEAD"]).output().context("starting git")?;
                 let t = String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
-                ensure!(o.status.success() && t.len() == 40, "Anathema's repository can't be reached: is this computer connected to the internet?");
+                ensure!(o.status.success() && t.len() == 40, "Anathema's repository can't be reached: is this host connected to the internet?");
                 (repository, t)
             }
         };

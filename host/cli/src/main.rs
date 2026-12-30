@@ -19,7 +19,7 @@ const USAGE: &str = "\
 usage: anthem <command>
   version                            this program's version (also --version, -V)
   list [--json]                      the machines, each with its state: off, running, paused, suspended, panicked
-  doctor [--json]                    checks this computer before a first machine: KVM and whether you may use it, the
+  doctor [--json]                    checks this host before a first machine: KVM and whether you may use it, the
                                      processor, memory, disk space, QEMU and whether it is Anthem's own, firmware,
                                      and what only some settings need (virtiofsd, /dev/udmabuf, /dev/vhost-vsock, an
                                      IOMMU). Nothing is changed. Exits 0 if ready, 1 on a warning, 2 on a problem
@@ -27,7 +27,7 @@ usage: anthem <command>
   defaults [KEY=VALUE]               what every machine has unless its own settings say otherwise; so far
                                      priority=N: the nice value of QEMU's threads (-20..19, 0 normal; default: 0)
   host-setup [--dry-run] [--yes] [--size WxH]
-                                     what gpu=virtio-3d's zero copy needs of this computer (udmabuf, its limits,
+                                     what gpu=virtio-3d's zero copy needs of this host (udmabuf, its limits,
                                      /dev/udmabuf), checked, and the fixes run with sudo after showing them (frames
                                      up to WxH, default 3840x2160). --dry-run: shows them only
   install-qemu [--dry-run]           for gpu_priority=high: puts virglrenderer's render server and a launcher that
@@ -121,7 +121,7 @@ usage: anthem <command>
                                      output, its errors on standard error, its exit status this program's. No adb
                                      program is needed, and your own works beside this (adb connect 127.0.0.1:PORT;
                                      status says the port). NO AUTHENTICATION: whoever reaches that port is root there
-  push ID [-n] LOCAL... REMOTE       files and folders of this computer to the running machine (push) or from it
+  push ID [-n] LOCAL... REMOTE       files and folders of this host to the running machine (push) or from it
   pull ID [-n] REMOTE... LOCAL       (pull), as cp has it: into the last path where that is a folder, else that is
                                      the place and name of the one thing copied. Folders go with all in them; a file
                                      that is there is replaced (-n: left as it is). Paths on the machine start with /
@@ -152,12 +152,12 @@ usage: anthem <command>
                                      dynamically allocated. A machine can have a larger one: create, disk.
                                      helper=on (off where nothing is said): Anthem can work inside this macOS without
                                      its password: adb, push and pull, shared folders that open by themselves, the
-                                     right time after a pause. Any program and any user of this computer can then do
+                                     right time after a pause. Any program and any user of this host can then do
                                      anything in it. It can't be changed later: a macOS with other choices needs a
                                      work folder of its own (ANTHEM_WORK=FOLDER anthem setup run ...)
   setup run parts=released|build [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL]
                                      Anathema's own parts (translator, drivers, graphics): the released ones, or built
-                                     on this computer from its source code: the commit this Anthem was tried with (from
+                                     on this host from its source code: the commit this Anthem was tried with (from
                                      github.com/destinal/anathema), another repository or commit (source=, commit=,
                                      drivers=: kept; one given empty goes back), or DIR, which is only read. Takes 1 to 2
                                      hours longer and 12 GB more disk space; missing programs are named first. sdk=: a macOS SDK you

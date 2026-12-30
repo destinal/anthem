@@ -83,10 +83,10 @@ pub const CATALOGUE: &[Setting] = &[
     Setting {
         key: "priority",
         group: "System",
-        label: "Priority on this computer",
+        label: "Priority on this host",
         kind: Kind::Text,
         default: "default",
-        help: "How QEMU's threads share this computer's processors with its other programs: a nice value from -20 (first) to 19 (last), 0 being normal. default: what anthem defaults priority=N says for every machine, else 0. Anthem starts QEMU so and keeps it so while it runs (ananicy-cpp's rule for QEMU sets 9 otherwise). Below 0 needs the right to raise priority (ulimit -e).",
+        help: "How QEMU's threads share this host's processors with its other programs: a nice value from -20 (first) to 19 (last), 0 being normal. default: what anthem defaults priority=N says for every machine, else 0. Anthem starts QEMU so and keeps it so while it runs (ananicy-cpp's rule for QEMU sets 9 otherwise). Below 0 needs the right to raise priority (ulimit -e).",
         needs: &[],
     },
     Setting {
@@ -104,7 +104,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Processor model",
         kind: Kind::Text,
         default: "Haswell-noTSX,stepping=3",
-        help: "QEMU's -cpu: the processor the guest is shown. The default is one macOS 27's kernel and Anathema's loader are known to start on; \"host\" passes this computer's own through.",
+        help: "QEMU's -cpu: the processor the guest is shown. The default is one macOS 27's kernel and Anathema's loader are known to start on; \"host\" passes this host's own through.",
         needs: &[],
     },
     Setting {
@@ -181,11 +181,11 @@ pub const CATALOGUE: &[Setting] = &[
         group: "Display",
         label: "GPU queue priority the guest may have",
         kind: Kind::Choice(&[
-            ("normal", "normal: what any program of this computer gets"),
+            ("normal", "normal: what any program of this host gets"),
             ("high", "high and realtime where the guest asks (Venus's render server started with CAP_SYS_NICE)"),
         ]),
         default: "normal",
-        help: "gpu=virtio-3d: whether the guest's Vulkan may have high-priority queues on this computer's graphics card (the driver grants them only to a process with CAP_SYS_NICE). high needs anthem install-qemu once (sudo): a root-owned launcher with that one capability, which starts only virglrenderer's render server; QEMU itself gets none. CAP_SYS_NICE also lets that process renice or real-time schedule any process of this computer (no file, network or root powers), and the guest's high-priority work goes before the desktop's.",
+        help: "gpu=virtio-3d: whether the guest's Vulkan may have high-priority queues on this host's graphics card (the driver grants them only to a process with CAP_SYS_NICE). high needs anthem install-qemu once (sudo): a root-owned launcher with that one capability, which starts only virglrenderer's render server; QEMU itself gets none. CAP_SYS_NICE also lets that process renice or real-time schedule any process of this host (no file, network or root powers), and the guest's high-priority work goes before the desktop's.",
         needs: &[],
     },
     Setting {
@@ -193,14 +193,14 @@ pub const CATALOGUE: &[Setting] = &[
         group: "Display",
         label: "Vulkan driver for 3D",
         kind: Kind::Choice(&[
-            ("auto", "this computer's graphics card (NVIDIA, then AMD, then Intel)"),
+            ("auto", "this host's graphics card (NVIDIA, then AMD, then Intel)"),
             ("nvidia", "NVIDIA's"),
             ("amd", "AMD's"),
             ("intel", "Intel's"),
             ("lavapipe", "Mesa's lavapipe: the processor draws (slow, for tests)"),
         ]),
         default: "auto",
-        help: "With gpu=virtio-3d: which of this computer's Vulkan drivers the guest gets (one: the guest takes the first \
+        help: "With gpu=virtio-3d: which of this host's Vulkan drivers the guest gets (one: the guest takes the first \
                it is given). auto never gives it lavapipe.",
         needs: &[],
     },
@@ -270,9 +270,9 @@ pub const CATALOGUE: &[Setting] = &[
         key: "network",
         group: "Network",
         label: "Network",
-        kind: Kind::Choice(&[("user", "QEMU's own network: the guest reaches the internet through this computer"), ("none", "no network")]),
+        kind: Kind::Choice(&[("user", "QEMU's own network: the guest reaches the internet through this host"), ("none", "no network")]),
         default: "user",
-        help: "With user, nothing outside this computer reaches the guest except through the forwarded ports.",
+        help: "With user, nothing outside this host reaches the guest except through the forwarded ports.",
         needs: &[],
     },
     Setting {
@@ -363,7 +363,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Forwarded ports",
         kind: Kind::Forwards,
         default: "",
-        help: "Ports of this computer (on 127.0.0.1) passed to the guest: tcp:HOST:GUEST or udp:HOST:GUEST, several with commas (\"tcp:2222:22,tcp:8080:80\").",
+        help: "Ports of this host (on 127.0.0.1) passed to the guest: tcp:HOST:GUEST or udp:HOST:GUEST, several with commas (\"tcp:2222:22,tcp:8080:80\").",
         needs: &[],
     },
     Setting {
@@ -372,7 +372,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Sound card",
         kind: Kind::Choice(&[("off", "none"), ("virtio", "VirtIO sound device"), ("hda", "Intel HD Audio: needs Anathema's driver (a system of the released installer has it)")]),
         default: "virtio",
-        help: "Played through this computer's sound system (audio).",
+        help: "Played through this host's sound system (audio).",
         needs: &[("virtio", Need::OwnQemu)],
     },
     Setting {
@@ -462,7 +462,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Shared folder",
         kind: Kind::Folder,
         default: "",
-        help: "A folder of this computer in the guest, over virtio-fs, mounted at /Volumes/<share_tag> once adb answers. Files the guest makes are yours here.",
+        help: "A folder of this host in the guest, over virtio-fs, mounted at /Volumes/<share_tag> once adb answers. Files the guest makes are yours here.",
         needs: &[("*", Need::OwnQemu), ("*", Need::Virtiofsd)],
     },
     Setting {
@@ -480,7 +480,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "Sockets between host and guest (vsock)",
         kind: Kind::OnOff,
         default: OFF,
-        help: "AF_VSOCK sockets with no network: this computer is CID 2, the guest the CID in its status.",
+        help: "AF_VSOCK sockets with no network: this host is CID 2, the guest the CID in its status.",
         needs: &[("on", Need::OwnQemu), ("on", Need::VhostVsock)],
     },
     Setting {
@@ -489,7 +489,7 @@ pub const CATALOGUE: &[Setting] = &[
         label: "adb over a VirtIO console",
         kind: Kind::OnOff,
         default: ON,
-        help: "A root shell, push and pull through the guest's nocry-adbd, whatever the network does; served on a port of this computer (status says which). NO AUTHENTICATION: whoever reaches that port is root in the guest; it is on 127.0.0.1 only.",
+        help: "A root shell, push and pull through the guest's nocry-adbd, whatever the network does; served on a port of this host (status says which). NO AUTHENTICATION: whoever reaches that port is root in the guest; it is on 127.0.0.1 only.",
         needs: &[],
     },
     Setting {
@@ -649,7 +649,7 @@ pub fn check(key: &str, value: &Value) -> Result<Option<Value>> {
         }
         Kind::Folder => {
             if !std::path::Path::new(&text).is_dir() {
-                bail!("{key}: \"{text}\" is not a folder of this computer");
+                bail!("{key}: \"{text}\" is not a folder of this host");
             }
             json!(text)
         }
@@ -733,7 +733,7 @@ fn need_words(n: &Need) -> String {
         Need::LaptopDevices => "a QEMU with Anthem's laptop devices (acpi-battery and others)".into(),
         Need::Driver(d) => format!("the driver {d} on the machine's stick"),
         Need::Venus => {
-            "a QEMU with virtio-gpu 3D (build.sh builds it with virglrenderer) and a Vulkan driver for this computer's graphics card".into()
+            "a QEMU with virtio-gpu 3D (build.sh builds it with virglrenderer) and a Vulkan driver for this host's graphics card".into()
         }
     }
 }

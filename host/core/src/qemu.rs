@@ -223,7 +223,7 @@ fn plan_named(m: &Machine, ends: &mut Endpoints, program: PathBuf, own: bool) ->
     let on = |k: &str| settings::on(s, k);
 
     if !Path::new("/dev/kvm").exists() {
-        bail!("this computer has no /dev/kvm: the machines need KVM (a Linux host with virtualization on in its firmware setup)");
+        bail!("this host has no /dev/kvm: the machines need KVM (a Linux host with virtualization on in its firmware setup)");
     }
     if !rw("/dev/kvm") {
         bail!("no access to /dev/kvm: add yourself to the group kvm (sudo usermod -aG kvm $USER) and log in again");

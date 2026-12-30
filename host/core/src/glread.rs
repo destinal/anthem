@@ -138,11 +138,11 @@ impl Gl {
     unsafe fn load() -> Result<Gl> {
         let egl = libc::dlopen(c"libEGL.so.1".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
         if egl.is_null() {
-            bail!("no libEGL.so.1 on this computer");
+            bail!("no libEGL.so.1 on this host");
         }
         let gles = libc::dlopen(c"libGLESv2.so.2".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
         if gles.is_null() {
-            bail!("no libGLESv2.so.2 on this computer");
+            bail!("no libGLESv2.so.2 on this host");
         }
         let gpa: unsafe extern "C" fn(*const c_char) -> *mut c_void = std::mem::transmute(sym(egl, "eglGetProcAddress")?);
         let ext = |name: &str| -> Result<*mut c_void> {

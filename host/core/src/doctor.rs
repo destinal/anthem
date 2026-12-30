@@ -162,7 +162,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
             "kvm",
             "Virtualization (KVM)",
             Level::Stop,
-            "this computer has no /dev/kvm",
+            "this host has no /dev/kvm",
             "The machines need KVM: a Linux kernel with it, on a processor with virtualization (VT-x or AMD-V) switched on in the firmware setup.",
         ),
     });
@@ -209,7 +209,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
             "Memory",
             Level::Stop,
             gib(f.memory),
-            "Too little for a macOS machine beside this computer's own system (8 GB at least, 16 GB to work with).",
+            "Too little for a macOS machine beside this host's own system (8 GB at least, 16 GB to work with).",
         )
     });
     out.push(match f.disk_free {
@@ -271,7 +271,7 @@ pub fn judge(f: &Facts) -> Vec<Check> {
             "Shared folders",
             Level::Ok,
             p.display().to_string(),
-            "A folder of this computer in a machine (share=FOLDER).",
+            "A folder of this host in a machine (share=FOLDER).",
         ),
         None => Check::new(
             "virtiofsd",
@@ -332,14 +332,14 @@ pub fn judge(f: &Facts) -> Vec<Check> {
         "sudo modprobe vhost_vsock",
     ));
     out.push(if f.iommu {
-        Check::new("iommu", "PCI passthrough", Level::Ok, "the kernel has an IOMMU switched on", "A PCI device of this computer can be given to a machine (VFIO).")
+        Check::new("iommu", "PCI passthrough", Level::Ok, "the kernel has an IOMMU switched on", "A PCI device of this host can be given to a machine (VFIO).")
     } else {
         Check::new(
             "iommu",
             "PCI passthrough",
             Level::Info,
             "no IOMMU is switched on",
-            "Only needed to give a PCI device of this computer to a machine: VT-d or AMD-Vi in the firmware setup, and intel_iommu=on on Intel.",
+            "Only needed to give a PCI device of this host to a machine: VT-d or AMD-Vi in the firmware setup, and intel_iommu=on on Intel.",
         )
     });
     out

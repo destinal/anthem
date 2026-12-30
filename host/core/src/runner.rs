@@ -393,7 +393,7 @@ fn run_once(
         );
         match served {
             Ok(()) => println!("adb: the guest's console is served on 127.0.0.1:{port}"),
-            Err(e) => eprintln!("adb is not served: port {port} of this computer could not be had ({e}); the machine runs without it"),
+            Err(e) => eprintln!("adb is not served: port {port} of this host could not be had ({e}); the machine runs without it"),
         }
     }
     // a resumed guest's clock stood still while it was suspended: set again over adb, once that answers

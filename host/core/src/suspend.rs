@@ -173,7 +173,7 @@ fn blockers(args: &[String]) -> Vec<(&'static str, String)> {
         why.push(("nic", "its USB network adapter (nic=...): QEMU cannot save it. Another nic".to_string()));
     }
     if has(&|a| a.starts_with("vfio-pci")) {
-        why.push(("pci", "a device of this computer passed through (PCI passthrough, vfio-pci)".to_string()));
+        why.push(("pci", "a device of this host passed through (PCI passthrough, vfio-pci)".to_string()));
     }
     why
 }
@@ -705,7 +705,7 @@ pub fn set_clock(m: &Machine, stop: std::sync::Arc<std::sync::atomic::AtomicBool
             let Ok(c) = Machine::open(&id).and_then(|m| crate::adb::Connection::to(&m)) else { continue };
             let when = utc_for_date(now() as i64);
             match crate::adbfiles::sh(&c, &format!("date -u {when}")) {
-                Ok(_) => println!("the guest's clock is set to this computer's ({when} UTC): it stood still while suspended"),
+                Ok(_) => println!("the guest's clock is set to this host's ({when} UTC): it stood still while suspended"),
                 Err(e) => println!("the guest's clock could not be set after the resume: {e:#}"),
             }
             return;

@@ -924,7 +924,7 @@ protected:
     void overCursor()
     {
         if (trace)
-            fprintf(stderr, "screen: this computer's pointer over the screen: %s\n", guestCursorShown ? "the guest's picture" : "hidden");
+            fprintf(stderr, "screen: this host's pointer over the screen: %s\n", guestCursorShown ? "the guest's picture" : "hidden");
         if (guestCursorShown)
             setCursor(guestCursor);
         else
@@ -1159,7 +1159,7 @@ private:
     GLuint pixTex = 0;                  // those pixels as a texture
     QSize pixSize;                      // its size
     quint64 cursorSerial = 0;           // the guest's pointer picture taken (anthem_screen_cursor); 0: none
-    QCursor guestCursor;                // that picture, as this computer's pointer over the screen
+    QCursor guestCursor;                // that picture, as this host's pointer over the screen
     bool guestCursorShown = false;      // the guest has a pointer picture and shows it
 #ifdef ANTHEM_DMABUF
     EGLDisplay eglDisplay = EGL_NO_DISPLAY;
@@ -1185,7 +1185,7 @@ private:
     QList<QPair<int, int>> held;        // the keys held in the guest: (evdev, keysym)
     bool shut = false;                  // the machine's lid is closed (setShut)
     int bright = 100;                   // its panel's brightness in percent (setBright)
-    bool hidden = false;                // this computer's pointer is hidden (it is over the picture)
+    bool hidden = false;                // this host's pointer is hidden (it is over the picture)
     bool trace = false;                 // what is sent to the guest is said on standard error
     bool desktopKeys = false;           // the window system gives us the desktop's own shortcuts too
     QPointF playAt;                     // play(): where its hand is

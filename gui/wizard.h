@@ -673,7 +673,7 @@ public:
 
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
     // "text" (every text in view, for tests), "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
-    // "hand", "auto", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade",
+    // "hand", "auto", "channel ID", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade",
     // "say" (one line on stdout for tests: the step, Next's words and state, the footer's words, the password's field, the machine's name)
     void play(const QString &what, const QString &arg)
     {
@@ -687,6 +687,8 @@ public:
             goTo(arg.toInt());
         else if (what == "hand" || what == "auto")
             (what == "hand" ? handInstall : autoInstall)->click();
+        else if (what == "channel")         // "channel stable|experimental"
+            chooseChannel(arg);
         else if (what == "parts")           // "parts build|released"
             (arg == "build" ? partsBuild : partsReleased)->click();
         else if (what == "source") {        // "source FOLDER": where the parts are built from
@@ -1752,13 +1754,13 @@ private:
 
     void drawParts()
     {
+        // (a channel without a release: there is only the build. First: what is shown below follows from it)
+        if (selfBuilt())
+            partsBuild->setChecked(true);
         const bool build = partsBuild->isChecked(), free = !running && !starting && !partsBusy;
         partsCard->setVisible(wantsAccount());      // (once macOS is put together, there is nothing left to choose)
-        // (a channel without a release: there is only the build)
         partsReleased->setVisible(!selfBuilt());
         partsReleasedAbout->setVisible(!selfBuilt());
-        if (selfBuilt() && !partsBuild->isChecked())
-            partsBuild->setChecked(true);
         partsReleased->setEnabled(free);
         const bool folder = !partsEdit->text().trimmed().isEmpty(), ready = partsOffer == QLatin1String("ready");
         partsBuild->setEnabled(free && (ready || folder));

@@ -181,7 +181,7 @@ pub fn pull(m: &Machine, args: &[String]) -> Result<()> {
     if dest.is_dir() {
         return copy(sources, skip, |decide, ctl| adbfiles::pull(&c, sources, dest, decide, ctl));
     }
-    let [one] = sources else { bail!("{}: no such folder on this computer (several things are copied into a folder)", dest.display()) };
+    let [one] = sources else { bail!("{}: no such folder on this host (several things are copied into a folder)", dest.display()) };
     let name = dest.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!("{}: not a name a file can have here", dest.display()))?;
     let folder = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let named = [(one.clone(), name.to_string())];

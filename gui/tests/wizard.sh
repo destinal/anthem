@@ -70,4 +70,11 @@ J
 flock "$d/work/release/system/setup.lock" sleep 14 & i=$(run i "2 wizard build|5 wizard text") || i="(said nothing)"
 wait
 want "$i" "left in all" "after the answer the set-up is shown as running again"
+# the channel without a release: the field for a checkout is there at once, and the version is that of the build
+k=$(run k "2 wizard begin|3 wizard goto 1|4 wizard channel experimental|5 wizard text") || k="(said nothing)"
+want "$k" "Optional: a local checkout to build instead" "Experimental shows the field for a checkout at once"
+mkdir -p "$d/work/experimental/system"
+echo '{"user": "testuser", "full_name": "Test User", "version": "0.1.5", "built_version": "0.2.0", "done": {"get": true}}' > "$d/work/experimental/system/state.json"
+l=$(run l "3 wizard build|5 wizard text") || l="(said nothing)"
+want "$l" "Set up macOS, Anathema 0.2.0 (Experimental)" "the title names the version that is being built, not the release the companion app is from"
 exit $bad

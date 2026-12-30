@@ -344,7 +344,7 @@ first bytes are kept): the saved guest would damage them. While a machine is sus
 or tweaked and its laptop not changed. `anthem stop ID --discard` throws the saved state away (as pulling the
 plug at the moment of the suspend); `anthem delete` removes it with the machine.
 
-### Priority on this computer
+### Priority on this host
 
 QEMU's threads run at nice 0, as most programs do, whatever the program that started the machine runs at:
 

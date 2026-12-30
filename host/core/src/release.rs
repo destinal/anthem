@@ -36,7 +36,7 @@ const MAX_SUMS: u64 = 64 * 1024;
 /// Free space for all of it, the finished disk included (in GiB; 0.1.5 and 0.2.0 measured: docs/DESIGN.md).
 const NEEDS_GB: u64 = 72;
 
-pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded from Apple and put together on this computer, the way Anathema's installer does it on a PC.";
+pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded from Apple and assembled on this host, as Anathema's installer does it on a PC.";
 
 /// Where everything comes from: said by the wizard and by `anthem setup`, in these words.
 pub const FROM_APPLE: &str = "macOS is always downloaded from Apple to this host, after you have accepted Apple's licence, and assembled here. One of Apple's components does not come from Apple's servers: the Kernel Debug Kit, with the kernel and Apple's drivers. Anathema's installer downloads it from a copy on GitHub that is not Apple's, and verifies it against a fixed checksum. Anthem never contains or distributes any of this.";
@@ -53,7 +53,7 @@ pub struct Step {
 const STEPS: [Step; 5] = [
     Step { id: "get", title: "Anathema's installer", about: "The published installer (150 to 300 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
     // only where the user chose it (parts.rs). Its time: PARTS_MINUTES
-    Step { id: "parts", title: "Building Anathema's components", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source code. This keeps the CPU busy: 71 to 106 minutes were measured on a PC with 20 threads, longer on others.", minutes: 90 },
+    Step { id: "parts", title: "Anathema's components", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source code. This keeps the CPU busy: 71 to 106 minutes were measured on a PC with 20 threads, longer on others.", minutes: 90 },
     Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers.", minutes: 15 },
     Step { id: "make", title: "Preparing macOS for this host", about: "Unpacks macOS and recompiles its arm64 programs to x86-64. Done once, not for every virtual machine.", minutes: 15 },
     Step { id: "disk", title: "The system disk", about: "The base image: every virtual machine is a linked clone of it.", minutes: 6 },
@@ -83,7 +83,7 @@ pub struct Account {
 const HELPER: &[u8] = include_bytes!("../../../guest/adbd/nocry-adbd");
 
 /// What the choice gives and what it costs, in the window and on the command line.
-pub const HELPER_ABOUT: &str = "For copying files in and out, shared folders that open by themselves, and the right time after a suspend. Any program and any user of this computer can then do anything in this macOS, without its password. Without it, those three are missing. It can't be changed later: a macOS with another choice is set up in a work folder of its own (the README says how).";
+pub const HELPER_ABOUT: &str = "For copying files in and out, shared folders that open by themselves, and the right time after a suspend. Any program and any user of this host can then do anything in this macOS, without its password. Without it, those three are missing. It can't be changed later: a macOS with another choice is set up in a work folder of its own (the README says how).";
 
 impl Account {
     pub fn from_json(v: &Value) -> Result<Account> {
@@ -143,14 +143,16 @@ fn note(key: &str, value: Value) -> Result<()> {
 
 /// "macOS 27.3 (26C62), Anathema 0.1.3"; with parts built here "macOS 27.3 (26C62), Anathema 0.2.0 built from 615a3daa2"
 pub fn label() -> String {
-    let l = label_of(&state());
+    let l = label_of(&state(), parts::building() && disk().is_none());
     if channel::now() == channel::Channel::Stable { l } else { format!("{l} (Experimental)") }
 }
 
-fn label_of(s: &Value) -> String {
+/// `building`: there is no system yet and Anathema's parts are to be built here. Until they are, the state's "version" is only the release whose
+/// companion app is used, and the version the build will have is "built_version" (known once the source is here).
+fn label_of(s: &Value, building: bool) -> String {
     let by = match s["made_with"].as_str().and_then(parts::commit_of) {
         Some(commit) => Some(s["built_version"].as_str().map_or_else(|| format!("{commit} built here"), |v| format!("{v} built from {commit}"))),
-        None => s["version"].as_str().map(str::to_string),
+        None => s[if building && s["made_with"].is_null() { "built_version" } else { "version" }].as_str().map(str::to_string),
     };
     match (s["macos"].as_str(), by) {
         (Some(m), Some(v)) => format!("{} ({m}), Anathema {v}", Version::of(m).name()),
@@ -301,7 +303,7 @@ pub fn refuse_changes(asked: &[&str]) -> Result<()> {
         "macOS is set up here already ({}{user}), and that can't be changed afterwards: nothing was done with {}. For a macOS with other choices \
          take a new, empty work folder: ANTHEM_WORK=FOLDER anthem setup run ... (the window: ANTHEM_WORK=FOLDER anthem-gui). It needs its own room \
          and time; the machines you have stay in {} and go on working",
-        label_of(&s), asked.join(", "), disk.ancestors().nth(3).unwrap_or(&disk).display()
+        label_of(&s, false), asked.join(", "), disk.ancestors().nth(3).unwrap_or(&disk).display()
     )
 }
 
@@ -499,7 +501,7 @@ fn open(from: &str, at: u64) -> Result<(Box<dyn Read>, Option<u64>)> {
     if at > 0 {
         q = q.header("Range", &format!("bytes={at}-"));
     }
-    let r = q.call().with_context(|| format!("fetching {from}: is this computer connected to the internet?"))?;
+    let r = q.call().with_context(|| format!("fetching {from}: is this host connected to the internet?"))?;
     ensure!(at == 0 || r.status() == 206, "the download can't be continued");
     let n = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).map(|n| n + at);
     Ok((Box::new(Live::new(r.into_body().into_reader(), std::time::Duration::from_secs(60))), n))
@@ -877,7 +879,7 @@ fn stopped(licence: Option<Value>, error: Option<Value>) -> Option<Result<Option
     }
     let text = e["text"].as_str().unwrap_or("Anathema's engine stopped");
     if e["code"] == "fetch" {
-        return Some(Err(anyhow!("the download broke off: is this computer connected to the internet? What is here is kept: start set-up again to go on")));
+        return Some(Err(anyhow!("the download broke off: is this host connected to the internet? What is here is kept: start set-up again to go on")));
     }
     let hint = e["hint"].as_str().filter(|h| !h.is_empty()).map(|h| format!(" ({h})")).unwrap_or_default();
     Some(Err(anyhow!("{text}{hint}")))

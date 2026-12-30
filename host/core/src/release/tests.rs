@@ -141,11 +141,16 @@ fn test_settings_are_for_tests() {
 #[test]
 fn a_system_says_whose_parts_it_has() {
     let released = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3"});
-    assert_eq!(label_of(&released), "macOS 27.3 (26C62), Anathema 0.1.3");
+    assert_eq!(label_of(&released, false), "macOS 27.3 (26C62), Anathema 0.1.3");
     let own = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3+615a3daa2973"});
-    assert_eq!(label_of(&own), "macOS 27.3 (26C62), Anathema 615a3daa2 built here");
+    assert_eq!(label_of(&own, true), "macOS 27.3 (26C62), Anathema 615a3daa2 built here");
     let own = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3+615a3daa2973", "built_version": "0.2.0"});
-    assert_eq!(label_of(&own), "macOS 27.3 (26C62), Anathema 0.2.0 built from 615a3daa2");
+    assert_eq!(label_of(&own, true), "macOS 27.3 (26C62), Anathema 0.2.0 built from 615a3daa2");
+    // before the build is through, the release that gave the companion app is not what is being set up
+    let begun = json!({"version": "0.1.5", "built_version": "0.2.0", "done": {"get": true}});
+    assert_eq!(label_of(&begun, true), "macOS, Anathema 0.2.0");
+    assert_eq!(label_of(&json!({"version": "0.1.5"}), true), "macOS 27");
+    assert_eq!(label_of(&begun, false), "macOS, Anathema 0.1.5");
 }
 
 /// The window says "asks for a licence" of these steps: of none any more whose text was accepted.
