@@ -20,7 +20,7 @@ const SCRIPT: &str = "tools/release/parts.sh";
 /// The source text that is built where nobody names another: one commit of the branch Anathema 0.2.0 is developed in, the one
 /// this Anthem was tried with. (Anathema's own repository doesn't have it; this copy of it does.)
 const REPOSITORY: &str = "https://github.com/destinal/anathema";
-const COMMIT: &str = "e58b6b412aaacc73efeef03e509a400cd8c67573";
+const COMMIT: &str = "d30b2971d450d130e850aceb9bac0f65a1fa29d9";
 const DRIVERS_REPOSITORY: &str = "https://github.com/destinal/anathema-drivers";
 /// The drivers' commit that goes with it: the one COMMIT names, from the fork (the address COMMIT names is Anathema's own,
 /// which may not have it).

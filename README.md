@@ -149,7 +149,7 @@ A machine starts only on the system disk it was made from. If that disk is gone 
 Anathema's own parts (translator, drivers, graphics) come from its release page. To build them on your computer instead
 (1 to 2 hours longer, 12 GB more disk space during set-up; the programs it needs are named before anything starts):
 
-    anthem setup run parts=build                      # commit e58b6b412 of github.com/destinal/anathema
+    anthem setup run parts=build                      # commit d30b2971d of github.com/destinal/anathema
     anthem setup run parts=build checkout=DIR         # your own copy; it is only read
     anthem setup run parts=build source=URL commit=HASH [drivers=URL]   # another repository, one commit of it
 
