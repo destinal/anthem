@@ -220,10 +220,30 @@ pub fn run(m: &Machine) -> Result<()> {
     let mut children: Vec<Child> = Vec::new();
     // started by hand (`anthem run`): the host's devices are taken here
     #[cfg(target_os = "linux")]
-    let result = (if held.is_none() && !crate::suspend::is_suspended(m) { take_devices(m).map(|h| held = h) } else { Ok(()) })
-        .and_then(|()| run_once(m, &run, &mut children, &mut held));
+    let taken = if held.is_none() && !crate::suspend::is_suspended(m) { take_devices(m).map(|h| held = h) } else { Ok(()) };
     #[cfg(not(target_os = "linux"))]
-    let result = run_once(m, &run, &mut children);
+    let taken = Ok(());
+    let mut once = |children: &mut Vec<Child>, no_3d: Option<&str>| {
+        run_once(
+            m,
+            &run,
+            children,
+            no_3d,
+            #[cfg(target_os = "linux")]
+            &mut held,
+        )
+    };
+    let mut result = taken.and_then(|()| once(&mut children, None));
+    // 3D that gpu=auto chose and QEMU could not start (the host's EGL or Vulkan driver): the same start again in 2D
+    if let Some(failed) = result.as_ref().err().and_then(|e| e.downcast_ref::<No3d>()).map(|e| e.0.clone()) {
+        eprintln!("3D acceleration did not start ({failed}); starting again with virtio-gpu 2D");
+        crate::graphics::remember(m, Some(&failed));
+        for c in children.iter_mut().rev() {
+            end(c, Duration::from_secs(3));
+        }
+        children.clear();
+        result = once(&mut children, Some(&failed));
+    }
     for c in children.iter_mut().rev() {
         end(c, Duration::from_secs(3));
     }
@@ -249,10 +269,31 @@ fn take_devices(m: &Machine) -> Result<Option<Held>> {
     Ok(held)
 }
 
+/// QEMU ended at its start with the 3D that gpu=auto had chosen; what it said.
+#[derive(Debug)]
+struct No3d(String);
+
+impl std::fmt::Display for No3d {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "QEMU did not start with 3D acceleration: {}", self.0)
+    }
+}
+
+impl std::error::Error for No3d {}
+
+/// A QEMU that ended by itself sooner than this never got as far as the guest's system.
+const AT_START: Duration = Duration::from_secs(10);
+
+/// Is it worth another start without 3D? Not where the card was asked for by name: that start says what went wrong.
+fn without_3d(settings: &Value, args: &[String], ran: Duration) -> bool {
+    crate::settings::text(settings, "gpu") == crate::graphics::AUTO && crate::graphics::card_of(args) == "virtio-3d" && ran < AT_START
+}
+
 fn run_once(
     m: &Machine,
     run: &Path,
     children: &mut Vec<Child>,
+    no_3d: Option<&str>,
     #[cfg(target_os = "linux")] held: &mut Option<Held>,
 ) -> Result<()> {
     let mut ends = Endpoints::new(run);
@@ -269,7 +310,7 @@ fn run_once(
             crate::suspend::tidy(m);
             // stick_writable=on: the machine's writable copy of its stick, made where there is none yet
             Machine::open(&m.id)?.prepare_stick(false, &mut |s| println!("{s}"))?;
-            crate::qemu::plan(m, &mut ends)?
+            crate::qemu::plan_without(m, &mut ends, no_3d)?
         }
     };
     ends.save()?;
@@ -311,9 +352,11 @@ fn run_once(
     }
     let mut qemu = c.spawn().with_context(|| format!("starting {}", plan.program.display()))?;
     let started = crate::machine::now();
+    let since = Instant::now();
+    let adb_stop = Arc::new(AtomicBool::new(false));
     #[cfg(target_os = "linux")]
     if let Some(h) = held.as_mut() {
-        h.attach_at_power_on(m);
+        h.attach_at_power_on(m, without_3d(m.settings(), &plan.args, Duration::ZERO), adb_stop.clone());
     }
     if let Some(s) = &saved {
         // its state read back before anything else talks to it; the saved files are kept when that fails
@@ -339,7 +382,6 @@ fn run_once(
         println!("resumed: the guest goes on where it was suspended");
     }
     // the guest's adb console: held here while the machine runs, served to every adb client on the machine's port
-    let adb_stop = Arc::new(AtomicBool::new(false));
     if let Some(port) = crate::adb::port(m) {
         let served = crate::adblink::serve(
             ends.get(crate::adblink::END),
@@ -380,9 +422,11 @@ fn run_once(
     crate::laptop::watch(m, ends.get(crate::laptop::MONITOR), adb_stop.clone());
     let mine = ends.get("run-qmp");
     let mut monitor: Option<Qmp> = None;
-    let mut state = json!({"started": started, "qemu_pid": qemu.id(), "own_qemu": plan.own, "displays": plan.vnc, "status": "starting"});
+    let mut state = json!({"started": started, "qemu_pid": qemu.id(), "own_qemu": plan.own, "displays": plan.vnc, "status": "starting",
+                           "gpu": crate::graphics::card_of(&plan.args), "gpu_why": plan.gpu_why, "screen": plan.screen});
     let mut written = Value::Null;
     let mut seen = 0u64;
+    let mut runs = false;
     let mut asked = Instant::now() - Duration::from_secs(5);
     let mut keeper = crate::priority::Keeper::new(qemu.id(), nice);
     let mut kept = Instant::now();
@@ -395,6 +439,10 @@ fn run_once(
                 Ok(())
             } else {
                 let said = last_line(&err);
+                if saved.is_none() && without_3d(m.settings(), &plan.args, since.elapsed()) {
+                    adb_stop.store(true, Ordering::SeqCst);
+                    return Err(No3d(if said.is_empty() { st.to_string() } else { said }).into());
+                }
                 Err(anyhow::anyhow!("QEMU ended by itself ({st}){}", if said.is_empty() { String::new() } else { format!(": {said}") }))
             };
         }
@@ -446,6 +494,17 @@ fn run_once(
         }
         if asked.elapsed() >= Duration::from_secs(1) {
             asked = Instant::now();
+            // no second start in 2D from here on
+            if !runs && since.elapsed() >= AT_START {
+                runs = true;
+                #[cfg(target_os = "linux")]
+                if let Some(h) = held.as_mut() {
+                    h.handed_over();
+                }
+                if state["gpu"] == "virtio-3d" {
+                    crate::graphics::remember(m, None);
+                }
+            }
             if monitor.is_none() {
                 monitor = Qmp::connect(&mine, Duration::from_secs(2)).ok();
             }
@@ -478,6 +537,16 @@ fn run_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_is_tried_again_without_3d_only_where_auto_chose_it() {
+        let (gl, flat) = (vec!["-device".to_string(), "virtio-vga-gl,id=vgpu".to_string()], vec!["virtio-vga,id=vgpu".to_string()]);
+        let (auto, named) = (json!({"gpu": "auto"}), json!({"gpu": "virtio-3d"}));
+        assert!(without_3d(&auto, &gl, Duration::from_secs(1)));
+        assert!(!without_3d(&auto, &flat, Duration::from_secs(1)), "2D that fails is not tried for ever");
+        assert!(!without_3d(&named, &gl, Duration::from_secs(1)));
+        assert!(!without_3d(&auto, &gl, Duration::from_secs(60)), "a machine that ran is not started again");
+    }
 
     #[test]
     fn the_tie_is_kept_by_its_letter() {

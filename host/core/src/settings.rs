@@ -157,15 +157,17 @@ pub const CATALOGUE: &[Setting] = &[
         group: "Display",
         label: "Graphics card",
         kind: Kind::Choice(&[
-            ("std", "QEMU's standard VGA (one display)"),
+            ("std", "QEMU's standard VGA: ignores the resolution and displays settings (one display, its own modes)"),
+            ("auto", "The fastest one this host and the guest can do: virtio-gpu with 3D acceleration, else virtio-gpu 2D"),
             ("virtio", "VirtIO GPU (several displays, no copy per frame)"),
-            ("virtio-3d", "VirtIO GPU with 3D: Vulkan on this computer's graphics card (Venus). Experimental"),
+            ("virtio-3d", "VirtIO GPU with 3D acceleration: Vulkan and Metal on the host's GPU (Venus)"),
         ]),
         default: "std",
-        help: "virtio needs AnathemaFB with its virtio-gpu backend on the machine's stick. virtio-3d is the same GPU with \
-               Vulkan passed through to this computer's graphics card (Venus; gpu_vulkan says which): Linux guests use it \
-               today (Mesa's Venus driver); macOS has no driver for its 3D yet and gets the same display as with virtio. \
-               It needs Anthem's QEMU built with virglrenderer (build.sh does), and qemu_window=off.",
+        help: "auto (new machines from Anathema 0.2.0 on) chooses at each start and falls back to 2D, then to std; the run's log \
+               says why. virtio needs AnathemaFB in the guest: Anathema 0.2.0 has it, a stick has to be built with it. virtio-3d \
+               is the same GPU with Vulkan passed through to the host's GPU (Venus; gpu_vulkan says which driver), for macOS \
+               guests with Anathema's Metal driver and Linux guests with Mesa's Venus. It needs Anthem's QEMU built with \
+               virglrenderer (build.sh does) and qemu_window=off. A machine running with 3D can't be suspended: gpu=virtio can.",
         needs: &[
             ("virtio", Need::OwnQemu),
             ("virtio", Need::Driver("AnathemaFB (virtio-gpu)")),
@@ -756,7 +758,7 @@ fn driver(key: &str, value: &str) -> Option<&'static str> {
         ("nic", "rtl8153" | "rtl8156" | "ax88179") => "",
         // (an engine takes the Wi-Fi driver only for a card in the computer it runs on, and Anthem fetches no card's firmware)
         ("wifi", "ax200" | "ax201") => "",
-        ("gpu", "virtio") | ("displays" | "gpu_blob", _) => "AnathemaFB",
+        ("gpu", "virtio" | "auto") | ("displays" | "gpu_blob", _) => "AnathemaFB",
         ("gpu", "virtio-3d") | ("gpu_priority" | "gpu_vulkan", _) => "AnathemaMetal",
         ("sound", "hda") => "AnathemaHDA",
         ("nic" | "disk_bus" | "sound", "virtio") | ("input", "virtio" | "virtio-mouse") | ("vsock", _) => "AppleVirtIO",
@@ -776,6 +778,15 @@ pub fn offered(system: &Value, key: &str, value: &str) -> bool {
     // (what is switched off needs no driver; the machine's own default never does)
     let quiet = matches!(value, "off" | "none" | "") && find(key).is_some_and(|s| !matches!(s.kind, Kind::Int { .. }));
     quiet || system["defaults"][key] == value || driver(key, value).is_none_or(|d| have.iter().any(|h| h == d))
+}
+
+/// What to write down for a value `check` took, in a machine of this system: None is the machine's own default. The
+/// catalogue's default is written down where the machine has another (gpu=std where new machines have gpu=auto).
+pub fn kept(system: &Value, key: &str, given: &Value, checked: Option<Value>) -> Option<Value> {
+    let own = system["defaults"].get(key);
+    let given = given.as_str().map_or_else(|| given.to_string(), |s| s.trim().to_string());
+    let catalogue = find(key).is_some_and(|s| !given.is_empty() && s.default == given);
+    checked.or_else(|| own.map(|d| if catalogue && offered(system, key, &given) { json!(given) } else { d.clone() }))
 }
 
 /// `describe` for a machine: what its system has no driver for is not in it, and the defaults are those it was made with.
@@ -870,7 +881,7 @@ mod tests {
         let find = |k: &str| shown.as_array().unwrap().iter().find(|s| s["key"] == k);
         let values = |k: &str| find(k).unwrap()["choices"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(values("nic"), ["e1000e", "rtl8111", "rtl8111h", "rtl8125", "i210", "i350", "igb", "rtl8126"]);
-        assert_eq!(values("gpu"), ["std", "virtio"]);
+        assert_eq!(values("gpu"), ["std", "auto", "virtio"]);
         for gone in ["wifi", "laptop", "laptop_lid", "battery_cycles", "gpu_vulkan", "adb", "share", "vsock", "iommu", "disk_bus", "macos", "pvpanic"] {
             assert!(find(gone).is_none(), "{gone}");
         }
@@ -881,6 +892,20 @@ mod tests {
         assert!(!offered(&system, "laptop", "on") && offered(&system, "laptop", "off") && offered(&system, "sound", "hda"));
         // a machine of another system is as it always was
         assert_eq!(describe_for(&Value::Null, &json!({})), describe(Some(&json!({}))));
+    }
+
+    /// gpu=std can be had where the machine's own default is gpu=auto, and "default" goes back to that.
+    #[test]
+    fn the_catalogues_default_can_be_chosen_over_the_machines() {
+        let system = json!({"drivers": ["AnathemaFB"], "defaults": {"gpu": "auto", "nic": "e1000e"}});
+        let set = |k: &str, v: &str| kept(&system, k, &json!(v), check(k, &json!(v)).unwrap());
+        assert_eq!(set("gpu", "std"), Some(json!("std")));
+        assert_eq!(set("gpu", "virtio"), Some(json!("virtio")));
+        assert_eq!(set("gpu", "default"), Some(json!("auto")));
+        assert_eq!(set("gpu", ""), Some(json!("auto")));
+        // (no driver for the catalogue's own value: the machine's default stays)
+        assert_eq!(set("nic", "virtio"), Some(json!("e1000e")));
+        assert_eq!(kept(&Value::Null, "gpu", &json!("std"), None), None);
     }
 
     #[test]

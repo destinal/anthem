@@ -208,3 +208,20 @@ fn a_broken_download_is_not_taken_for_the_licence() {
     assert_eq!(words(None, error("failed")), "why (what to do)");
     assert!(stopped(None, None).is_none());
 }
+
+/// gpu=auto is only for a system whose AnathemaFB takes a virtio-gpu, and its 3D, with no boot argument.
+#[test]
+fn a_graphics_driver_that_needs_a_boot_argument_is_not_counted() {
+    let dir = std::env::temp_dir().join(format!("anthem-fb-{}", std::process::id()));
+    let bin = dir.join("AnathemaFB.kext/Contents/MacOS");
+    std::fs::create_dir_all(&bin).unwrap();
+    let with = |t: &[u8]| {
+        std::fs::write(bin.join("AnathemaFB"), t).unwrap();
+        takes_virtio_gpu(&dir)
+    };
+    assert!(with(b"\xcf\xfa taken by default (no anfb boot-arg)\0 virtio: 3D on by default\0"));
+    assert!(!with(b"\xcf\xfa taken by default (no anfb boot-arg)\0"), "2D alone");
+    assert!(!with(b"\xcf\xfa start with anfb=1\0"));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!takes_virtio_gpu(&dir), "no driver at all");
+}

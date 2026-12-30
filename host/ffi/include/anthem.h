@@ -16,6 +16,7 @@ char *anthem_about_json(void);
 char *anthem_machines_json(void);
 char *anthem_status_json(const char *id);
 char *anthem_settings_json(const char *id); /* id NULL or "": the catalogue alone */
+char *anthem_new_settings_json(const char *source); /* a disk image, or "installer" */
 char *anthem_set_settings_json(const char *id, const char *changes_json);
 
 typedef void (*anthem_line_cb)(const char *line, void *user);

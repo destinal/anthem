@@ -14,6 +14,7 @@ pub mod glob;
 pub mod glread;
 #[cfg(target_os = "linux")]
 pub mod gpuprio;
+pub mod graphics;
 pub mod guest;
 pub mod hostdev;
 pub mod jsonfmt;

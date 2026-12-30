@@ -85,6 +85,7 @@ pub fn resume_plan(saved: &Value) -> Result<Plan> {
         // (screen=native: the run serves the VNC sockets from the D-Bus display again)
         native: saved["native"].as_bool().unwrap_or(false),
         screen: saved["screen"].as_str().unwrap_or("as when it was suspended").to_string(),
+        gpu_why: None,
     })
 }
 
@@ -144,24 +145,35 @@ fn with_overlays(args: &[String], overlays: &[(usize, String, PathBuf)]) -> Vec<
 
 /// Devices that cannot be saved, or would come back without their state, by a word of the command line; why.
 pub fn unsaveable(args: &[String]) -> Vec<String> {
+    blockers(args).into_iter().map(|(_, why)| why).collect()
+}
+
+/// What keeps a running machine from being suspended, a word for each ("3d", "share", "wifi", "nic", "pci"), so that
+/// a window can say it before it is tried. (A USB device of the host does too: `suspend` asks QEMU for those.)
+pub fn blocked(m: &Machine) -> Vec<&'static str> {
+    let Ok(plan) = run_plan(&m.run_dir()) else { return Vec::new() };
+    blockers(&words_of(&plan)).into_iter().map(|(what, _)| what).collect()
+}
+
+fn blockers(args: &[String]) -> Vec<(&'static str, String)> {
     let mut why = Vec::new();
     let has = |p: &dyn Fn(&str) -> bool| args.iter().any(|a| p(a));
     if has(&|a| a.starts_with("virtio-vga-gl") || a.starts_with("virtio-gpu-gl")) {
-        why.push("its 3D graphics (gpu=virtio-3d): QEMU cannot save virgl's state. gpu=virtio".to_string());
+        why.push(("3d", "its 3D graphics (gpu=virtio-3d): QEMU cannot save virgl's state. gpu=virtio".to_string()));
     }
     if has(&|a| a.starts_with("vhost-user-fs-pci")) {
-        why.push("its shared folder (share=...): what the guest has open there is virtiofsd's, which is not saved. share=".to_string());
+        why.push(("share", "its shared folder (share=...): what the guest has open there is virtiofsd's, which is not saved. share=".to_string()));
     }
     // (Anthem's QEMU saves its AX200 family with the access points since the fork's anthem/suspend-state; its other
     // Wi-Fi models, which only qemu_args adds, keep no state)
     if has(&|a| ["iwl-9", "mt7921", "wcn6855"].iter().any(|m| a.starts_with(m))) {
-        why.push("an emulated Wi-Fi card other than the AX200 family: QEMU keeps no state of it".to_string());
+        why.push(("wifi", "an emulated Wi-Fi card other than the AX200 family: QEMU keeps no state of it".to_string()));
     }
     if has(&|a| a.starts_with("usb-rtl815") || a.starts_with("usb-ax88179")) {
-        why.push("its USB network adapter (nic=...): QEMU cannot save it. Another nic".to_string());
+        why.push(("nic", "its USB network adapter (nic=...): QEMU cannot save it. Another nic".to_string()));
     }
     if has(&|a| a.starts_with("vfio-pci")) {
-        why.push("a device of this computer passed through (PCI passthrough, vfio-pci)".to_string());
+        why.push(("pci", "a device of this computer passed through (PCI passthrough, vfio-pci)".to_string()));
     }
     why
 }
@@ -793,6 +805,9 @@ mod tests {
         assert_eq!(no.len(), 3);
         assert!(no[0].contains("share=") && no[1].contains("Wi-Fi") && no[2].contains("USB"), "{no:?}");
         assert_eq!(unsaveable(&words("-device|virtio-vga-gl,id=vgpu,venus=on")).len(), 1);
+        let what = |a: &str| blockers(&words(a)).into_iter().map(|b| b.0).collect::<Vec<_>>();
+        assert_eq!(what("-device|virtio-vga-gl,id=vgpu,venus=on|-device|vfio-pci,host=0000:01:00.0"), ["3d", "pci"]);
+        assert_eq!(what("-device|virtio-vga,id=vgpu,blob=true"), [""; 0]);
     }
 
     #[test]

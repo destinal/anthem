@@ -354,6 +354,8 @@ mod linux {
     use std::io::{BufRead, Read, Write};
     use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     /// The root step at work: it undoes what it did when this is dropped by the last process that has it.
     struct Lease {
@@ -485,6 +487,11 @@ mod linux {
     }
 
     impl Held {
+        #[cfg(test)]
+        pub(super) fn of_usb(usb: Vec<(String, OwnedFd)>) -> Held {
+            Held { lease: None, limit: None, usb }
+        }
+
         /// Hands the open files to the program about to be started (`received` there).
         pub fn hand_to(&self, c: &mut Command) {
             use std::os::unix::process::CommandExt;
@@ -540,9 +547,10 @@ mod linux {
         }
 
         /// In the run, once its QEMU was started: the USB devices attached, in the background. What fails is written
-        /// down for the list; the guest runs without it.
-        pub fn attach_at_power_on(&mut self, m: &Machine) {
-            let usb = std::mem::take(&mut self.usb);
+        /// down for the list; the guest runs without it. `again`: this start may be followed by a second one (3D that
+        /// QEMU cannot start), which needs the same files; `over`: this QEMU has ended.
+        pub fn attach_at_power_on(&mut self, m: &Machine, again: bool, over: Arc<AtomicBool>) {
+            let usb = self.usb_files(again);
             if usb.is_empty() {
                 return;
             }
@@ -554,11 +562,15 @@ mod linux {
                     let e = ends.find("qmp").ok_or_else(|| anyhow!("QEMU does not answer")).and_then(|e| Qmp::connect(&e, Duration::from_secs(20)));
                     match e {
                         Ok(q) => break Some(q),
+                        Err(_) if over.load(Ordering::SeqCst) => return,
                         Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
                         Err(_) => break None,
                     }
                 };
                 for (key, f) in &usb {
+                    if over.load(Ordering::SeqCst) {
+                        return;
+                    }
                     let done = q.as_mut().ok_or_else(|| anyhow!("QEMU does not answer")).and_then(|q| give_usb(q, key, f));
                     match done {
                         Ok(()) => println!("USB device {key}: attached"),
@@ -570,6 +582,19 @@ mod linux {
                 }
                 let _ = std::fs::write(file, Value::Object(errors).to_string());
             });
+        }
+
+        /// The USB devices' files for a QEMU; `again`: the same ones stay here for the next QEMU.
+        pub(super) fn usb_files(&mut self, again: bool) -> Vec<(String, OwnedFd)> {
+            if !again {
+                return std::mem::take(&mut self.usb);
+            }
+            self.usb.iter().filter_map(|(k, f)| Some((k.clone(), f.try_clone().ok()?))).collect()
+        }
+
+        /// No second start any more: the files are the running QEMU's alone.
+        pub fn handed_over(&mut self) {
+            self.usb.clear();
         }
 
         /// At the run's end, QEMU gone: the PCI devices given back, waited for, said.

@@ -11,9 +11,9 @@ computer's graphics card, through virglrenderer. Experimental.
   [fork PR #15](https://github.com/destinal/anthem-qemu/pull/15) (merged into the fork's anthem/v11.1.4). The presence of
   `dbus` in `-display help` alone does not establish support for those changes.
 - **Settings.** `gpu=virtio-3d`, and `gpu_vulkan=auto|nvidia|amd|intel|lavapipe` for the one host Vulkan driver the
-  guest sees (`auto`: the graphics card's, never lavapipe). Both are in the command line and the GUI's machine
-  settings; the new-machine wizard has no graphics choice, so set it after creating the machine. `anthem doctor`
-  shows what a machine would get. Not with `qemu_window=on`. Needs access to the card's render node (group `render`).
+  guest sees (`auto`: the graphics card's, never lavapipe). New machines from Anathema 0.2.0 on have `gpu=auto`, which
+  takes 3D by itself where it is proven: see "The default of new machines". Both settings are in the command line and
+  the GUI's machine settings. `anthem doctor` shows what a machine would get. Not with `qemu_window=on`. Needs access to the card's render node (group `render`).
 - **The screen**: QEMU's D-Bus display with GL; Anthem's window draws the guest's frames from the graphics card.
   See "The screen" below.
 - **Screenshots.** `anthem screenshot` uses QEMU's screendump (it reads 3D scanouts since fork PR #10, also on the
@@ -34,6 +34,45 @@ few percent of the host).
 
 The whole effort (QEMU, the macOS kernel driver, Vulkan in macOS, the clean-room Metal layer and what is next):
 [Anathema's `docs/gpu-acceleration.md`](https://github.com/destinal/anathema/blob/agent/virtio-gpu-3d/docs/gpu-acceleration.md).
+
+## The default of new machines (`gpu=auto`)
+
+Chosen at each start (host/core/src/graphics.rs); `anthem status` says what was taken and why it is not a faster card:
+
+1. `virtio-3d`, where the guest has Anathema's drivers, the QEMU has virtio-gpu 3D and the host's Vulkan driver is one
+   macOS 27.3 has drawn its desktop with (`PROVEN_3D`: `amd`). On a host with two GPUs the proven one is taken. If QEMU
+   ends within 10 s with an error, it is started once more in 2D.
+2. `virtio` (2D) else.
+3. `std`, where the guest has no virtio-gpu driver, the QEMU is not Anthem's own, or with `iommu=on`.
+
+Machines made before, and machines an installer runs in, keep `std`. A card named in the settings is taken as it is, or
+refused with QEMU's error.
+
+**What it costs.** A machine running with 3D cannot be suspended (QEMU cannot save virgl's state); `gpu=virtio` can. The
+guest's GPU work runs on the host's GPU: a guest that hangs it can disturb the host's desktop.
+
+**Measured** on 2026-12-29 with the Anathema 0.2.0 system, no boot argument added, on a Ryzen 9 5900HS with its Radeon
+(Mesa's RADV), 4 vCPUs, 6 GB, 1920x1080, one window redrawn and moved as fast as it goes (`winbench`), no display client
+connected, host load 2 to 4 of 16 threads. One start each, except 2D (two):
+
+| | `std` | `virtio` | `virtio-3d` |
+|---|---|---|---|
+| Window moves a second | 45 | 26 to 37 | 48 to 58 |
+| Frames a second | 38 (screendumps that differ) | 22 (flushes); 28 to 31 (screendumps) | 58 (flushes) |
+| Host CPU meanwhile, % of a thread | 238 | 246 to 357 | 190 to 210 |
+| WindowServer's CPU, % of a thread | 98 to 103 | 99 to 110 | 54 to 84 |
+| Host CPU, idle desktop | 9 | 24 to 75 | 28 to 36 |
+
+- `virtio-3d` is the fastest here. With 8 vCPUs it drew no faster than with 4 (46 moves a second).
+- `virtio` 2D is **not** faster than `std` at the same size. It is there for `resolution=` and `displays=`, which `std`
+  ignores (it starts with 1280x800), and Anthem's window gets its frames in shared memory.
+- Screendumps slow the 3D card down (each is a readback), so its frames are counted by QEMU's flush trace.
+
+Through Anthem itself (`gpu=auto`, 8 vCPUs, `screen=vnc`) on the same host: `virtio-3d` on the Radeon although a
+nouveau driver was there too, then `gpu=virtio` and `gpu=std`: login and desktop each time, no panic.
+
+**Not tested** with this system: NVIDIA and Intel as the 3D host (2D is taken there), and Anthem's own window
+(`screen=native`) on the Radeon.
 
 ## The screen
 

@@ -108,6 +108,18 @@ pub unsafe extern "C" fn anthem_settings_json(id: *const c_char) -> *mut c_char 
     })
 }
 
+/// The settings of a machine still to be made from `source`, a disk image or "installer", with the defaults it would get:
+/// {"settings": [...], "gpu_auto": {"card", "why"}} (release.rs `new_machine`).
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_new_settings_json(source: *const c_char) -> *mut c_char {
+    let source = text(source);
+    guarded(move || Ok(anthem_core::release::new_machine(&source)))
+}
+
 /// changes_json: {"key": value, ...}; "name" renames. {"note"} when the user should know something.
 ///
 /// # Safety

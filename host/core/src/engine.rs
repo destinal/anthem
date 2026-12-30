@@ -333,13 +333,14 @@ pub fn stick_switches(set: &Value) -> Vec<(&'static str, String)> {
         // VT-d instead of dart=0: the stick keeps the DMAR table visible (experimental)
         env.push(("M27_VTD", "1".into()));
     }
-    if matches!(settings::text(set, "gpu").as_str(), "virtio" | "virtio-3d") {
+    let gpu = settings::text(set, "gpu");
+    if matches!(gpu.as_str(), "virtio" | "virtio-3d" | "auto") {
         // AnathemaFB takes the display over (anfb=1), which its virtio-gpu backend needs (virtio-3d: the same GPU,
         // its 3D not used by macOS yet)
         env.push(("M27_FB", "1".into()));
         env.push(("M27_ANFB", "1".into()));
     }
-    if settings::text(set, "gpu") == "virtio-3d" {
+    if matches!(gpu.as_str(), "virtio-3d" | "auto") {
         // what Vulkan through Venus needs on the stick (AnathemaFB's virtio-gpu 3D; the driver itself is in the
         // system disk: images made with M27_VULKAN, see setup's images step). Checkouts without it ignore it.
         env.push(("M27_VULKAN", "venus".into()));
@@ -591,6 +592,7 @@ mod tests {
         assert!(has(json!({}), "M27_HEADLESS") && !has(json!({}), "M27_FB"));
         assert!(has(json!({"gpu": "virtio"}), "M27_FB") && has(json!({"gpu": "virtio-3d"}), "M27_ANFB"));
         assert!(has(json!({"gpu": "virtio-3d"}), "M27_VULKAN") && !has(json!({"gpu": "virtio"}), "M27_VULKAN"));
+        assert!(has(json!({"gpu": "auto"}), "M27_VULKAN") && has(json!({"gpu": "auto"}), "M27_ANFB"));
         assert!(has(json!({"laptop": "on"}), "M27_LAPTOP") && !has(json!({"laptop_lid": "on"}), "M27_LAPTOP"));
         assert!(has(json!({"wifi": "ax200"}), "M27_WIFI") && !has(json!({}), "M27_WIFI"));
     }

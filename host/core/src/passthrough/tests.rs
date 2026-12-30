@@ -149,3 +149,20 @@ fn an_open_file_over_the_monitor() {
     assert_eq!(q.give_file(f.as_fd()).unwrap(), "/dev/fdset/3");
     qemu.join().unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn usb_files_stay_for_a_second_start() {
+    let t = Tree::new("pt-again");
+    t.file("dev", "usb");
+    let file = || std::fs::File::open(t.root.join("dev")).unwrap().into();
+    // a start whose 3D may fail: the next one needs the same files
+    let mut h = Held::of_usb(vec![("1:2".into(), file())]);
+    assert_eq!(h.usb_files(true).len(), 1);
+    assert_eq!(h.usb_files(true).len(), 1, "the second start has them too");
+    h.handed_over();
+    assert!(h.usb_files(true).is_empty(), "QEMU's alone once no second start can follow");
+    let mut h = Held::of_usb(vec![("1:2".into(), file())]);
+    assert_eq!(h.usb_files(false).len(), 1);
+    assert!(h.usb_files(true).is_empty());
+}
