@@ -51,7 +51,7 @@ pub fn versions(args: &[String]) -> Result<i32> {
         };
         let usual = if v["default"] == true { "; meant where none is named" } else { "" };
         println!("{:<10} {:<16} {}, {here}{usual}\n           {}", word("build"), word("name"), word("state"), word("about"));
-        let kdk = if v["build"] == "release" { String::new() } else { format!("Kernel Debug Kit {}; ", word("kdk")) };
+        let kdk = if v["build"].as_str().is_some_and(anthem_core::release::is) { String::new() } else { format!("Kernel Debug Kit {}; ", word("kdk")) };
         println!("           {kdk}its folder: {}", word("folder"));
     }
     Ok(0)

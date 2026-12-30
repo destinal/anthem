@@ -8,7 +8,7 @@
 //!   <work>/release/source/anathema     our own copy: what the user named is only read
 //!   <work>/release/source/work         downloads and builds, gone once the system disk is made
 
-use super::{done, engine, home, jobs, note, state, sys};
+use super::{done, engine, home, jobs, note, revoked, state, sys};
 use crate::setup::{self, Licence, Say};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -17,13 +17,14 @@ use std::process::Command;
 
 /// Builds everything that runs in macOS' kernel, and the graphics.
 const SCRIPT: &str = "tools/release/parts.sh";
-/// The source text that is built where nobody names another: one commit, the one this Anthem was tried with. (Anathema's own
-/// repository doesn't have the program that builds everything yet; this copy of it does.)
+/// The source text that is built where nobody names another: one commit of the branch Anathema 0.2.0 is developed in, the one
+/// this Anthem was tried with. (Anathema's own repository doesn't have it; this copy of it does.)
 const REPOSITORY: &str = "https://github.com/destinal/anathema";
-const COMMIT: &str = "123d300bdf04d563b85b0ff6cd11dfbc9204d2d5";
+const COMMIT: &str = "e58b6b412aaacc73efeef03e509a400cd8c67573";
 const DRIVERS_REPOSITORY: &str = "https://github.com/destinal/anathema-drivers";
-/// The drivers' commit that goes with it. COMMIT itself still names an older one, without a correction to the Radeon driver.
-const DRIVERS_COMMIT: &str = "1ecdd36486a096da985a0f064b2132c806b60823";
+/// The drivers' commit that goes with it: the one COMMIT names, from the fork (the address COMMIT names is Anathema's own,
+/// which may not have it).
+const DRIVERS_COMMIT: &str = "8885f7c02f5d36c4b0eaba63a455b442b4333ab6";
 const DRIVERS: &str = "tools/m27/kext";
 /// Space the copy, the downloads and the builds take while they are there: 26 GB measured in Anathema's own build.
 pub const NEEDS_GB: u64 = 30;
@@ -381,6 +382,14 @@ impl Build<'_> {
         Ok(commit)
     }
 
+    /// The version the built system calls itself.
+    fn system_version(&self) -> Result<String> {
+        let file = self.src.join("crates/anathema-rootapply/src/lib.rs");
+        let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
+        let v = text.lines().find_map(|l| l.strip_prefix("pub const SYSTEM_VERSION: &str = \"")?.strip_suffix("\";"));
+        v.map(str::to_string).with_context(|| format!("{} names no version", file.display()))
+    }
+
     /// One part of the build in a folder of its own: made whole or not at all, and kept while the text is the same.
     fn piece(&self, name: &str, of: &str, make: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
         let (dir, whole) = (self.work.join(name), self.work.join(format!("{name}.whole")));
@@ -427,6 +436,8 @@ pub(super) fn build(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Res
     let b = Build { log, say, named: checkout(), drivers: drivers_pin(), src: root.join("anathema"), work: root.join("work") };
     std::fs::create_dir_all(b.work.join("tmp"))?;
     let commit = b.copy()?;
+    // (before the hours of building: what comes out says it is this version, and that one may have been withdrawn)
+    revoked::check(&b.system_version()?)?;
     if !done("fetch") {
         super::apple_licence(&sys().join("fetch.log"), say, ask)?;
     }

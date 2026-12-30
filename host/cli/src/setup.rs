@@ -133,8 +133,8 @@ fn channel_text(d: &Value) -> String {
         let word = |k: &str| c[k].as_str().unwrap_or("");
         let mark = if c["id"] == d["chosen"] { "*" } else { " " };
         let is = match (c["installed"] == true, c["release"].as_str()) {
-            (true, Some(v)) => format!(": Anathema {v} is set up"),
-            (false, Some(v)) => format!(": Anathema {v} was downloaded"),
+            (true, Some(v)) => format!(" Anathema {v} is set up."),
+            (false, Some(v)) => format!(" Anathema {v} was downloaded."),
             _ => String::new(),
         };
         s.push_str(&format!("{mark} {:<13} {}{is}\n", word("id"), word("about")));

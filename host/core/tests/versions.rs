@@ -410,6 +410,21 @@ fn a_channel_takes_only_what_its_own_key_signed() {
     assert!(run().0.contains("the signature is good"), "{:?}", run());
     release_of("0.2.0-preview.1", &stable);
     assert!(run().1.contains("is a preview, and the Stable channel doesn't take one"), "{:?}", run());
+    // the list of withdrawn releases: none, none that can be checked is nothing set up; one naming the version refuses it
+    release_of("0.2.0", &stable);
+    assert!(run().1.contains("could not check"), "{:?}", run());
+    let listed = |serial: u32, system: &str| {
+        let t = format!(r#"{{"format":1,"kind":"revoked","serial":{serial},"revoked":{{"system":[{system}],"app":[],"drivers":[]}}}}"#);
+        w.file("0.2.0/revoked.json", &t);
+        w.file("0.2.0/revoked.json.sig", &base64(&stable.sign(t.as_bytes()).to_bytes()));
+    };
+    listed(1, "");
+    let why = run().1;
+    assert!(!why.contains("could not check") && !why.contains("withdrew"), "{why}");
+    listed(2, r#""0.2.0""#);
+    assert!(run().1.contains("Anathema withdrew version 0.2.0"), "{:?}", run());
+    listed(1, "");
+    assert!(run().1.contains("older than"), "{:?}", run());
     for v in ["ANTHEM_RELEASE_TEST_KEY", "ANTHEM_RELEASE_FROM", "ANTHEM_PREVIEW_FROM"] {
         std::env::remove_var(v);
     }
