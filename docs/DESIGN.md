@@ -91,6 +91,26 @@ machine's, not the system's:
 | A broken network | the installer tries again for a while | the step stops after 60 s without data and keeps what is there; starting set-up again goes on from it |
 
 `ANTHEM_RELEASE_FROM`, `_MEDIA` and `_TEST_KEY` are for tests: only in debug builds and with `--cfg anthem_test`.
+`ANTHEM_PREVIEW_FROM` and `ANTHEM_PREVIEW_TEST_KEY` are the same for the experimental channel.
+
+### Release channels
+
+host/core/src/release/channel.rs. A channel is a release page and a key: Stable is github.com/summythq/anathema with Anathema's
+release key, Experimental github.com/destinal/anathema with a key of its own (`EXPERIMENTAL_KEY`; None until there is one, and then
+the channel is unavailable). Neither key is tried in the other channel, so whoever signs previews can't sign something that Stable
+takes, and a release copied to the fork's page is refused there too. There is no unsigned preview.
+
+| | Stable | Experimental |
+|---|---|---|
+| Tag | `installer-v0.1.5` | `installer-v0.2.0-preview.1`, or `installer-v0.2.0` |
+| First line of SHA256SUMS | `version: 0.1.5` | `version: 0.2.0-preview.1`: the tag's, so an older preview can't be passed off as a newer one |
+| Marked as a preview by GitHub | not taken | taken |
+| Image | `anathema-online-installer-0.1.5-x86_64.img.zst` | `anathema-online-installer-0.2.0-preview.1-x86_64.img.zst` |
+| Folder, `macos` of its machines | `release` | `experimental` |
+
+`<work>/channel` keeps the choice. A set-up job is told its channel (`macos=release|experimental`) and stays with it.
+A preview's system calls itself 0.2.0 inside macOS. Anathema's updater there takes only a higher version, signed with the
+release key: it refuses the final 0.2.0, which has to be set up in the stable channel, with new machines.
 
 ### Virtual disk size
 

@@ -148,6 +148,17 @@ everything yet. The drivers come from commit 1ecdd3648 of github.com/destinal/an
 that commit: it corrects a fault in the Radeon driver. The window looks first whether it can be reached and built here, and says why where it can't. What you choose
 yourself stays.
 
+There are two release channels. **Stable** (the default) is Anathema's final releases. **Experimental** is previews of the next
+version from the fork it is developed in, signed with a key of their own that Anthem accepts in this channel only:
+
+    anthem setup channel                              # both channels, and what is set up of each
+    anthem setup run channel=experimental             # sets up the newest preview and keeps the choice
+    anthem setup channel stable                       # back; nothing is deleted
+
+Each channel has a system disk of its own (`release` and `experimental` in Anthem's work folder), so both can be set up side by side,
+each with its own disk space. A machine stays with the channel it was created from. As long as no preview is published that this
+version of Anthem has a key for, the experimental channel can't be chosen, and Anthem says so.
+
 Or install macOS yourself, as on a real PC, in a machine with an empty disk and Anathema's installer in a USB port:
 
     anthem setup run get                     # only the installer
