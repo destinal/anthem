@@ -370,6 +370,8 @@ public:
                     nameTaken->isHidden() ? "" : qPrintable(nameTaken->text()));
         else if (what == "devices")
             printf("new: graphics \"%s\", network \"%s\"\n", qPrintable(boxes["gpu"]->currentText()), qPrintable(boxes["nic"]->currentText()));
+        else if (what == "disksize")
+            printf("new: disk %d GB\n", size->value());
         else if (what == "make")
             make();
     }
@@ -715,7 +717,8 @@ private:
             return 0;
         const QByteArray b = f.read(32);
         const quint64 bytes = b.size() == 32 && b.startsWith("QFI\xfb") ? qFromBigEndian<quint64>(b.constData() + 24) : quint64(f.size());
-        return int((bytes + (1ull << 30) - 1) >> 30);
+        // (rounded as everywhere else: the image of a set-up with 128 GB is some MB larger, and is no "129 GB")
+        return bytes ? qMax(1, qRound(double(bytes) / (1ull << 30))) : 0;
     }
 
     void followSource()

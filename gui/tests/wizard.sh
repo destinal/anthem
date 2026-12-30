@@ -14,7 +14,7 @@ cat > "$d/work/release/system/events.jsonl" <<'J'
 {"kind":"end","ok":false,"error":"the download stopped","t":1798619811.2}
 J
 run() { env -i PATH="$PATH" HOME="$d" ANTHEM_WORK="$d/work" XDG_CONFIG_HOME="$d/$1" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus ANTHEM_ELEVATE=/bin/false QT_QPA_PLATFORM=offscreen \
-    ANTHEM_WINDOW_SIZE=1280x820 ANTHEM_SELFTEST_SECONDS=8 ANTHEM_MANAGER_PLAY="$2" timeout 60 "$gui" --selftest "$d/p.png" 2>/dev/null | grep -E '^(wizard|new):'; }
+    ANTHEM_WINDOW_SIZE=1280x820 ANTHEM_SELFTEST_SECONDS=8 ANTHEM_MANAGER_PLAY="$2" timeout 60 "$gui" --selftest "$d/p.png" 2>/dev/null | grep -E '^(wizard|new|settings):'; }
 bad=0
 want() { if grep -qF -- "$2" <<< "$1"; then echo "ok   $3"; else echo "FAIL $3: $1"; bad=1; fi; }
 a=$(run a "2 wizard build|4 wizard next|5 wizard say") || a="(said nothing)"
@@ -28,17 +28,22 @@ want "$b" "step 2" "with the password it goes on"
 cat > "$d/work/release/system/state.json" <<'J'
 {"user": "testuser", "full_name": "Test User", "version": "0.1.5", "made_with": "0.1.5", "macos": "26C62", "licence": "b88e", "drivers": ["nvme", "e1000e", "hda"], "done": {"fetch": true, "make": true}}
 J
-mkdir -p "$d/c/anthem"; truncate -s 64G "$d/work/release/system/disk.img"; : > "$d/work/release/system/events.jsonl"
+mkdir -p "$d/c/anthem"; truncate -s 137650765824 "$d/work/release/system/disk.img"; : > "$d/work/release/system/events.jsonl"
 printf '[setup]\nmachine="{\\"name\\":\\"Work Mac\\"}"\n' > "$d/c/anthem/anthem.conf"
 c=$(run c "2 wizard begin|5 wizard say") || c="(said nothing)"
 want "$c" 'machine "Work Mac"' "the last page has the name given in the first"
 # a new machine can't have the name of one there is
-mkdir -p "$d/work/machines/my-mac"; truncate -s 1M "$d/work/machines/my-mac/disk.qcow2"
+mkdir -p "$d/work/machines/my-mac"; truncate -s 137650765824 "$d/work/machines/my-mac/disk.qcow2"
 echo '{"name": "My Mac", "kind": "desktop", "created": 1798623148.0, "disk": {"from": "import"}, "settings": {}, "boot": "disk"}' > "$d/work/machines/my-mac/machine.json"
 e=$(run e "2 new|3 new say|3.5 new name my mac|4 new next|4.5 new say|5 new name Other|5.5 new next|6 new say") || e="(said nothing)"
 want "$e" 'step 1, name "My Mac 2", Next on, ""' "a free name is proposed"
 i=$(run i "2 wizard begin|5 wizard say") || i="(said nothing)"
 want "$i" 'machine "My Mac 2"' "and on the set-up's last page"
+# the disk of a set-up with 128 GB is some MB larger: still 128 GB
+k=$(run k "2 new|3 new disksize") || k="(said nothing)"
+want "$k" 'new: disk 128 GB' "a new machine has the size chosen in the set-up"
+k=$(run k "2 tab settings|2.5 settings page Storage|5 settings disk") || k="(said nothing)"
+want "$k" 'settings: disk 128 GB, no less than 128' "and its settings say the same"
 want "$e" 'step 1, name "my mac", Next off, "A virtual machine named "my mac" already exists."' "a taken name is refused, with the reason"
 want "$e" 'step 2, name "Other", Next on, ""' "with another name it goes on"
 # a window opened again after the set-up, with no machine yet: that macOS is ready, by its version

@@ -228,7 +228,7 @@ public:
     }
 
     // For pictures and tests: "set KEY VALUE" (as chosen in its row), "default KEY" (its Default pressed),
-    // "show KEY" (scrolled to that setting's row), "page NAME", "advanced on|off", "expand GB"
+    // "show KEY" (scrolled to that setting's row), "page NAME", "advanced on|off", "expand GB", "disk" (prints the size)
     void play(const QString &what, const QString &arg)
     {
         if (what == "set")
@@ -243,6 +243,8 @@ public:
             devices->press(arg);
         else if (what == "expand")
             expand(arg.toInt());
+        else if (what == "disk")
+            printf("settings: disk %d GB, no less than %d\n", diskSize ? diskSize->value() : -1, diskSize ? diskSize->minimum() : -1);
         else if (what == "show") {
             const names::Name n = names::of(setting(arg));
             if (n.advanced)
@@ -480,7 +482,7 @@ private:
         askDisk(QString());
         return box;
     }
-    int have() const { return int(std::ceil(diskInfo["size_gb"].toDouble() - 0.001)); }
+    int have() const { return qRound(diskInfo["size_gb"].toDouble()); }
     // size: what it is to be ("200G"), or empty: only read
     void askDisk(const QString &size)
     {
