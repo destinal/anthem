@@ -526,11 +526,11 @@ protected:
             update();
         });
         menu.addSeparator();
-        menu.addAction(tr("Go to the end"), this, [this] { scrollBy(-int(view.offset)); })->setEnabled(view.offset > 0);
-        auto *size = menu.addAction(tr("Tell the far end this size (types: stty rows %1 cols %2)").arg(view.rows).arg(view.cols), this, [this] { tellSize(); });
+        menu.addAction(tr("Scroll to bottom"), this, [this] { scrollBy(-int(view.offset)); })->setEnabled(view.offset > 0);
+        auto *size = menu.addAction(tr("Send terminal size (stty rows %1 cols %2)").arg(view.rows).arg(view.cols), this, [this] { tellSize(); });
         size->setToolTip(tr("A serial line does not pass on the window size. Run this at a shell prompt to set it."));
         size->setEnabled(connected());
-        auto *lf = menu.addAction(tr("A line feed alone starts a new line"));
+        auto *lf = menu.addAction(tr("Implicit CR in every LF"));
         lf->setCheckable(true);
         lf->setChecked(term && anthem_term_bare_lf(term));
         connect(lf, &QAction::triggered, this, [this](bool on) {
@@ -574,6 +574,7 @@ public:
         row->setContentsMargins(6, 4, 6, 4);
         row->setSpacing(10);
         button = new QPushButton(tr("Attach"));
+        button->setProperty("shell", "plain");
         label = new QLabel;
         label->setWordWrap(true);
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -675,15 +676,18 @@ public:
         row->setContentsMargins(6, 4, 6, 4);
         row->setSpacing(10);
         button = new QPushButton;
+        button->setProperty("shell", "plain");
         label = new QLabel;
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
         again = new QPushButton(tr("New shell"));
+        again->setProperty("shell", "plain");
         again->setVisible(false);
         row->addWidget(button);
         row->addWidget(again);
         row->addWidget(label, 1);
         // one shell a tab: another shell at the same time is another tab, on the same connection
         auto *more = new QPushButton(tr("New shell tab"));
+        more->setProperty("shell", "plain");
         more->setToolTip(tr("Another root shell, in a tab of its own"));
         row->addWidget(more);
         connect(more, &QPushButton::clicked, this, [this] {

@@ -676,7 +676,7 @@ private:
         graphicsPane->onSettings = [this] { if (openSettings) openSettings(QStringLiteral("gpu")); };
         graphicsPane->onScreenshot = [this] { screenshot(); };
         graphicsPane->view = [this] { return pane->view(); };
-        addPane("graphics", tr("Graphics"), graphicsPane, tr("Display adapter, scanout, frame rate"));
+        addPane("graphics", tr("Graphics"), graphicsPane, tr("Graphics adapter, scanout, frame rate"));
         // a laptop's battery, lid and the rest: there only for a machine with laptop mode (showLaptop)
         laptopPane = new LaptopPane(id);
         laptopPane->onLid = [this](bool closed) { pane->setShut(closed && state.on); };

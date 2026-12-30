@@ -7,6 +7,15 @@
 
 namespace names {
 
+// A machine's name that is not taken yet: `plain`, or with the first free number
+inline QString freeName(const QString &plain, const QStringList &taken)
+{
+    QString n = plain;
+    for (int i = 2; taken.contains(n, Qt::CaseInsensitive); i++)
+        n = QStringLiteral("%1 %2").arg(plain).arg(i);
+    return n;
+}
+
 struct Name {
     QString page, label, note;
     bool advanced = false;

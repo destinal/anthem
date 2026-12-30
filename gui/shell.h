@@ -121,6 +121,7 @@ QLineEdit[shell="find"]:focus { border-color: {mark}; }
 QLineEdit[shell="find"]:disabled { color: {softer}; border-color: {line}; }
 QSpinBox[shell="find"] { background: {field}; color: {text}; border: 1px solid {buttonLine}; border-radius: 6px; padding: 0 {6}px 0 {10}px; min-height: {40}px; }
 QSpinBox[shell="find"]:focus { border-color: {mark}; }
+QSpinBox[shell="find"]::up-button, QSpinBox[shell="find"]::down-button { width: 0; border: 0; }
 QCheckBox[shell="check"] { spacing: {10}px; color: {text}; }
 QFrame#shellCard { background: {card}; border: 1px solid {line}; border-radius: 8px; }
 QFrame#shellNote { background: {noteBack}; border: 1px solid {noteLine}; border-radius: 8px; }

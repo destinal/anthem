@@ -135,7 +135,7 @@ public:
             return b;
         };
         only2d = add(tr("Use 2D only"), &OverviewPage::onOnly2d);
-        only2d->setToolTip(tr("Set the display adapter to virtio-gpu, 2D: 3D acceleration is not tried at power-on"));
+        only2d->setToolTip(tr("Set the graphics adapter to virtio-gpu, 2D: 3D acceleration is not tried at power-on"));
         try3d = add(tr("Try 3D again"), &OverviewPage::onTry3d);
         try3d->setToolTip(tr("Power on with 3D acceleration; falls back to virtio-gpu 2D if QEMU fails to start"));
         flat->hide();

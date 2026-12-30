@@ -21,6 +21,7 @@
 #include <functional>
 #include "widgets.h"
 #include "shell.h"
+#include "names.h"
 #include "actions.h"
 
 namespace wizard {
@@ -773,6 +774,29 @@ private:
         f->setObjectName(QStringLiteral("shellCard"));
         return f;
     }
+    QPushButton *plainButton(const QString &text)
+    {
+        auto *b = new QPushButton(text);
+        b->setProperty("shell", "plain");
+        return b;
+    }
+    QLineEdit *findField()
+    {
+        auto *e = new QLineEdit;
+        e->setProperty("shell", "find");
+        return e;
+    }
+    // A line across the page, in the colour of the cards' edges
+    static QFrame *rule()
+    {
+        auto *f = new QFrame;
+        f->setFrameShape(QFrame::HLine);
+        f->setFrameShadow(QFrame::Plain);
+        QPalette p = f->palette();
+        p.setColor(QPalette::WindowText, shell::look().line);
+        f->setPalette(p);
+        return f;
+    }
     QPushButton *mainButton(const QString &text)
     {
         auto *b = new QPushButton(text);
@@ -1033,31 +1057,25 @@ private:
         title->setFont(f);
         head->addWidget(title);
         head->addStretch(1);
-        auto *close = new QPushButton(tr("Close"));
+        auto *close = plainButton(tr("Close"));
         close->setToolTip(tr("What is done stays done; a build that is running goes on"));
         connect(close, &QPushButton::clicked, this, [this] { showWelcome(); });
         head->addWidget(close);
         v->addLayout(head);
         bar = new StepBar(names);
         v->addWidget(bar);
-        auto *line = new QFrame;
-        line->setFrameShape(QFrame::HLine);
-        line->setFrameShadow(QFrame::Plain);
-        v->addWidget(line);
+        v->addWidget(rule());
         pages = new QStackedWidget;
         pages->addWidget(scrolled(buildHost()));
         pages->addWidget(scrolled(buildHave()));
         pages->addWidget(buildBuild());
         pages->addWidget(scrolled(buildDone()));
         v->addWidget(pages, 1);
-        auto *line2 = new QFrame;
-        line2->setFrameShape(QFrame::HLine);
-        line2->setFrameShadow(QFrame::Plain);
-        v->addWidget(line2);
+        v->addWidget(rule());
         auto *foot = new QHBoxLayout;
         foot->setContentsMargins(16, 8, 16, 10);
         foot->setSpacing(8);
-        back = new QPushButton(tr("Back"));
+        back = plainButton(tr("Back"));
         connect(back, &QPushButton::clicked, this, [this] { goTo(qMax(0, at - 1)); });
         foot->addWidget(back);
         extrasBox = new QWidget;
@@ -1066,7 +1084,7 @@ private:
         extras->setSpacing(8);
         foot->addWidget(extrasBox);
         foot->addStretch(1);
-        next = new QPushButton(tr("Next"));
+        next = mainButton(tr("Next"));
         next->setDefault(true);
         connect(next, &QPushButton::clicked, this, [this] { forward(); });
         foot->addWidget(next);
@@ -1076,7 +1094,7 @@ private:
 
     QPushButton *extra(const QString &text, std::function<void()> f)
     {
-        auto *b = new QPushButton(text);
+        auto *b = plainButton(text);
         connect(b, &QPushButton::clicked, this, f);
         extras->addWidget(b);
         return b;
@@ -1383,11 +1401,11 @@ private:
         auto *w = new QWidget;
         auto *h = new QHBoxLayout(w);
         h->setContentsMargins(26, 0, 0, 0);
-        auto *e = new QLineEdit;
+        auto *e = findField();
         e->setAccessibleName(title);
         *field = e;
         h->addWidget(e, 1);
-        auto *b = new QPushButton(tr("Browse…"));
+        auto *b = plainButton(tr("Browse…"));
         b->setAccessibleName(tr("%1: browse").arg(title));
         connect(b, &QPushButton::clicked, this, [this, e, title, folder, kinds, chosen] {
             const QString from = e->text().isEmpty() ? QDir::homePath() : e->text();
@@ -1567,10 +1585,10 @@ private:
         pv->addWidget(partsWhy);
         auto *pw = new QHBoxLayout;
         pw->setContentsMargins(26, 0, 0, 0);
-        partsAgain = new QPushButton(tr("Check again"));
+        partsAgain = plainButton(tr("Check again"));
         connect(partsAgain, &QPushButton::clicked, this, [this] { lookParts(); });
         pw->addWidget(partsAgain);
-        partsOwn = new QPushButton(tr("Build from my own copy…"));
+        partsOwn = plainButton(tr("Build from my own copy…"));
         partsOwn->setToolTip(tr("For a folder with a newer copy of Anathema's source code"));
         connect(partsOwn, &QPushButton::clicked, this, [this] {
             const QString d = QFileDialog::getExistingDirectory(this, tr("Folder with Anathema's source code"), QDir::homePath());
@@ -1604,7 +1622,7 @@ private:
         av->addWidget(heading(tr("Your account in macOS"), 1.1));
         auto *form = new QFormLayout;
         const auto field = [&](const QString &title, bool secret) {
-            auto *e = new QLineEdit;
+            auto *e = findField();
             e->setAccessibleName(title);
             e->setMaxLength(100);
             if (secret)
@@ -1627,7 +1645,7 @@ private:
             }
         });
         av->addLayout(form);
-        autologin = new QCheckBox(tr("Log in without asking for the password"));
+        autologin = new QCheckBox(tr("Automatic login"));
         av->addWidget(autologin);
         autologinAbout = under(tr("Anyone who starts the virtual machine is logged in."));
         av->addWidget(autologinAbout);
@@ -1963,7 +1981,7 @@ private:
         agreeLabel = new QLabel(tr("To accept it, type AGREE:"));
         ar->addWidget(agreeLabel);
         // (empty, and nothing in it but what its reader types: the agreement is theirs)
-        agreeEdit = new QLineEdit;
+        agreeEdit = findField();
         agreeEdit->setAccessibleName(tr("Type AGREE to accept"));
         agreeEdit->setMaximumWidth(140);
         agreeLabel->setBuddy(agreeEdit);
@@ -2380,7 +2398,7 @@ private:
         fv->addWidget(heading(tr("Create a virtual machine"), 1.1));
         auto *row = new QHBoxLayout;
         row->addWidget(new QLabel(tr("Name:")));
-        nameEdit = new QLineEdit;
+        nameEdit = findField();
         nameEdit->setMaxLength(60);
         nameEdit->setAccessibleName(tr("Name of the virtual machine"));
         row->addWidget(nameEdit, 1);
@@ -2442,9 +2460,13 @@ private:
                 fromSystem->addItem(kindWords(s["kind"].toString()), s);
             }
             // (the name given in the page for a new machine, also when the window was closed since)
-            if (nameEdit->text().isEmpty() && !systems.isEmpty())
-                nameEdit->setText(!machineAsked()["name"].toString().isEmpty() ? machineAsked()["name"].toString()
-                                  : systems[0].toObject()["kind"].toString() == "headless" ? tr("Headless") : tr("My Mac"));
+            if (nameEdit->text().isEmpty() && !systems.isEmpty()) {
+                QStringList taken;
+                for (const auto &m : take(anthem_machines_json())["machines"].toArray())
+                    taken << m.toObject()["name"].toString();
+                const QString asked = machineAsked()["name"].toString();
+                nameEdit->setText(::names::freeName(!asked.isEmpty() ? asked : systems[0].toObject()["kind"].toString() == "headless" ? tr("Headless") : tr("My Mac"), taken));
+            }
         }
         doneGraphics->setText(plan["gpu_std"].toString());
         doneGraphics->setVisible(!systems.isEmpty() && !byHand() && !doneGraphics->text().isEmpty());

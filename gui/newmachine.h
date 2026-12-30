@@ -368,6 +368,8 @@ public:
         else if (what == "say")
             printf("new: step %d, name \"%s\", Next %s, \"%s\"\n", steps->currentIndex() + 1, qPrintable(name->text()), next->isEnabled() ? "on" : "off",
                     nameTaken->isHidden() ? "" : qPrintable(nameTaken->text()));
+        else if (what == "devices")
+            printf("new: graphics \"%s\", network \"%s\"\n", qPrintable(boxes["gpu"]->currentText()), qPrintable(boxes["nic"]->currentText()));
         else if (what == "make")
             make();
     }
@@ -585,12 +587,7 @@ private:
 
     QString freeName() const
     {
-        const QStringList there = names ? names() : QStringList();
-        const QString plain = tr("My Mac");
-        QString n = plain;
-        for (int i = 2; there.contains(n, Qt::CaseInsensitive); i++)
-            n = QStringLiteral("%1 %2").arg(plain).arg(i);
-        return n;
+        return ::names::freeName(tr("My Mac"), names ? names() : QStringList());
     }
 
     // The systems set-up made, of each macOS; a new installation; image files
@@ -663,6 +660,17 @@ private:
         gpuAuto = of["gpu_auto"].toObject();
         gpuStd = of["gpu_std"].toString();
         const QJsonArray all = of["settings"].toArray();
+        // (a setting this system leaves no choice in is not in the list: its box says what it is)
+        for (auto it = boxes.cbegin(); it != boxes.cend(); ++it) {
+            const bool there = std::any_of(all.begin(), all.end(), [&it](const auto &s) { return s.toObject()["key"].toString() == it.key(); });
+            const QString only = of["defaults"].toObject()[it.key()].toString();
+            if (there || only.isEmpty())
+                continue;
+            QSignalBlocker b(it.value());
+            it.value()->clear();
+            it.value()->addItem(names::choice(it.key(), only), only);
+            it.value()->setProperty("usual", only);
+        }
         for (const auto &x : all) {
             const QJsonObject s = x.toObject();
             const QString key = s["key"].toString();
@@ -677,8 +685,11 @@ private:
                 values << (ch.isObject() ? ch.toObject()["value"].toString() : ch.toString());
             if (key == "resolution" && values.isEmpty())
                 values = {"1280x800", "1440x900", "1600x1000", "1920x1080", "1920x1200", "2560x1440", "2560x1600", "3840x2160"};
-            // (a system still to be installed decides itself; what it takes is "auto" in every one that has a choice)
-            const QString usual = fresh && key == "gpu" ? QStringLiteral("auto") : s["default"].toString();
+            // (a system still to be installed decides itself, by the drivers it turns out to have: "" leaves it to that one)
+            const bool open = fresh && key == "nic";
+            const QString usual = open ? QString() : fresh && key == "gpu" ? QStringLiteral("auto") : s["default"].toString();
+            if (open)
+                c->addItem(tr("Automatic"), usual);
             if (!usual.isEmpty() && !values.contains(usual))
                 values.prepend(usual);
             for (const QString &v : std::as_const(values))
@@ -720,7 +731,7 @@ private:
         QString w = system()["about"].toString();
         const bool warning = !w.isEmpty();
         if (chosen() == "install")
-            w = tr("A host check and Apple's software license agreement come next. Nothing is downloaded until you accept it.");
+            w = tr("A host check and Apple's software licence agreement come next. Nothing is downloaded until you accept it.");
         else if (chosen() == "installer")
             w = tr("The VM boots from the installer medium onto a new, empty virtual disk.");
         else if (keeps)
@@ -800,7 +811,7 @@ private:
         const QString n = name->text().trimmed();
         QStringList rows{profiles()[profileNow()].name, tr("%1 GB RAM, %2 vCPUs").arg(ram->value()).arg(cpus->value())};
         rows << (size->isEnabled() || making ? tr("%1 GB virtual disk").arg(size->value()) : tr("Disk image used in place"));
-        rows << boxes["gpu"]->currentText() << source->currentText();
+        rows << (boxes["gpu"]->currentText() == tr("Automatic") ? tr("Graphics adapter: automatic") : boxes["gpu"]->currentText()) << source->currentText();
         summary->say(n.isEmpty() ? tr("New virtual machine") : n, rows);
         // the buttons
         back->setVisible(step > 0);

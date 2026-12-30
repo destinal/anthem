@@ -27,6 +27,7 @@ public:
         which->addItem(tr("Last start"), QStringLiteral("launch"));
         row->addWidget(which);
         find = new QLineEdit;
+        find->setProperty("shell", "find");
         find->setPlaceholderText(tr("Find in this log"));
         find->setAccessibleName(tr("Find in this log"));
         find->setClearButtonEnabled(true);
@@ -39,10 +40,12 @@ public:
         found->setEnabled(false);
         row->addWidget(found);
         follow = new QCheckBox(tr("Follow"));
+        follow->setProperty("shell", "check");
         follow->setToolTip(tr("Stay at the log's end while the VM is running"));
         follow->setChecked(true);
         row->addWidget(follow);
         auto *again = new QPushButton(tr("Reload"));
+        again->setProperty("shell", "plain");
         row->addWidget(again);
         hint = new shell::OneLine;
         hint->setColor(look.softer);

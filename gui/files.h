@@ -241,6 +241,7 @@ public:
         auto *top = new QHBoxLayout;
         top->setContentsMargins(6, 4, 6, 4);
         connectButton = new QPushButton;
+        connectButton->setProperty("shell", "plain");
         connectLabel = new QLabel;
         connectLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         // (a sentence must not set the window's smallest width: it is cut where there is no room)
@@ -434,8 +435,10 @@ public:
         overallLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);      // (as the connection's line)
         overallLabel->setMinimumWidth(0);
         cancel = new QPushButton(tr("Cancel"));
+        cancel->setProperty("shell", "plain");
         cancel->setToolTip(tr("Stop the selected copy - or, if none is selected, all running copies"));
         clear = new QPushButton(tr("Clear finished"));
+        clear->setProperty("shell", "plain");
         clear->setToolTip(tr("Remove finished copies from the list"));
         brow->addWidget(overall);
         brow->addWidget(overallLabel, 1);

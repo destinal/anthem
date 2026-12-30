@@ -62,11 +62,13 @@ public:
     explicit PreferencesDialog(QWidget *parent) : QDialog(parent)
     {
         setWindowTitle(tr("Preferences"));
+        setStyleSheet(shell::sheet(shell::look()));
         auto *l = new QVBoxLayout(this);
+        l->setSpacing(shell::look().px(12));
 
         // light or dark: the desktop's, or a set of the program's own (appearance.h); every open window follows at once
         auto *looks = section(l, tr("Appearance"));
-        auto *scheme = new QComboBox;
+        auto *scheme = new ChoiceBox;
         scheme->setObjectName("appearance");
         scheme->addItem(tr("Follow the system"), "system");
         scheme->addItem(tr("Light"), "light");
@@ -81,7 +83,10 @@ public:
             shown->setVisible(!shown->text().isEmpty());
         };
         say();
-        ap->onApplied = say;
+        ap->onApplied = [this, say] {
+            setStyleSheet(shell::sheet(shell::look()));
+            say();
+        };
         connect(this, &QObject::destroyed, ap, [ap] { ap->onApplied = nullptr; });
         connect(scheme, &QComboBox::currentIndexChanged, this, [scheme, ap, say] {
             appearance::Mode m = appearance::Mode::System;
@@ -92,18 +97,20 @@ public:
 
         // the keys while a machine's screen has the keyboard (widgets.h ScreenView)
         auto *keys = section(l, tr("Virtual machine displays"));
-        auto *desktopKeys = new QCheckBox(tr("Pass the desktop's own shortcuts to the guest"));
+        auto *desktopKeys = new QCheckBox(tr("Capture the host's system shortcuts"));
         desktopKeys->setObjectName("desktop-keys");
         desktopKeys->setChecked(ScreenView::takesDesktopKeys());
+        desktopKeys->setProperty("shell", "check");
         keys->addRow(desktopKeys);
-        desktopKeys->setToolTip(tr("Super and Alt+Tab too, where the desktop allows it"));
-        note(keys, tr("%1 gives the keyboard back.").arg(ScreenView::wayOut()));
+        desktopKeys->setToolTip(tr("Super, Alt+Tab and the like go to the guest while the display has the keyboard, if the host's compositor allows it"));
+        note(keys, tr("%1 releases the keyboard.").arg(ScreenView::wayOut()));
         connect(desktopKeys, &QCheckBox::toggled, this, [](bool on) { ScreenView::setTakesDesktopKeys(on); });
 
         // the kernel's console in a machine's window and in the launcher's tab: attached when asked, or when its tab is opened
         auto *ports = section(l, tr("Serial consoles"));
         auto *autoAttach = new QCheckBox(tr("Attach the console when its tab or pane is opened"));
         autoAttach->setObjectName("terminal-attach-on-open");
+        autoAttach->setProperty("shell", "check");
         autoAttach->setChecked(QSettings().value("preferences/terminal-attach-on-open", false).toBool());
         ports->addRow(autoAttach);
         autoAttach->setToolTip(tr("The console serves one program at a time: attached, anthem console and scripts cannot have it"));
@@ -111,7 +118,7 @@ public:
 
         // what becomes of the running machines when the launcher quits (quit.h); "Always do this" in its question sets it too
         auto *quit = section(l, tr("Quitting Anthem"));
-        auto *onQuit = new QComboBox;
+        auto *onQuit = new ChoiceBox;
         onQuit->setObjectName("on-quit");
         onQuit->addItem(tr("Ask"), int(quitting::Choice::Ask));
         onQuit->addItem(tr("Leave them running"), int(quitting::Choice::Leave));
@@ -124,6 +131,8 @@ public:
         l->addStretch(1);
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);
         connect(bb, &QDialogButtonBox::rejected, this, &QDialog::accept);
+        bb->button(QDialogButtonBox::Close)->setIcon(QIcon());
+        bb->button(QDialogButtonBox::Close)->setProperty("shell", "plain");
         l->addWidget(bb);
         // (as high as its notes are at this width: a dialog is not asked how high its wrapped lines come out)
         setMinimumWidth(480);

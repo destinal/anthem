@@ -37,6 +37,8 @@ mkdir -p "$d/work/machines/my-mac"; truncate -s 1M "$d/work/machines/my-mac/disk
 echo '{"name": "My Mac", "kind": "desktop", "created": 1798623148.0, "disk": {"from": "import"}, "settings": {}, "boot": "disk"}' > "$d/work/machines/my-mac/machine.json"
 e=$(run e "2 new|3 new say|3.5 new name my mac|4 new next|4.5 new say|5 new name Other|5.5 new next|6 new say") || e="(said nothing)"
 want "$e" 'step 1, name "My Mac 2", Next on, ""' "a free name is proposed"
+i=$(run i "2 wizard begin|5 wizard say") || i="(said nothing)"
+want "$i" 'machine "My Mac 2"' "and on the set-up's last page"
 want "$e" 'step 1, name "my mac", Next off, "A virtual machine named "my mac" already exists."' "a taken name is refused, with the reason"
 want "$e" 'step 2, name "Other", Next on, ""' "with another name it goes on"
 # a window opened again after the set-up, with no machine yet: that macOS is ready, by its version
@@ -45,6 +47,9 @@ f=$(run f "3 wizard text") || f="(said nothing)"
 want "$f" "macOS 27.3 (26C62), Anathema 0.1.5 is set up and ready to use." "a window opened after the set-up says that macOS is ready"
 # ... and that 0.1.5 has Standard VGA, with the reason
 g=$(run g "2 wizard begin|5 wizard text") || g="(said nothing)"
+h=$(run h "2 new|3 new devices|4 new source install|5 new devices") || h="(said nothing)"
+want "$h" 'graphics "Standard VGA", network "Intel' "the devices of a new machine are the ones its system has"
+want "$h" 'graphics "Automatic", network "Automatic"' "a macOS still to be installed is given its devices later"
 want "$g" "Standard VGA: this Anathema version does not enable its virtio-gpu driver by default" "the last page says why the display adapter is Standard VGA"
 # a set-up that runs: what is left in all is never less than what its step says itself
 rm "$d/work/release/system/disk.img"; now=$(date +%s)
