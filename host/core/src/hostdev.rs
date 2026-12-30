@@ -198,6 +198,26 @@ impl Host {
         found
     }
 
+    /// The USB device files ("001/005") a QEMU of this user has open, with its "name (pid)". Its interfaces show the
+    /// driver usbfs only once the guest has configured the device.
+    fn usb_of_vms(&self) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        for pid in names_in(&self.path("proc")).into_iter().filter(|n| n.bytes().all(|c| c.is_ascii_digit())) {
+            let dir = self.path("proc").join(&pid);
+            let name = read(dir.join("comm"));
+            if !name.starts_with("qemu") {
+                continue;
+            }
+            for f in std::fs::read_dir(dir.join("fd")).into_iter().flatten().flatten() {
+                let file = std::fs::read_link(f.path()).unwrap_or_default();
+                if let Some(node) = file.to_str().and_then(|t| t.strip_prefix("/dev/bus/usb/")) {
+                    found.push((node.to_string(), format!("{name} ({pid})")));
+                }
+            }
+        }
+        found
+    }
+
     // ---- what the host needs a device for
 
     /// The network interfaces a default route goes over, with what a bridge, bond, VLAN or tunnel is made of.
@@ -416,6 +436,7 @@ impl Host {
     pub fn usb(&self) -> Vec<Usb> {
         let dir = self.path("sys/bus/usb/devices");
         let ids = self.ids("usb.ids");
+        let vms = self.usb_of_vms();
         names_in(&dir)
             .into_iter()
             .filter(|n| is_port(n))
@@ -464,7 +485,11 @@ impl Host {
                 if bluetooth && drivers.iter().any(|d| d != "usbfs") {
                     warnings.push(reason("bluetooth", "The host loses this Bluetooth adapter and what is connected over it."));
                 }
-                if drivers.iter().any(|d| d == "usbfs") {
+                let number = |f: &str| read(d.join(f)).parse::<u32>().unwrap_or(0);
+                let node = format!("{:03}/{:03}", number("busnum"), number("devnum"));
+                if let Some((_, who)) = vms.iter().find(|(n, _)| *n == node) {
+                    refused.push(reason("in-use", format!("Another VM has the device: {who}.")));
+                } else if drivers.iter().any(|d| d == "usbfs") {
                     refused.push(reason("in-use", "Another program or VM has the device open (usbfs)."));
                 }
                 Some(Usb {

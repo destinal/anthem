@@ -254,6 +254,14 @@ fn usb_devices_and_their_controller() {
     assert_eq!(codes(&of("1-6").warnings), ["unmounted-disk"]);
     assert_eq!(codes(&of("1-7").warnings), ["bluetooth"]);
     assert_eq!(codes(&of("1-8").refused), ["in-use"]);
+    // a VM that has it open, its guest not that far yet: no usbfs to see
+    t.file("proc/77/comm", "qemu-system-x86\n");
+    t.dir("proc/77/fd");
+    symlink("/dev/bus/usb/001/009", t.root.join("proc/77/fd/12")).unwrap();
+    assert!(t.host().usb()[0].refused.is_empty());
+    t.file("sys/devices/pci0000:00/0000:00:14.0/usb1/1-3/devnum", "9");
+    let serial = t.host().usb().into_iter().find(|u| u.port == "1-3").unwrap();
+    assert!(codes(&serial.refused) == ["in-use"] && serial.refused[0].text.contains("qemu-system-x86 (77)"), "{serial:?}");
     // the whole controller: keyboard and mouse, and the stick once mounted
     assert_eq!(codes(&t.one("0000:00:14.0").warnings), ["unmounted-disk", "input"]);
     t.file("proc/self/mountinfo", "22 1 8:1 / /run/media/stick rw - vfat /dev/sda1 rw\n");

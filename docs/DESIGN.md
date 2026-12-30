@@ -147,7 +147,7 @@ is the only part run as root.
   the script's sign to give the devices back. It moves itself out of the starter's cgroup.
 - The kernel blocks an unbind from `vfio-pci` while a QEMU has the group open: the script waits for that first.
 - The limit of locked memory is raised for the run's process only (`prlimit`), which its QEMU inherits: RAM + 1 GiB.
-- USB device files are opened by the run or the caller and given to QEMU over its monitor (`add-fd`), so the rights
+- USB device files are opened by the program that starts the machine or attaches the device, and given to QEMU over its monitor (`add-fd`), so the rights
   of the file are changed only until it is open.
 - The program text goes to `pkexec` as an argument, so no file the user can write is run as root.
 

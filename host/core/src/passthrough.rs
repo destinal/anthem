@@ -400,6 +400,7 @@ mod linux {
                 let _ = err.read_to_string(&mut said);
                 let why = match status.ok().and_then(|s| s.code()) {
                     Some(126) => "the administrator's password was not given".to_string(),
+                    Some(127) => format!("polkit could not ask for the administrator's password, or refused it ({})", said.trim().lines().last().unwrap_or("")),
                     _ => said.trim().lines().last().unwrap_or("no reason given").to_string(),
                 };
                 let _ = tell.send(Err(why));
