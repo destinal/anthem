@@ -340,6 +340,14 @@ fn a_virtual_disk_grows_and_never_shrinks() {
     let why = make("Small", Some(32 * GIB), DiskFrom::Overlay).err().unwrap().to_string();
     assert!(why.contains("can't be smaller"), "{why}");
     assert!(Machine::open("small").is_err());
+    // the size the image was made for: the installer's boot partition (202 MB here) comes on top of it, and that is no refusal
+    let larger = w.at.join("made.img");
+    let made = 64 * GIB + 211_812_352;
+    std::fs::write(&larger, gpt_fixture::head(made)).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&larger).unwrap().set_len(made).unwrap();
+    let same = Machine::create(&Create { name: "Same Size".into(), disk: larger, stick: PathBuf::new(), disk_from: DiskFrom::Overlay, kind: String::new(), disk_size: Some(64 * GIB), settings: json!({"adb": "off"}) }, &|_| {}).unwrap();
+    assert_eq!(vdisk::virtual_size(&same.disk()), Some(made));
+    assert!(!vdisk::pending(&same));
     let big = make("Big", Some(200 * GIB), DiskFrom::Overlay).unwrap();
     assert_eq!(vdisk::virtual_size(&big.disk()), Some(200 * GIB));
     assert!(vdisk::pending(&big));

@@ -493,7 +493,9 @@ impl Machine {
             };
             if let Some(bytes) = c.disk_size.filter(|_| installer.is_none()) {
                 let of_image = vdisk::virtual_size(&disk).unwrap_or(0);
-                if bytes < of_image {
+                // (Anathema's installer makes an image for "128 GB" a little larger: macOS' container has the 128 GB, the
+                // boot partition comes on top. Whoever asks for the size the image was made for gets the image's.)
+                if bytes < of_image && of_image - bytes >= vdisk::GIB {
                     bail!("virtual disk size: the image this machine starts from has {}, and a disk made from it can't be smaller", vdisk::show(of_image));
                 }
                 if bytes > of_image {
