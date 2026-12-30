@@ -91,7 +91,7 @@ public:
         f.setPixelSize(l.px(20));
         f.setWeight(QFont::DemiBold);
         name->setFont(f);
-        name->setStyleSheet(QStringLiteral("font-size: %1px; font-weight: 600;").arg(l.px(20)));    // (the style's font for toolbars would win)
+        name->setStyleSheet(QStringLiteral("font-size: %1px; font-weight: 700;").arg(l.px(20)));    // (the style's font for toolbars would win)
         name->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
         h->addWidget(name);
         pill = new QLabel;

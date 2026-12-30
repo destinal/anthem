@@ -460,6 +460,12 @@ inline State describe(const QString &state, const QJsonObject &status, bool star
             st.words = QObject::tr("starting");
             st.now = QObject::tr("Starting");
             st.more = QObject::tr("Waiting for QEMU");
+            // (a PCI device is bound to vfio-pci first: polkit asks for that, and no QEMU runs before it is answered)
+            if (!status["pci"].toArray().isEmpty()) {
+                st.pill = QObject::tr("Waiting for authorization");
+                st.now = QObject::tr("Waiting for authorization");
+                st.more = QObject::tr("Attaching PCI devices requires administrator privileges");
+            }
         } else {
             st.pill = QObject::tr("Powered off");
             st.words = QObject::tr("powered off");

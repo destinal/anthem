@@ -903,8 +903,12 @@ private:
     {
         for (QDockWidget *d : std::as_const(panes)) {
             static_cast<console::PaneTitle *>(d->titleBarWidget())->follow();
-            if (d->isFloating())
-                realWindow(d);
+            if (!d->isFloating())
+                continue;
+            realWindow(d);
+            // (the window's title alone: the dock's own is also its tab and its line under Tools)
+            if (d->windowHandle())
+                d->windowHandle()->setTitle(tr("%1 - %2 - Anthem").arg(d->windowTitle(), name));
         }
     }
     // Qt floats a pane as a tool window: always above the console, without a place in the task bar, on its
@@ -1160,6 +1164,10 @@ private:
         }
         state = shell::describe(stateWord, s, starting);
         setWindowTitle(name.isEmpty() ? tr("Anthem") : tr("%1 - Anthem").arg(name));
+        if (name != titled) {
+            titled = name;
+            tidySoon();
+        }
         const bool known = !s.isEmpty();
         const bool held = state.paused || stateWord == "panicked";
         startAct->setVisible(!state.on);
@@ -1263,6 +1271,7 @@ private:
     ScreenPane *pane;
     console::Header *head;
     QToolBar *headBar;
+    QString titled;             // (the name the popped-out windows show)
     bool focused = false;       // (the keyboard has its first place)
     DisplayChooser *displays;
     QAction *startAct, *pauseAct, *suspendAct, *acpiAct, *resetAct, *stopAct, *shotAct, *fitAct, *oneAct, *keysAct, *fullAct, *settingsAct, *apartAct;

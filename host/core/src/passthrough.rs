@@ -399,7 +399,7 @@ mod linux {
                 let mut said = String::new();
                 let _ = err.read_to_string(&mut said);
                 let why = match status.ok().and_then(|s| s.code()) {
-                    Some(126) => "the administrator's password was not given".to_string(),
+                    Some(126) => "authorization was refused or cancelled".to_string(),
                     Some(127) => format!("polkit could not ask for the administrator's password, or refused it ({})", said.trim().lines().last().unwrap_or("")),
                     _ => said.trim().lines().last().unwrap_or("no reason given").to_string(),
                 };
@@ -408,8 +408,8 @@ mod linux {
         });
         match told.recv_timeout(Duration::from_secs(300)) {
             Ok(Ok(bound)) => Ok(Lease { pipe: pipe.into(), bound }),
-            Ok(Err(why)) => bail!("the host's devices were not handed over: {why}"),
-            Err(_) => bail!("the host's devices were not handed over: the administrator's password was not given within 5 minutes"),
+            Ok(Err(why)) => bail!("Host devices not attached: {why}"),
+            Err(_) => bail!("Host devices not attached: no authorization within 5 minutes"),
         }
     }
 

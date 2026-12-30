@@ -27,7 +27,7 @@ public:
         texts->setSpacing(2);
         texts->addWidget(words(kind == Usb ? tr("USB passthrough") : tr("PCI passthrough (VFIO)"), l.text, QFont::Medium));
         texts->addWidget(words(kind == Usb ? tr("Host devices. A device attached to the VM is not available to the host.")
-                                           : tr("Host devices, attached by IOMMU group at power-on. The host has them back at power-off."), l.soft));
+                                           : tr("Host devices, attached by IOMMU group at power-on. Returned to the host at power-off."), l.soft));
         said = words(QString(), l.badText);
         said->hide();
         texts->addWidget(said);
