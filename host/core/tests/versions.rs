@@ -358,3 +358,81 @@ fn a_virtual_disk_grows_and_never_shrinks() {
     assert!(vdisk::grow(&blank, 200 * GIB).unwrap_err().to_string().contains("no GPT"));
     assert!(vdisk::virtual_size(&blank.disk()) == Some(1 << 20) && !vdisk::pending(&blank));
 }
+
+/// Two channels, two keys: what the previews' key signed is refused in Stable and the other way round, Stable takes no preview
+/// even under its own key, each has its own folder, and the choice stands still while a set-up runs.
+#[test]
+fn a_channel_takes_only_what_its_own_key_signed() {
+    use anthem_core::release::{self, channel::{self, Channel}};
+    use ed25519_dalek::{Signer, SigningKey};
+    let base64 = |b: &[u8]| -> String {
+        let abc = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let bits = |c: &[u8]| c.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
+        b.chunks(3).flat_map(|c| (0..4).map(move |i| if i > c.len() { '=' } else { abc[(bits(c) >> (18 - 6 * i) & 63) as usize] as char })).collect()
+    };
+    let w = Work::new("channel");
+    assert_eq!((channel::chosen(), release::version().home()), (Channel::Stable, w.at.join("work/release")));
+    // no key, no channel: said, and nothing is chosen, fetched or made
+    std::env::remove_var("ANTHEM_PREVIEW_TEST_KEY");
+    let d = channel::describe();
+    assert_eq!((&d["chosen"], &d["channels"][0]["available"], &d["channels"][1]["available"]), (&json!("stable"), &json!(true), &json!(false)), "{d}");
+    assert!(channel::choose(Channel::Experimental).unwrap_err().to_string().contains(d["channels"][1]["why_not"].as_str().unwrap()));
+    let run = || {
+        let said = std::cell::RefCell::new(String::new());
+        let r = release::run(false, Some("get"), &|| panic!("no account is asked for"), &|v| said.borrow_mut().push_str(&v.to_string()), &|_| false, false);
+        (said.into_inner(), format!("{:#}", r.unwrap_err()))
+    };
+    assert!(Channel::Experimental.with(run).1.contains("No preview has been published"));
+    assert!(!w.at.join("work/experimental").exists());
+
+    let (stable, preview) = (SigningKey::from_bytes(&[1; 32]), SigningKey::from_bytes(&[2; 32]));
+    std::env::set_var("ANTHEM_RELEASE_TEST_KEY", base64(stable.verifying_key().as_bytes()));
+    std::env::set_var("ANTHEM_PREVIEW_TEST_KEY", base64(preview.verifying_key().as_bytes()));
+    // (the image itself is missing: a good signature gets as far as that)
+    let release_of = |v: &str, by: &SigningKey| {
+        let sums = format!("version: {v}\n{}  anathema-online-installer-{v}-x86_64.img.zst\n", "ab".repeat(32));
+        w.file(&format!("{v}/SHA256SUMS.sig"), &base64(&by.sign(sums.as_bytes()).to_bytes()));
+        let at = w.file(&format!("{v}/SHA256SUMS"), &sums).parent().unwrap().to_path_buf();
+        std::env::set_var("ANTHEM_RELEASE_FROM", &at);
+        std::env::set_var("ANTHEM_PREVIEW_FROM", &at);
+    };
+    let foreign = "signature is not Anathema's";
+    release_of("0.2.0", &preview);
+    assert!(run().1.contains(foreign), "{:?}", run());
+    channel::choose(Channel::Experimental).unwrap();
+    assert_eq!((release::version().build.as_str(), release::version().home()), ("experimental", w.at.join("work/experimental")));
+    assert!(run().0.contains("Anathema 0.2.0; the signature is good"), "{:?}", run());
+    release_of("0.2.0-preview.1", &preview);
+    assert!(run().0.contains("0.2.0-preview.1; the signature is good"), "{:?}", run());
+    release_of("0.2.0", &stable);
+    assert!(run().1.contains(foreign), "{:?}", run());
+    channel::choose(Channel::Stable).unwrap();
+    assert!(run().0.contains("the signature is good"), "{:?}", run());
+    release_of("0.2.0-preview.1", &stable);
+    assert!(run().1.contains("is a preview, and the Stable channel doesn't take one"), "{:?}", run());
+    for v in ["ANTHEM_RELEASE_TEST_KEY", "ANTHEM_RELEASE_FROM", "ANTHEM_PREVIEW_FROM"] {
+        std::env::remove_var(v);
+    }
+
+    // both set up: the chosen one is meant where none is named, a machine keeps its own, and nothing moves during a run
+    for (c, v) in [("release", "0.1.5"), ("experimental", "0.2.0-preview.1")] {
+        w.file(&format!("work/{c}/system/disk.img"), c);
+        w.file(&format!("work/{c}/system/state.json"), &format!(r#"{{"macos": "26C62", "version": "{v}", "virtio": {}}}"#, c == "experimental"));
+    }
+    assert_eq!((versions::default().build.as_str(), versions::default().label().as_str()), ("release", "macOS (26C62), Anathema 0.1.5"));
+    channel::choose(Channel::Experimental).unwrap();
+    std::env::remove_var("ANTHEM_PREVIEW_TEST_KEY");
+    assert_eq!(versions::default().label(), "macOS (26C62), Anathema 0.2.0-preview.1 (Experimental)");
+    assert_eq!(versions::list().iter().filter(|v| release::is(&v.build)).count(), 2);
+    let d = channel::describe();
+    assert_eq!((&d["channels"][0]["installed"], &d["channels"][1]["release"]), (&json!(true), &json!("0.2.0-preview.1")));
+    let lock = setup::hold(&release::version()).unwrap().unwrap();
+    assert!(channel::choose(Channel::Stable).unwrap_err().to_string().contains("is running"));
+    drop(lock);
+    // (the disk of the channel that is not chosen: the machine gets that one's settings)
+    let c = Create { name: "Kept".into(), disk: w.at.join("work/release/system/disk.img"), stick: PathBuf::new(), disk_from: DiskFrom::Overlay, kind: String::new(), disk_size: None, settings: json!({}) };
+    let Ok(m) = Machine::create(&c, &|_| {}) else { return eprintln!("no qemu-img: not tried") };
+    assert_eq!((m.channel(), &m.meta["settings"]["disk_bus"]), (Some("stable"), &json!("nvme")));
+    let m = Machine::create(&Create { name: "New".into(), disk: w.at.join("work/experimental/system/disk.img"), ..c }, &|_| {}).unwrap();
+    assert_eq!((m.channel(), &m.meta["settings"]["disk_bus"]), (Some("experimental"), &Value::Null));
+}

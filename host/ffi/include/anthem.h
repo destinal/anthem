@@ -41,6 +41,7 @@ char *anthem_doctor_json(void);
 char *anthem_resources_json(const char *wanted_json); /* vCPUs, RAM and virtual disk size of a new machine here: min, max, default, warn_above; "warnings" for wanted {"cpus", "memory", "disk_size"}; NULL or "": for the defaults */
 char *anthem_versions_json(void);
 char *anthem_setup_plan_json(void);
+char *anthem_setup_channel_json(const char *channel); /* the release channel: "stable" or "experimental" chooses, NULL or "" asks: {"chosen", "channels":[{"id","name","about","warning","release","installed","available","why_not"}]} */
 char *anthem_setup_release_json(const char *account_json); /* starts it, with the account of the new system; NULL or "": only the installer is fetched */
 char *anthem_setup_parts_json(const char *choice_json); /* {"build":true,"checkout":"/folder"}: Anathema's own parts built here; NULL or "": only asked. "missing": the programs that lack; {"look":true}: "offered": can what is published be built here */
 char *anthem_setup_stop_json(void);

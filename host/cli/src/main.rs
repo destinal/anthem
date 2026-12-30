@@ -250,7 +250,7 @@ fn of_setup(kind: &str, macos: Option<&str>) -> Result<(PathBuf, PathBuf)> {
         let build = &among[0].build;
         anyhow!(
             "there is no system disk \"{kind}\"{} here. anthem setup run makes one of the newest macOS that Anathema supports",
-            if build == anthem_core::release::BUILD { String::new() } else { format!(" of {}", among[0].label()) }
+            if anthem_core::release::is(build) { String::new() } else { format!(" of {}", among[0].label()) }
         )
     })?;
     println!("{}", v.label());

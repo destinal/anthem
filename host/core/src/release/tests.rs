@@ -1,3 +1,4 @@
+use super::channel::Channel::{Experimental, Stable};
 use super::*;
 
 const SUMS: &[u8] = include_bytes!("SHA256SUMS-0.1.3");
@@ -10,15 +11,16 @@ fn image(v: &str) -> String {
 /// The published 0.1.3: its signature is good, and one changed byte, another key or a cut signature is refused.
 #[test]
 fn a_release_is_what_its_signature_says() {
-    let (version, digest) = verified(SUMS, SIG, KEY, &image).unwrap();
+    let key = &Stable.key().unwrap();
+    let (version, digest) = verified(SUMS, SIG, key, &image).unwrap();
     assert_eq!((version.as_str(), digest.len()), ("0.1.3", 64));
-    assert!(verified(SUMS, SIG, KEY, &|_| "no-such-file".into()).is_err());
+    assert!(verified(SUMS, SIG, key, &|_| "no-such-file".into()).is_err());
     let mut changed = SUMS.to_vec();
     *changed.last_mut().unwrap() ^= 1;
-    let why = verified(&changed, SIG, KEY, &image).unwrap_err().to_string();
+    let why = verified(&changed, SIG, key, &image).unwrap_err().to_string();
     assert!(why.contains("not Anathema's"), "{why}");
     assert!(verified(SUMS, SIG, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", &image).is_err());
-    assert!(verified(SUMS, &SIG[..SIG.len() / 2], KEY, &image).is_err());
+    assert!(verified(SUMS, &SIG[..SIG.len() / 2], key, &image).is_err());
 }
 
 #[test]
@@ -27,8 +29,24 @@ fn the_newest_release_that_is_one() {
         {"tag_name": "installer-v0.1.9"}, {"tag_name": "installer-v0.1.10"}, {"tag_name": "v9.0.0"},
         {"tag_name": "installer-v0.2.0", "draft": true}, {"tag_name": "installer-v0.3.0", "prerelease": true}, {"tag_name": "installer-v1.0.0-rc1"},
     ]);
-    assert_eq!(newest(&all).as_deref(), Some("0.1.10"));
-    assert_eq!(newest(&json!([])), None);
+    assert_eq!(Stable.newest(&all).as_deref(), Some("0.1.10"));
+    assert_eq!((Stable.newest(&json!([])), Experimental.newest(&json!([]))), (None, None));
+}
+
+/// Previews are counted as numbers, come before the release they are previews of, and are nothing to Stable, whether GitHub
+/// calls them previews or not. A draft is taken by neither.
+#[test]
+fn previews_are_for_the_experimental_channel() {
+    let release = |v: &str, preview: bool| json!({"tag_name": format!("installer-v{v}"), "prerelease": preview});
+    let mut all = vec![release("0.1.5", false), release("0.2.0-preview.9", true), release("0.2.0-preview.10", false), release("0.2.0-rc1", true)];
+    let newest = |all: &[Value]| (Stable.newest(&json!(all)), Experimental.newest(&json!(all)));
+    assert_eq!(newest(&all), (Some("0.1.5".into()), Some("0.2.0-preview.10".into())));
+    all.push(json!({"tag_name": "installer-v0.3.0", "draft": true, "prerelease": true}));
+    all.push(release("0.2.0", true));
+    assert_eq!(newest(&all), (Some("0.1.5".into()), Some("0.2.0".into())));
+    for no in ["0.2", "0.2.0-preview.", "0.2.0-preview.x", "0.2.0-preview.1/..", "0.2.0.1", "0.2.99999", "../0.2.0", ""] {
+        assert_eq!((Stable.order(no), Experimental.order(no)), (None, None), "{no}");
+    }
 }
 
 fn entry(name: &str, mode: u32, data: &[u8]) -> Vec<u8> {
