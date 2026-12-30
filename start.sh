@@ -22,7 +22,7 @@ no() { echo "$*" >&2; exit 1; }
 
 # ---- packages. What is needed is asked of the tools themselves, not of the package manager, so any distribution will do
 missing=()
-for p in git cc c++ meson ninja cmake pkg-config python3 flex bison; do command -v $p >/dev/null || missing+=($p); done
+for p in git cc c++ diff meson ninja cmake pkg-config python3 flex bison; do command -v $p >/dev/null || missing+=($p); done
 if command -v pkg-config >/dev/null; then
     for p in glib-2.0 pixman-1 slirp epoxy gbm libdrm vulkan Qt6Widgets Qt6OpenGLWidgets; do pkg-config --exists $p || missing+=("$p (development files)"); done
 fi
@@ -37,10 +37,10 @@ if [ ${#missing[@]} -gt 0 ]; then
         cmd="sudo pacman -S --needed base-devel git meson cmake python-yaml glib2-devel pixman libslirp libepoxy mesa libdrm vulkan-icd-loader vulkan-headers qt6-base edk2-ovmf"
         command -v cargo >/dev/null || cmd+=" rust"
     elif command -v apt-get >/dev/null; then
-        cmd="sudo apt-get install git build-essential meson ninja-build cmake pkg-config flex bison python3-yaml python3-venv libglib2.0-dev libpixman-1-dev libslirp-dev libepoxy-dev libgbm-dev libdrm-dev libvulkan-dev qt6-base-dev ovmf"
+        cmd="sudo apt-get install git build-essential diffutils meson ninja-build cmake pkg-config flex bison python3-yaml python3-venv libglib2.0-dev libpixman-1-dev libslirp-dev libepoxy-dev libgbm-dev libdrm-dev libvulkan-dev qt6-base-dev ovmf"
         command -v cargo >/dev/null || cmd+=" rustup"
     elif command -v dnf >/dev/null; then
-        cmd="sudo dnf install git gcc gcc-c++ meson ninja-build cmake flex bison python3-pyyaml glib2-devel pixman-devel libslirp-devel libepoxy-devel mesa-libgbm-devel libdrm-devel vulkan-loader-devel qt6-qtbase-devel edk2-ovmf"
+        cmd="sudo dnf install git gcc gcc-c++ diffutils meson ninja-build cmake flex bison python3-pyyaml glib2-devel pixman-devel libslirp-devel libepoxy-devel mesa-libgbm-devel libdrm-devel vulkan-loader-devel qt6-qtbase-devel edk2-ovmf"
         command -v cargo >/dev/null || cmd+=" cargo"
     else
         no "Install these with your distribution's package manager, then run this again."
