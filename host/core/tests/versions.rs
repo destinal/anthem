@@ -408,13 +408,13 @@ fn a_channel_takes_only_what_its_own_key_signed() {
     assert!(run().1.contains(foreign), "{:?}", run());
     channel::choose(Channel::Experimental).unwrap();
     assert_eq!((release::version().build.as_str(), release::version().home()), ("experimental", w.at.join("work/experimental")));
-    assert!(run().0.contains("Anathema 0.2.0; the signature is good"), "{:?}", run());
+    assert!(run().0.contains("Anathema 0.2.0: signature verified"), "{:?}", run());
     release_of("0.2.0-preview.1", &preview);
-    assert!(run().0.contains("0.2.0-preview.1; the signature is good"), "{:?}", run());
+    assert!(run().0.contains("0.2.0-preview.1: signature verified"), "{:?}", run());
     release_of("0.2.0", &stable);
     assert!(run().1.contains(foreign), "{:?}", run());
     channel::choose(Channel::Stable).unwrap();
-    assert!(run().0.contains("the signature is good"), "{:?}", run());
+    assert!(run().0.contains("signature verified"), "{:?}", run());
     release_of("0.2.0-preview.1", &stable);
     assert!(run().1.contains("is a preview, and the Stable channel doesn't take one"), "{:?}", run());
     // the list of withdrawn releases: none, none that can be checked is nothing set up; one naming the version refuses it
@@ -443,7 +443,10 @@ fn a_channel_takes_only_what_its_own_key_signed() {
     }
     assert_eq!((versions::default().build.as_str(), versions::default().label().as_str()), ("release", "macOS 27.3 (26C62), Anathema 0.1.5"));
     channel::choose(Channel::Experimental).unwrap();
+    assert_eq!(release::from_anathema(), release::FROM_ANATHEMA);
     std::env::remove_var("ANTHEM_PREVIEW_TEST_KEY");
+    // (no preview that can be checked: nothing is said to be downloaded that is built here)
+    assert_eq!(release::from_anathema(), release::BUILT_HERE);
     assert_eq!(versions::default().label(), "macOS 27.3 (26C62), Anathema 0.2.0-preview.1 (Experimental)");
     assert_eq!(versions::list().iter().filter(|v| release::is(&v.build)).count(), 2);
     let d = channel::describe();

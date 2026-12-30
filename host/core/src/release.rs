@@ -43,6 +43,11 @@ pub const FROM_APPLE: &str = "macOS is always downloaded from Apple to this host
 pub const FROM_ANATHEMA: &str = "Anathema's own components (installer, translator, drivers, graphics) are downloaded from Anathema's release page.";
 pub const BUILT_HERE: &str = "Anathema's own components (engine, translator, drivers, graphics) are built on this host from source. Its companion app, which only a Mac can build, comes from Anathema's release page.";
 
+/// Which of the two is true here.
+pub fn from_anathema() -> &'static str {
+    if parts::building() { BUILT_HERE } else { FROM_ANATHEMA }
+}
+
 pub struct Step {
     pub id: &'static str,
     pub title: &'static str,
@@ -264,7 +269,7 @@ pub fn plan() -> Value {
         // (null: not known before the installer is here)
         "autologin": engine_name().is_some().then(|| engine_has("--autologin") || engine_has("--test-autologin")),
         "helper": engine_name().is_some().then(|| engine_has("--test-vm")), "helper_about": HELPER_ABOUT, "virtual_disk": vdisk::limits(setup::free_gb(&sys()).map(|g| g * vdisk::GIB)), "installer": installer_image(),
-        "from_apple": FROM_APPLE, "from_anathema": if parts::building() { BUILT_HERE } else { FROM_ANATHEMA },
+        "from_apple": FROM_APPLE, "from_anathema": from_anathema(),
         "parts": {"build": parts::building(), "checkout": parts::checkout(), "from": parts::from(),
                   "missing": if parts::building() && !done("parts") { parts::missing() } else { Vec::new() }},
     })
@@ -572,7 +577,7 @@ fn sha256(path: &Path) -> Result<String> {
 
 fn get(say: Say) -> Result<()> {
     let line = |t: String| say(&json!({"kind": "line", "id": "get", "text": t}));
-    line(FROM_ANATHEMA.into());
+    line(from_anathema().into());
     let from = channel::now().source();
     // (first of all: without a key a channel fetches nothing)
     let key = from.key().context("there is no key to check this channel's releases with")?;
@@ -589,7 +594,7 @@ fn get(say: Say) -> Result<()> {
     let (version, digest) = verified(&small(&format!("{base}/SHA256SUMS"))?, &small(&format!("{base}/SHA256SUMS.sig"))?, &key, &name)?;
     ensure!(from.order(&version).is_some(), "Anathema {version} is a preview, and the {} channel doesn't take one", from.name());
     ensure!(!base.starts_with(from.downloads()) || base.ends_with(&format!("/installer-v{version}")), "the release is of another version than its name says");
-    line(format!("Anathema {version}; the signature is good"));
+    line(format!("Anathema {version}: signature verified"));
     revoked::check(&version)?;
     if channel::now().self_built() {
         line("Of this release only the companion app and the licence texts are used; the rest is built here".into());

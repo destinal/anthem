@@ -132,7 +132,7 @@ pub fn choose(build: bool, checkout: Option<&Path>, sdk: Option<&Path>) -> Resul
     let whole = |p: &Path| std::fs::canonicalize(p).with_context(|| format!("there is no folder {}", p.display()));
     let checkout = checkout.map(whole).transpose()?;
     if let Some(c) = &checkout {
-        ensure!(c.join(SCRIPT).is_file(), "{} is not a copy of Anathema's source text that its parts can be built from (it has no tools/release/parts.sh)", c.display());
+        ensure!(c.join(SCRIPT).is_file(), "{} is not a copy of Anathema's source code that its parts can be built from (it has no tools/release/parts.sh)", c.display());
         git(c, &["rev-parse", "HEAD"])?;
     }
     let sdk = sdk.map(whole).transpose()?;
@@ -247,7 +247,7 @@ fn has_script(repository: &str, commit: Option<&str>) -> Result<bool> {
         let mut c = Command::new("timeout");
         c.args(["20", "git", "-C"]).arg(&look).args(["fetch", "--quiet", "--depth", "1", "--filter=blob:none", repository, commit.unwrap_or("HEAD")]);
         let o = c.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").output().context("starting git")?;
-        ensure!(o.status.success(), "Anathema's source text can't be reached: is this host connected to the internet? {}", String::from_utf8_lossy(&o.stderr).trim());
+        ensure!(o.status.success(), "Anathema's source code can't be reached: is this host connected to the internet? {}", String::from_utf8_lossy(&o.stderr).trim());
         Ok(git(&look, &["ls-tree", "--name-only", "FETCH_HEAD", SCRIPT])? == SCRIPT)
     })();
     let _ = std::fs::remove_dir_all(&look);
@@ -354,7 +354,7 @@ impl Build<'_> {
         if copied.exists() {
             std::fs::remove_file(&copied)?;
         }
-        self.line(&format!("Copying Anathema's source text {} from {from}", &commit[..9]));
+        self.line(&format!("Copying Anathema's source code {} from {from}", &commit[..9]));
         // (no hard links: the copy shares no file with the checkout)
         self.run(Command::new("git").args(["clone", "--no-hardlinks", "--no-checkout", &from]).arg(&self.src))?;
         if named.is_none() {
