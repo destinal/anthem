@@ -141,7 +141,7 @@ pub fn detach_pci(m: &mut Machine, address: &str) -> Result<Value> {
     let keep: Vec<Value> = list.iter().filter(|e| !gone.contains(&e["address"])).cloned().collect();
     m.meta["pci"] = json!(keep);
     m.save()?;
-    let note = m.running().then_some("The running guest keeps it until the machine is powered off.");
+    let note = m.running().then_some("The running guest keeps it until the VM is powered off.");
     Ok(json!({"ok": true, "detached": gone, "note": note}))
 }
 
@@ -301,7 +301,7 @@ pub fn attach_usb(host: &Host, m: &mut Machine, options: &Value) -> Result<Value
     let any_port = options["any_port"] == true;
     let running = m.running();
     if !running && !at_power_on {
-        bail!("the machine is powered off: a USB device is attached to a running machine, or connected at power-on");
+        bail!("the VM is powered off: a USB device is attached to a running VM, or connected at power-on");
     }
     let accept = accepted(options);
     let entry = json!({"port": if any_port { Value::Null } else { json!(u.port) }, "vendor": u.vendor, "product": u.product,
@@ -615,7 +615,7 @@ mod linux {
     }
 
     pub(super) fn connect_now(m: &Machine, key: &str, u: &Usb) -> Result<()> {
-        let Some(e @ Endpoint::Unix(_)) = m.endpoints().find("qmp") else { bail!("the machine is powered off") };
+        let Some(e @ Endpoint::Unix(_)) = m.endpoints().find("qmp") else { bail!("the VM is powered off") };
         let file = match open_node(u) {
             Ok(f) => f,
             Err(_) => {

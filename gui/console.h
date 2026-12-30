@@ -111,6 +111,7 @@ public:
             auto *b = new QPushButton(label);
             b->setProperty("shell", "chip");
             b->setCheckable(true);
+            b->setFocusPolicy(Qt::TabFocus);     // (a click leaves the keyboard where it is: with the guest)
             b->setCursor(Qt::PointingHandCursor);
             connect(b, &QPushButton::clicked, this, [this, key = key] {
                 setLayout(shown, shownName);        // (what is pressed is the window's to say)

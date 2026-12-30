@@ -79,6 +79,7 @@ inline Look look()
 
 // The style sheet of this frame's own buttons, fields and boxes. Every rule names a property
 // or an object name of ours, so the pages inside the tabs keep the theme's look.
+// The keyboard's focus is the text's colour round a button, never {mark}: that is what is chosen.
 inline QString sheet(const Look &l)
 {
     // {name}: a colour; {n}: a measure of the design
@@ -90,26 +91,27 @@ QPushButton[shell="main"]:focus, QPushButton[shell="hero"]:focus { border-color:
 QPushButton[shell="main"]:disabled, QPushButton[shell="hero"]:disabled { background: {line}; border-color: {line}; color: {softer}; }
 QPushButton[shell="plain"], QToolButton[shell="plain"] { background: {button}; color: {text}; border: 1px solid {buttonLine}; border-radius: 6px; padding: 0 {16}px; min-height: {40}px; font-weight: 500; }
 QPushButton[shell="plain"]:hover, QToolButton[shell="plain"]:hover { background: {buttonOver}; }
-QPushButton[shell="plain"]:focus, QToolButton[shell="plain"]:focus { border-color: {mark}; }
 QPushButton[shell="plain"]:checked, QToolButton[shell="plain"]:checked { background: {picked}; border-color: {accent}; }
+QPushButton[shell="plain"]:focus, QToolButton[shell="plain"]:focus { border-color: {text}; }
 QPushButton[shell="plain"]:disabled, QToolButton[shell="plain"]:disabled { color: {softer}; border-color: {line}; background: transparent; }
 QToolButton[shell="plain"]::menu-indicator, QPushButton[shell="plain"]::menu-indicator { image: none; width: 0; }
 QPushButton[shell="ghost"], QToolButton[shell="ghost"] { background: transparent; color: {text}; border: 1px solid transparent; border-radius: 6px; padding: 0 {16}px; min-height: {40}px; font-weight: 500; text-align: left; }
 QPushButton[shell="ghost"]:hover, QToolButton[shell="ghost"]:hover { background: {buttonOver}; }
-QPushButton[shell="ghost"]:focus, QToolButton[shell="ghost"]:focus { border-color: {mark}; }
 QPushButton[shell="ghost"]:checked, QToolButton[shell="ghost"]:checked { background: {picked}; border-color: {accent}; }
+QPushButton[shell="ghost"]:focus, QToolButton[shell="ghost"]:focus { border-color: {text}; }
 QPushButton[shell="ghost"]:disabled, QToolButton[shell="ghost"]:disabled { color: {softer}; }
 QToolButton[shell="ghost"]::menu-indicator { image: none; width: 0; }
 QPushButton[shell="chip"] { background: transparent; color: {text}; border: 1px solid {buttonLine}; border-radius: {17}px; padding: 0 {13}px; min-height: {32}px; font-weight: 500; }
-QPushButton[shell="chip"]:hover, QPushButton[shell="chip"]:focus { border-color: {mark}; }
+QPushButton[shell="chip"]:hover { border-color: {mark}; }
 QPushButton[shell="chip"]:checked { background: {picked}; border-color: {mark}; }
+QPushButton[shell="chip"]:focus { border-color: {text}; }
 QPushButton[shell="chip"]:disabled { color: {softer}; border-color: {line}; }
 QPushButton[shell="bar"] { background: transparent; color: {text}; border: 1px solid transparent; border-radius: 6px; padding: 0 {10}px; min-height: {30}px; font-weight: 500; }
 QPushButton[shell="bar"]:hover { background: {buttonOver}; }
-QPushButton[shell="bar"]:focus { border-color: {mark}; }
+QPushButton[shell="bar"]:focus { border-color: {text}; }
 QPushButton[shell="small"] { background: {button}; color: {link}; border: 1px solid {line}; border-radius: 6px; padding: 0 {10}px; min-height: {28}px; }
 QPushButton[shell="small"]:hover { background: {buttonOver}; }
-QPushButton[shell="small"]:focus { border-color: {mark}; }
+QPushButton[shell="small"]:focus { border-color: {text}; }
 QPushButton[shell="link"] { background: transparent; color: {link}; border: 0; padding: 4px 0; text-align: left; font-weight: 500; }
 QPushButton[shell="link"]:hover, QPushButton[shell="link"]:focus { text-decoration: underline; }
 QPushButton[shell="notelink"] { background: transparent; color: {noteTitle}; border: 0; padding: 6px 0; font-weight: 500; }

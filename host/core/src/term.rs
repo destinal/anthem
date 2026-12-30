@@ -833,7 +833,7 @@ impl Session {
                         if me.on_request {
                             me.want.store(false, Ordering::SeqCst);
                         }
-                        me.set_state(STATE_OFF, if me.on_request { "nothing to attach to: the machine is off" } else { "" });
+                        me.set_state(STATE_OFF, if me.on_request { "nothing to attach to: the VM is powered off" } else { "" });
                         me.show_log(&log, &mut shown);
                         me.nap(400);
                     }

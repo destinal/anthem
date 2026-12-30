@@ -240,7 +240,7 @@ pub fn grow(m: &Machine, bytes: u64) -> Result<String> {
     match m.state().as_str() {
         "off" => {}
         "suspended" => bail!("\"{}\" is suspended: resume it and shut the guest down first. The saved state belongs to a disk of the old size", m.name()),
-        _ => bail!("\"{}\" is running: shut the guest down first. The virtual disk is resized while the machine is powered off", m.name()),
+        _ => bail!("\"{}\" is running: shut the guest down first. The virtual disk is resized while the VM is powered off", m.name()),
     }
     ensure!(m.meta["disk"]["from"] != "link", "this machine uses a linked disk image, which other machines may use too: Anthem does not resize it");
     let disk = m.disk();

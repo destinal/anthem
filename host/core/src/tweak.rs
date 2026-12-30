@@ -291,7 +291,7 @@ pub fn show(m: &Machine) -> Result<Value> {
         v["writable_copy"] = m.meta["stick_writable"].clone();
     }
     v["autologin"] = if !m.running() {
-        json!({"error": "the machine is off: autologin is asked of the guest"})
+        json!({"error": "the VM is powered off: autologin is asked of the guest"})
     } else {
         match guest(m).and_then(|c| autologin_state(&c)) {
             Ok((user, kc, _)) => json!({"on": user.is_some() && kc, "user": user, "kcpassword": kc}),

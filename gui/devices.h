@@ -43,6 +43,14 @@ public:
         list = new QVBoxLayout;
         list->setSpacing(0);
         v->addLayout(list);
+        more = new QPushButton;
+        more->setProperty("shell", "link");
+        more->hide();
+        connect(more, &QPushButton::clicked, this, [this] {
+            showAll = !showAll;
+            draw(shownNow);
+        });
+        v->addWidget(more, 0, Qt::AlignLeft);
         note = words(tr("Reading the host's devices"), l.soft);
         note->setContentsMargins(0, l.px(13), 0, l.px(13));
         v->addWidget(note);
@@ -78,10 +86,15 @@ private:
         const bool usb = kind == Usb;
         async(this, [i, usb] { return take(usb ? anthem_host_usb_json(i.constData()) : anthem_host_pci_json(i.constData())); }, [this](const QJsonObject &r) {
             if (r["ok"].toBool(true))
-                kind == Usb ? drawUsb(r) : drawPci(r);
+                draw(r);
             else
                 note->setText(r["error"].toString());
         });
+    }
+    void draw(const QJsonObject &r)
+    {
+        shownNow = r;
+        kind == Usb ? drawUsb(r) : drawPci(r);
     }
     // something done to a device: the answer, then the list as it is now
     void go(const QByteArray &options, const std::function<char *(const QByteArray &id, const QByteArray &options)> &call, const QString &name, bool asks)
@@ -214,6 +227,29 @@ private:
         finish(count, attached, tr("No USB devices on this host."));
     }
 
+    // Where a PCI device stands in the list: GPUs, network, USB, storage, audio. "Rest": other kinds (the
+    // chipset's own), and what the host is using itself, by the library's judgement of it.
+    enum { Rest = 6 };
+    static int rank(const QJsonObject &d)
+    {
+        for (const auto &x : d["refused"].toArray()) {
+            const QString code = x.toObject()["code"].toString();
+            if (code != "iommu-off" && code != "no-group")      // (says nothing about this device)
+                return Rest;
+        }
+        for (const auto &x : d["warnings"].toArray())
+            if (QStringList{"default-route", "network", "input"}.contains(x.toObject()["code"].toString()))
+                return Rest;
+        const int c = d["class_code"].toString().toInt(nullptr, 16);
+        switch (c >> 16) {
+        case 0x03: return 1;
+        case 0x02: case 0x0d: return 2;     // (0d: wireless controllers)
+        case 0x0c: return (c >> 8) == 0x0c03 ? 3 : int(Rest);
+        case 0x01: return 4;
+        case 0x04: return 5;
+        }
+        return Rest;
+    }
     void drawPci(const QJsonObject &r)
     {
         empty();
@@ -236,8 +272,10 @@ private:
             QStringList with;
             for (const auto &a : d["group_with"].toArray())
                 with << a.toString();
-            if (!with.isEmpty() && !refused)
-                remark << tr("Attached together with %1 (same IOMMU group)").arg(with.join(QStringLiteral(", ")));
+            if (!with.isEmpty() && (has || !refused))
+                remark << (has ? tr("Attached together with %1 (same IOMMU group)") : tr("Will attach together with %1 (same IOMMU group)")).arg(with.join(QStringLiteral(", ")));
+            if (!has && !refused && !d["warnings"].toArray().isEmpty())     // (asked about at Attach, too)
+                remark << texts(d["warnings"].toArray());
             row(name, where.join(QStringLiteral(", ")), remark.join('\n'), false, has ? tr("Detach") : tr("Attach"), has || !refused, [=] {
                 if (has)
                     return detach(address, name);
@@ -246,14 +284,21 @@ private:
             count++;
             attached += has;
         };
-        // (what this VM has, then what it can have, then the rest)
+        // (what this VM has, then what is worth attaching, by kind; the rest only when asked for)
         const QJsonArray devices = r["devices"].toArray();
-        for (int pass = 0; pass < 3; pass++)
+        int rest = 0;
+        for (int pass = 0; pass <= Rest; pass++)
             for (const auto &x : devices) {
                 const QJsonObject d = x.toObject();
-                if ((d["attached"].toBool() ? 0 : d["refused"].toArray().isEmpty() ? 1 : 2) == pass)
+                if ((d["attached"].toBool() ? 0 : rank(d)) != pass)
+                    continue;
+                if (pass < Rest || showAll)
                     show(d);
+                rest += pass == Rest;
             }
+        more->setText(showAll ? tr("Show fewer devices") : tr("Show all devices (%1 more)").arg(rest));
+        more->setEnabled(true);
+        more->setVisible(rest > 0);
         for (const auto &x : r["missing"].toArray()) {
             const QJsonObject d = x.toObject();
             const QString name = d["name"].toString(), address = d["address"].toString();
@@ -261,8 +306,11 @@ private:
             count++;
             attached++;
         }
-        finish(count, attached, tr("No PCI devices on this host."));
-        QStringList n{r["iommu"].toObject()["text"].toString()};
+        finish(count, attached, rest ? QString() : tr("No PCI devices on this host."));
+        QStringList n;
+        if (!count && rest)
+            n << tr("No PCI device is free for passthrough: all are in use by the host.");
+        n << QStringList{r["iommu"].toObject()["text"].toString()};
         if (attached)
             n << tr("With a PCI device attached, all guest RAM is locked on the host, the VM cannot be suspended, and each power-on asks for the administrator's password.") << r["memory"].toObject()["text"].toString();
         n.removeAll(QString());
@@ -281,7 +329,9 @@ private:
 
     Kind kind;
     QString id;
-    bool running, busy = false;
+    bool running, busy = false, showAll = false;
+    QJsonObject shownNow;
+    QPushButton *more;
     QVBoxLayout *v, *list;
     QLabel *said, *sum, *note;
 };

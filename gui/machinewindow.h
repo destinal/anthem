@@ -281,7 +281,7 @@ public:
             }
         } else if (!s.isEmpty()) {
             const QString last = shell::whenShort(s["started"].toDouble());
-            now << QStringList{tr("Last started"), last.isEmpty() ? tr("never") : last};
+            now << QStringList{tr("Last power-on"), last.isEmpty() ? tr("Never") : last};
         }
         note->setText(hasAdb ? tr("adb has no authentication (127.0.0.1 only).") : QString());
         note->setVisible(hasAdb);
@@ -842,10 +842,8 @@ private:
             under << "console";
         } else if (name == "network") {
             right << "network";
-            under << "adb";
         } else if (name == "graphics") {
             right << "graphics";
-            under << "adb";
         } else if (name == "developer") {
             right << "machine" << "network" << "debug" << "graphics" << (isLaptop ? QStringList{"laptop"} : QStringList());
             under << "console" << "adb" << "files" << "logs";
