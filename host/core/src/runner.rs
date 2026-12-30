@@ -13,6 +13,8 @@
 //!   client on the machine's adb port (`adblink`); how that line is, is in `run/adb-link.json`.
 
 use crate::machine::Machine;
+#[cfg(target_os = "linux")]
+use crate::passthrough::Held;
 use crate::qmp::{Endpoints, Qmp};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -194,6 +196,9 @@ fn panic_line(log: &Path, from: &mut u64) -> Option<String> {
 
 /// Starts the machine's QEMU and waits until it ends (the machine is switched off).
 pub fn run(m: &Machine) -> Result<()> {
+    // (first: before any thread or program could take the open files along)
+    #[cfg(target_os = "linux")]
+    let mut held = Held::received();
     catch_signals();
     tied();
     if m.running() {
@@ -213,9 +218,18 @@ pub fn run(m: &Machine) -> Result<()> {
     let mine = std::process::id().to_string();
     std::fs::write(owner_file(&m.dir), &mine)?;
     let mut children: Vec<Child> = Vec::new();
+    // started by hand (`anthem run`): the host's devices are taken here
+    #[cfg(target_os = "linux")]
+    let result = (if held.is_none() && !crate::suspend::is_suspended(m) { take_devices(m).map(|h| held = h) } else { Ok(()) })
+        .and_then(|()| run_once(m, &run, &mut children, &mut held));
+    #[cfg(not(target_os = "linux"))]
     let result = run_once(m, &run, &mut children);
     for c in children.iter_mut().rev() {
         end(c, Duration::from_secs(3));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(h) = held {
+        h.give_back();
     }
     tidy(&m.dir, &run, &mine);
     let _ = std::fs::remove_dir_all(m.dir.join(TMP_DIR));
@@ -224,7 +238,23 @@ pub fn run(m: &Machine) -> Result<()> {
     result
 }
 
-fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
+/// The host's devices of a machine whose run was started by hand, not by `Machine::start`.
+#[cfg(target_os = "linux")]
+fn take_devices(m: &Machine) -> Result<Option<Held>> {
+    let mut m = Machine::open(&m.id)?;
+    let plan = crate::qemu::plan(&m, &mut Endpoints::new(&m.run_dir()))?;
+    let mut notes = Vec::new();
+    let held = m.take_devices(crate::suspend::memory(&plan.args).unwrap_or(0), &mut notes)?;
+    notes.iter().for_each(|n| println!("{n}"));
+    Ok(held)
+}
+
+fn run_once(
+    m: &Machine,
+    run: &Path,
+    children: &mut Vec<Child>,
+    #[cfg(target_os = "linux")] held: &mut Option<Held>,
+) -> Result<()> {
     let mut ends = Endpoints::new(run);
     // a suspended machine: the command line it was suspended with, waiting for its state (suspend.rs)
     let saved = crate::suspend::saved(m);
@@ -275,8 +305,16 @@ fn run_once(m: &Machine, run: &Path, children: &mut Vec<Child>) -> Result<()> {
     // its priority on this computer, whatever this run's is (priority.rs)
     let nice = crate::priority::wanted(m.settings());
     crate::priority::at_start(&mut c, nice);
+    #[cfg(target_os = "linux")]
+    if let Some(h) = held.as_mut() {
+        h.raise_limit()?;
+    }
     let mut qemu = c.spawn().with_context(|| format!("starting {}", plan.program.display()))?;
     let started = crate::machine::now();
+    #[cfg(target_os = "linux")]
+    if let Some(h) = held.as_mut() {
+        h.attach_at_power_on(m);
+    }
     if let Some(s) = &saved {
         // its state read back before anything else talks to it; the saved files are kept when that fails
         let resumed = (|| -> Result<()> {

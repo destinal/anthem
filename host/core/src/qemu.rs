@@ -568,6 +568,11 @@ fn arguments(
     // ---- a laptop's battery, lid, touchpad ..., as they were left
     a.extend(laptop::arguments(s, &laptop::kept(m)));
 
+    let devices = crate::passthrough::arguments(&m.meta);
+    if devices.iter().any(|d| d.starts_with("vfio-pci")) && !device_help(program).contains("\"vfio-pci\"") {
+        bail!("this QEMU ({}) was built without PCI passthrough (vfio-pci)", program.display());
+    }
+    a.extend(devices);
     a.extend(split_words(&text("qemu_args"))?);
     Ok((a, virtiofsd, vnc))
 }
