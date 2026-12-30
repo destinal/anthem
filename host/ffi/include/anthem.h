@@ -38,6 +38,7 @@ char *anthem_qmp_json(const char *id, const char *command, const char *args_json
 
 /* this computer, the engine, set-up (a job of its own, followed by its events) */
 char *anthem_doctor_json(void);
+char *anthem_resources_json(const char *wanted_json); /* vCPUs, RAM and virtual disk size of a new machine here: min, max, default, warn_above; "warnings" for wanted {"cpus", "memory", "disk_size"}; NULL or "": for the defaults */
 char *anthem_versions_json(void);
 char *anthem_setup_plan_json(void);
 char *anthem_setup_release_json(const char *account_json); /* starts it, with the account of the new system; NULL or "": only the installer is fetched */

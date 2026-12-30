@@ -9,7 +9,7 @@ mod wait;
 
 use anthem_core::machine::{Create, DiskFrom, Machine};
 use anthem_core::versions::{self, Version};
-use anthem_core::{paths, qemu, runner, settings, term, vdisk};
+use anthem_core::{paths, qemu, resources, runner, settings, term, vdisk};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -52,6 +52,9 @@ usage: anthem <command>
                                      where the file system has them); link - IMAGE itself, in its place, written to.
                                      kind: what the image starts into, for the list. KEY=VALUE: settings, as for set.
                                      disk_size=200G (or 1T): a virtual disk larger than the image, dynamically allocated
+  resources [cpus=8] [memory=16G] [disk_size=200G]
+                                     vCPUs, RAM and virtual disk size of a new machine on this host: minimum, maximum,
+                                     default, and the warnings for the values given
   disk ID [size=200G]                the machine's virtual disk: its size and what is allocated on the host. size=:
                                      increases it while the machine is powered off (it can't be reduced). The guest
                                      extends its APFS container at the next start, over adb; without adb the command to
@@ -393,7 +396,14 @@ fn main() {
                 if let Some(note) = m.set_settings(&pairs(&args[2..])?)? {
                     println!("{note}");
                 }
+                if args[2..].iter().any(|a| a.starts_with("cpus=") || a.starts_with("memory=")) {
+                    for w in resources::Host::here().warnings(m.settings()) {
+                        eprintln!("Warning: {w}.");
+                    }
+                }
             }
+            // cpus= memory= disk_size=
+            "resources" => show(&resources::offer(&pairs(&args[1..])?)?),
             "disk" => {
                 let m = machine(&args)?;
                 match args.get(2).map(|a| a.strip_prefix("size=").unwrap_or(a)) {

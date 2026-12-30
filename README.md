@@ -108,11 +108,13 @@ From nothing (85 GB free; 30 to 45 minutes on a PC with 20 threads, and Apple's 
     anthem create "Desktop" system=desktop
     anthem start desktop
 
-A new machine has a dynamically allocated virtual disk of 128 GB. Its size can be chosen, and increased while the machine is
-powered off:
+A new machine gets its vCPUs and RAM from the host (one vCPU per physical core, up to 8; half of the RAM, 4 to 16 GB) and a
+dynamically allocated virtual disk of 128 GB. All three can be chosen, and changed while the machine is powered off:
 
+    anthem resources                         # ranges, defaults and warnings for this host
     anthem setup run disk_size=256G          # the virtual disk size of the machines made from this set-up
-    anthem create "Big" system=desktop disk_size=512G
+    anthem create "Big" system=desktop cpus=6 memory=12G disk_size=512G
+    anthem set big cpus=8 memory=16G
     anthem disk big size=1T                  # larger only; the guest extends its APFS container at the next start
 
 Without the helper (below) macOS does not extend its container by itself: `anthem disk big` then prints the one command to run

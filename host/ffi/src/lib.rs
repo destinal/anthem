@@ -721,6 +721,22 @@ pub unsafe extern "C" fn anthem_setup_release_json(account_json: *const c_char) 
     })
 }
 
+/// What a new machine on this host can have: {"vcpus": {"min", "max", "default", "warn_above"}, "ram_gb": the same,
+/// "virtual_disk": {"min_gb", "default_gb", "max_gb", "free_gb", ..}, "host", "warnings": [sentences about `wanted`]}.
+/// wanted_json: {"cpus": 8, "memory": "16G", "disk_size": "200G"}, each may be left out; NULL or "": the defaults.
+///
+/// # Safety
+///
+/// The argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_resources_json(wanted_json: *const c_char) -> *mut c_char {
+    let wanted = text(wanted_json);
+    guarded(move || {
+        let wanted: Value = if wanted.is_empty() { json!({}) } else { serde_json::from_str(&wanted)? };
+        anthem_core::resources::offer(&wanted)
+    })
+}
+
 /// A machine's virtual disk: {"file", "size_gb", "size", "allocated", "guest_pending", "in_guest": what the user has to run in a guest
 /// without Anthem's helper}. size: NULL or "" only asks; "200G" increases it (the machine powered off; it is never reduced), and
 /// "note" says what happens next.

@@ -330,6 +330,12 @@ fn a_virtual_disk_grows_and_never_shrinks() {
     };
     assert_eq!(vdisk::virtual_size(&m.disk()), Some(64 * GIB));
     assert!(!vdisk::pending(&m) && vdisk::status(&m)["guest_pending"] == false);
+    // a new machine's vCPUs and RAM are this host's and written down; the caller's own go over them, also the old 4 and 6 GB
+    for (k, v) in anthem_core::resources::Host::here().defaults() {
+        assert_eq!(m.settings()[k], v);
+    }
+    let own = Machine::create(&Create { name: "Own".into(), disk: base.clone(), stick: PathBuf::new(), disk_from: DiskFrom::Overlay, kind: String::new(), disk_size: None, settings: json!({"cpus": 4, "memory": "6G"}) }, &|_| {}).unwrap();
+    assert_eq!((settings::text(own.settings(), "cpus"), settings::text(own.settings(), "memory")), ("4".into(), "6G".into()));
     // smaller than the image: refused, and no half-made machine stays
     let why = make("Small", Some(32 * GIB), DiskFrom::Overlay).err().unwrap().to_string();
     assert!(why.contains("can't be smaller"), "{why}");

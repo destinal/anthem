@@ -399,18 +399,25 @@ impl Machine {
         if !own_boot && !c.stick.is_file() {
             bail!("there is no stick image {}", c.stick.display());
         }
-        let mut checked = serde_json::Map::new();
+        // (written down, so that the machine keeps them whatever a later Anthem or another host would give a new one)
+        let host = crate::resources::Host::here();
+        let mut checked: serde_json::Map<String, Value> = host.defaults().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         let mut system = Value::Null;
         // (what a system of the released installer has drivers for; the caller's own settings go over it)
         if installer.is_some() || crate::release::disk().is_some_and(|d| std::fs::canonicalize(d).ok() == std::fs::canonicalize(&c.disk).ok()) {
             system = crate::release::machine_system(installer.is_some());
-            checked = system["defaults"].as_object().cloned().unwrap_or_default();
+            checked.extend(system["defaults"].as_object().cloned().unwrap_or_default());
         }
         for (k, v) in c.settings.as_object().into_iter().flatten() {
             if let Some(v) = settings::check(k, v)? {
                 can_have(&system, k, &v)?;
                 checked.insert(k.clone(), v);
+            } else if system["defaults"][k.as_str()].is_null() {
+                checked.remove(k); // (the catalogue's own value was asked for, not this host's)
             }
+        }
+        for w in host.warnings(&Value::Object(checked.clone())) {
+            say(&format!("Warning: {w}."));
         }
         let img = qemu_img()?;
         let format = if installer.is_some() { String::new() } else { image_format(&img, &c.disk)? };

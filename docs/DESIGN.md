@@ -111,6 +111,28 @@ time, and the running system extended its container from 85.9 to 321.6 GB (disku
 
 The lowest size is 64 GB: the set-up system has 26.6 GB on its disk, and what is left has to hold swap, an account's files and apps.
 
+### vCPUs and RAM of a new machine
+
+host/core/src/resources.rs, from the host's physical cores and RAM:
+
+| | New machine | Warning above |
+|---|---|---|
+| vCPUs | one per physical core, an even number, 2 to 8 | the physical cores; the CPU threads |
+| RAM | half of the host's, an even number, 4 to 16 GB | three quarters of the host's RAM (4 GB stay for the host at least) |
+
+| Host | vCPUs | RAM |
+|---|---|---|
+| 4 cores, 8 GB | 4 | 4 GB |
+| 6 cores, 16 GB | 6 | 8 GB |
+| 8 cores, 32 GB | 8 | 16 GB |
+| 16 cores, 64 GB | 8 | 16 GB |
+
+Physical cores and not CPU threads: two vCPUs on one core share it, and the host's desktop needs time too. 16 GB at most: the
+guest's file cache fills any RAM it has, and the host does not get it back while the machine runs. Whoever wants more sets
+`cpus=` and `memory=`: nothing is refused, `anthem create`, `set` and `resources` say what is too much. The values are written into
+the machine's `machine.json` when it is created, so existing machines keep theirs, also on another host. `anthem resources` and
+`anthem_resources_json` give the ranges, defaults and warnings to a user interface.
+
 ## What comes from where
 
 - From scribbler (GPL-2.0-or-later, same author): the framework named in the README, and later its terminal, adb

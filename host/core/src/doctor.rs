@@ -190,18 +190,18 @@ pub fn judge(f: &Facts) -> Vec<Check> {
             "Processor threads",
             Level::Warn,
             format!("{} threads", f.threads),
-            "A machine has 4 processors unless set otherwise; with fewer threads than that here it is slow (set cpus=).",
+            "A machine is slow with fewer than 4 vCPUs.",
         ));
     }
     out.push(if f.memory >= 12 * GIB {
-        Check::new("memory", "Memory", Level::Ok, gib(f.memory), "A machine takes 6 GB unless set otherwise.")
+        Check::new("memory", "Memory", Level::Ok, gib(f.memory), "A new machine gets half of it, 4 to 16 GB, unless set otherwise.")
     } else if f.memory >= 8 * GIB {
         Check::new(
             "memory",
             "Memory",
             Level::Warn,
             gib(f.memory),
-            "A machine takes 6 GB unless set otherwise: little is left for this computer while one runs.",
+            "A new machine gets half of it, 4 GB at least: little is left for the host while one runs.",
         )
     } else {
         Check::new(
@@ -386,7 +386,11 @@ fn cpuinfo(key: &str) -> Option<String> {
     text.lines().find(|l| l.starts_with(key)).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string())
 }
 
-fn memory() -> u64 {
+pub(crate) fn threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0)
+}
+
+pub(crate) fn memory() -> u64 {
     std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|t| t.lines().find(|l| l.starts_with("MemTotal:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()))
@@ -424,7 +428,7 @@ pub fn gather() -> Facts {
     Facts {
         cpu: cpuinfo("model name").unwrap_or_else(|| "unknown processor".into()),
         flags: cpuinfo("flags").map(|f| f.split_whitespace().map(str::to_string).collect()).unwrap_or_default(),
-        threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+        threads: threads(),
         memory: memory(),
         disk_free: disk_free(&work),
         work,
