@@ -708,7 +708,7 @@ private:
         QString w = system()["about"].toString();
         const bool warning = !w.isEmpty();
         if (chosen() == "install")
-            w = tr("Apple's software license agreement comes next. Nothing is downloaded until you accept it.");
+            w = tr("A host check and Apple's software license agreement come next. Nothing is downloaded until you accept it.");
         else if (chosen() == "installer")
             w = tr("The VM boots from the installer medium onto a new, empty virtual disk.");
         else if (keeps)

@@ -365,7 +365,7 @@ public:
         toolsMenu->addActions({fitAct, oneAct});
         toolsMenu->addSeparator();
         toolsMenu->addActions({keysAct, shotAct});
-        auto *powerMenu = new QMenu(this);
+        powerMenu = new QMenu(this);
         powerMenu->setToolTipsVisible(true);
         powerMenu->addActions({pauseAct, suspendAct});
         powerMenu->addSeparator();
@@ -515,6 +515,8 @@ public:
             for (QAction *a : {startAct, pauseAct, suspendAct, resetAct, stopAct, shotAct, settingsAct})
                 if (QString(a->text()).remove('&') == arg && a->isEnabled())
                     return a->trigger();
+        } else if (what == "powermenu") {           // open, for a picture of what is greyed out in it
+            powerMenu->popup(mapToGlobal(QPoint(width() - 260, 50)));
         } else if (what == "network" || what == "debug" || what == "graphics") {
             const QHash<QString, console::ToolPane *> which{{"network", networkPane}, {"debug", debugPane}, {"graphics", graphicsPane}};
             which[what]->play(arg.section(' ', 0, 0), arg.section(' ', 1));
@@ -574,9 +576,12 @@ protected:
     // console, if it was attached - is let go, so that anthem console and scripts can have it.)
     void closeEvent(QCloseEvent *e) override
     {
+        // (before full screen is left: the window's own size comes back later; and once: Qt closes a hidden
+        // window again when the program ends, which kept the screen's size as the window's)
+        if (isVisible())
+            keepLayout();
         if (isFullScreen())
             fullScreen(false);
-        keepLayout();
         if (consolePage)
             consolePage->detach();
         e->accept();
@@ -1062,8 +1067,10 @@ private:
     {
         if (on == isFullScreen())
             return;
-        if (on)
+        if (on) {
             wasMaximized = isMaximized();
+            asWindow = saveGeometry();
+        }
         headBar->setVisible(!on);
         statusBar()->setVisible(!on);
         on ? showFullScreen() : wasMaximized ? showMaximized() : showNormal();
@@ -1132,7 +1139,7 @@ private:
         if (!f.open(QIODevice::WriteOnly))
             return;
         f.write(QJsonDocument(QJsonObject{{"layout", layout}, {"base", base}, {"laptop", isLaptop}, {"custom", QString::fromLatin1(custom.toBase64())},
-                                          {"geometry", QString::fromLatin1(saveGeometry().toBase64())}}).toJson());
+                                          {"geometry", QString::fromLatin1((isFullScreen() ? asWindow : saveGeometry()).toBase64())}}).toJson());
         f.commit();
     }
 
@@ -1282,6 +1289,8 @@ private:
     bool focused = false;       // (the keyboard has its first place)
     DisplayChooser *displays;
     QAction *startAct, *pauseAct, *suspendAct, *acpiAct, *resetAct, *stopAct, *shotAct, *fitAct, *oneAct, *keysAct, *fullAct, *settingsAct, *apartAct;
+    QMenu *powerMenu = nullptr;
+    QByteArray asWindow;                            // its size and place before full screen
     shell::OneLine *stateLine;
     QLabel *keysLine;
     QPushButton *leave;                         // full screen: the way out
