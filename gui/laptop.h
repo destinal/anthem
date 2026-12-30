@@ -573,6 +573,8 @@ public:
     std::function<void(bool)> onLid;        // the lid was closed (true) or opened
     std::function<void(int)> onBright;      // the backlight level the guest set, in percent
 
+    void openLid() { link->change({{"lid", "open"}}); }
+
     explicit LaptopPane(const QString &id)
     {
         const shell::Look l = shell::look();
@@ -604,19 +606,19 @@ public:
         worn = words(QString(), l.softer);
         c->addWidget(worn);
         c->addSpacing(2);
-        plugged = option(c, tr("Plugged in"), [this](bool on) { link->change({{"ac", on ? "on" : "off"}}); });
-        fitted = option(c, tr("Battery in the machine"), [this](bool on) { link->change({{"battery", on ? "in" : "out"}}); });
-        outNote = words(tr("macOS goes on showing it in its menu bar."), l.softer);
+        plugged = option(c, tr("AC adapter connected"), [this](bool on) { link->change({{"ac", on ? "on" : "off"}}); });
+        fitted = option(c, tr("Battery present"), [this](bool on) { link->change({{"battery", on ? "in" : "out"}}); });
+        outNote = words(tr("macOS keeps showing it in the menu bar."), l.softer);
         c->addWidget(outNote);
         speed = new QComboBox;
-        speed->setAccessibleName(tr("How fast the charge moves"));
+        speed->setAccessibleName(tr("Simulation speed"));
         for (int n : {1, 10, 60})
-            speed->addItem(n == 1 ? tr("as fast as in real life") : tr("%1 times as fast").arg(n), n);
+            speed->addItem(n == 1 ? tr("1x, real time") : tr("%1x").arg(n), n);
         connect(speed, &QComboBox::activated, this, [this] { link->change({{"speed", speed->currentData().toInt()}}); });
-        moves = option(c, tr("Drains and charges by itself"), [this](bool on) { link->change({{"auto", on ? "on" : "off"}}); }, speed);
+        moves = option(c, tr("Simulate charge and discharge"), [this](bool on) { link->change({{"auto", on ? "on" : "off"}}); }, speed);
 
         // ---- usual situations
-        c = card(tr("In one click"), &quickCard);
+        c = card(tr("Presets"), &quickCard);
         auto *quick = new QGridLayout;
         quick->setSpacing(8);
         c->addLayout(quick);
@@ -625,8 +627,8 @@ public:
             quick->addWidget(b, quick->count() / 2, quick->count() % 2);
             presets << b;
         };
-        preset(tr("5 % left"), [] { return QJsonObject{{"battery", "in"}, {"ac", "off"}, {"charge", 5}}; });
-        preset(tr("Just unplugged"), [] { return QJsonObject{{"battery", "in"}, {"ac", "off"}}; });
+        preset(tr("5 % remaining"), [] { return QJsonObject{{"battery", "in"}, {"ac", "off"}, {"charge", 5}}; });
+        preset(tr("On battery"), [] { return QJsonObject{{"battery", "in"}, {"ac", "off"}}; });
         preset(tr("Lid closed, charging"), [this] {
             QJsonObject w{{"battery", "in"}, {"ac", "on"}, {"lid", "closed"}};
             // (a full battery does not charge)
@@ -634,7 +636,7 @@ public:
                 w["charge"] = 80;
             return w;
         });
-        preset(tr("Full, plugged in"), [] { return QJsonObject{{"battery", "in"}, {"ac", "on"}, {"charge", 100}}; });
+        preset(tr("100 %, on AC"), [] { return QJsonObject{{"battery", "in"}, {"ac", "on"}, {"charge", 100}}; });
 
         // ---- the lid
         c = card(tr("Lid"), &lidCard);
@@ -653,7 +655,7 @@ public:
         lidSide->addStretch(1);
         lidRow->addLayout(lidSide, 1);
         c->addLayout(lidRow);
-        c->addWidget(words(tr("macOS notices, but does not go to sleep for it yet."), l.softer));
+        c->addWidget(words(tr("The guest sees the lid switch; macOS does not sleep on lid close yet."), l.softer));
 
         // ---- the screen
         // (macOS's to set, as on any laptop: shown here, and the picture is dimmed with it)
@@ -671,7 +673,7 @@ public:
         both->addWidget(power = small(tr("Power"), [this] { link->press("power"); }));
         both->addStretch(1);
         c->addLayout(both);
-        c->addWidget(words(tr("Pressed once, as by a finger. macOS does not answer them yet."), l.softer));
+        c->addWidget(words(tr("One press of the ACPI button. macOS does not handle them yet."), l.softer));
         keyRow = new QWidget;
         auto *keys = new QHBoxLayout(keyRow);
         keys->setContentsMargins(0, 0, 0, 0);
@@ -835,7 +837,7 @@ private:
         const QJsonObject s = link->state(), told = s["told"].toObject();
         const bool on = s["running"].toBool();
         set(wrong, link->wrong);
-        set(lead, s.isEmpty() || s["starting"].toBool() ? tr("Waiting for the machine") : on ? QString() : tr("The machine is off: this is what it starts with."));
+        set(lead, s.isEmpty() || s["starting"].toBool() ? tr("Waiting for the VM") : on ? QString() : tr("The VM is powered off: these are the values at power-on."));
 
         const int charge = s["charge"].toInt();
         const bool in = s["battery"] != "out", ac = s["ac"] == "on";
@@ -845,11 +847,11 @@ private:
         // (the time is the guest's own figure, once it is of this state)
         const int minutes = told["minutes"].toInt(-1);
         const bool fits = minutes >= 0 && told["status"] == (charging ? "charging" : "discharging");
-        set(doing, !in ? (ac ? tr("Runs on the power adapter") : tr("Neither a battery nor the adapter"))
-                   : charging ? (fits ? tr("Charging · %1 until full").arg(duration(minutes)) : tr("Charging"))
-                   : use ? (critical ? tr("Almost empty") : low ? tr("Low") : tr("On battery")) + (fits ? tr(" · %1 left").arg(duration(minutes)) : QString())
-                   : charge >= 100 ? tr("Full, plugged in") : tr("Plugged in, not charging"));
-        set(worn, told.isEmpty() || !in ? QString() : tr("%1 charge cycles · holds %2 % of what it did when new").arg(told["cycles"].toInt()).arg(told["full_capacity"].toInt() * 100LL / qMax(1, told["design_capacity"].toInt())));
+        set(doing, !in ? (ac ? tr("On AC, no battery") : tr("No battery, no AC adapter"))
+                   : charging ? (fits ? tr("Charging, %1 until full").arg(duration(minutes)) : tr("Charging"))
+                   : use ? (critical ? tr("Critical") : low ? tr("Low") : tr("On battery")) + (fits ? tr(", %1 remaining").arg(duration(minutes)) : QString())
+                   : charge >= 100 ? tr("Full, on AC") : tr("On AC, not charging"));
+        set(worn, told.isEmpty() || !in ? QString() : tr("%1 cycles, health %2 %").arg(told["cycles"].toInt()).arg(told["full_capacity"].toInt() * 100LL / qMax(1, told["design_capacity"].toInt())));
         plugged->setChecked(ac);
         fitted->setChecked(in);
         outNote->setVisible(!in && on);
@@ -857,7 +859,7 @@ private:
         speed->setVisible(s["auto"] == "on");
         const int n = qMax(1, s["speed"].toInt());
         if (speed->findData(n) < 0)         // (one set on the command line)
-            speed->addItem(tr("%1 times as fast").arg(n), n);
+            speed->addItem(tr("%1x").arg(n), n);
         if (!speed->view()->isVisible())
             speed->setCurrentIndex(speed->findData(n));
 
@@ -865,7 +867,7 @@ private:
         const bool dark = s["brightness"].toInt() == 0 && s["brightness"].isDouble();
         lid->show(!closed, s["brightness"].toInt(80));
         set(lidWord, closed ? tr("Closed") : tr("Open"));
-        lidButton->setText(closed ? tr("Open the lid") : tr("Close the lid"));
+        lidButton->setText(closed ? tr("Open lid") : tr("Close lid"));
         presets[2]->setEnabled(s["lid"].isString());
 
         brightness->show(s["brightness"].toInt());

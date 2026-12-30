@@ -159,22 +159,22 @@ public:
     Manager()
     {
         setWindowTitle(tr("Anthem"));
-        resize(1180, 760);
+        resize(1280, 820);
 
-        newAct = new QAction(themed("list-add", QStyle::SP_FileDialogNewFolder), tr("&New machine…"), this);
+        newAct = new QAction(themed("list-add", QStyle::SP_FileDialogNewFolder), tr("&New virtual machine…"), this);
         newAct->setShortcut(QKeySequence::New);
-        newAct->setToolTip(tr("Create a machine from a system disk and a stick"));
+        newAct->setToolTip(tr("New virtual machine (Ctrl+N)"));
         startAct = new QAction(themed("media-playback-start", QStyle::SP_MediaPlay), tr("&Start"), this);
         startAct->setShortcut(QKeySequence(tr("Ctrl+R")));
-        startAct->setToolTip(tr("Switch the machine on: it keeps running in the background"));
+        startAct->setToolTip(tr("Power on the VM (Ctrl+R)"));
         pauseAct = new QAction(themed("media-playback-pause", QStyle::SP_MediaPause), tr("&Pause"), this);
-        stopAct = new QAction(themed("media-playback-stop", QStyle::SP_MediaStop), tr("S&top…"), this);
-        stopAct->setToolTip(tr("Switch the machine off, as by pulling its plug"));
+        stopAct = new QAction(themed("media-playback-stop", QStyle::SP_MediaStop), tr("P&ower off…"), this);
+        stopAct->setToolTip(tr("Hard power-off: the guest OS is not shut down"));
         suspendAct = new QAction(themed("system-suspend", QStyle::SP_DialogSaveButton), tr("S&uspend"), this);
-        suspendAct->setToolTip(tr("Save the guest's whole state to the machine's folder and end its QEMU: no processor and no memory taken. Resume brings it back where it was"));
-        showAct = new QAction(themed("video-display", QStyle::SP_ComputerIcon), tr("&Open window"), this);
+        suspendAct->setToolTip(tr("Save RAM and device state to disk and end the QEMU process"));
+        showAct = new QAction(themed("video-display", QStyle::SP_ComputerIcon), tr("&Open console"), this);
         showAct->setShortcut(QKeySequence(tr("Ctrl+O")));
-        showAct->setToolTip(tr("The machine's own window, with its screen"));
+        showAct->setToolTip(tr("Open the VM's console window (Ctrl+O)"));
         renameAct = new QAction(tr("Re&name…"), this);
         renameAct->setShortcut(QKeySequence(Qt::Key_F2));
         removeAct = new QAction(themed("edit-delete", QStyle::SP_TrashIcon), tr("&Delete…"), this);
@@ -199,36 +199,35 @@ public:
         statusBar()->hide();
         connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString &m) { statusBar()->setVisible(!m.isEmpty()); });
 
-        auto *file = menuBar()->addMenu(tr("&File"));
-        file->addAction(newAct);
+        // the program's own menu, behind the button at the top of the list
+        auto *own = new QMenu(this);
+        own->addAction(newAct);
         // set-up, step by step (wizard.h): also when there are machines
-        setupAct = file->addAction(tr("&Set up macOS…"));
-        setupAct->setToolTip(tr("From nothing to a system disk"));
+        setupAct = own->addAction(tr("&Set up macOS…"));
+        setupAct->setToolTip(tr("Download macOS and prepare a base image"));
         connect(setupAct, &QAction::triggered, this, [this] { wiz->begin(); });
-        file->addSeparator();
-        auto *prefs = file->addAction(themed("preferences-system", QStyle::SP_FileDialogDetailedView), tr("&Preferences…"));
+        own->addSeparator();
+        auto *prefs = own->addAction(tr("&Preferences…"));
         prefs->setShortcut(QKeySequence::Preferences);
         connect(prefs, &QAction::triggered, this, [this] {
             PreferencesDialog d(this);
             d.exec();
         });
-        file->addSeparator();
-        auto *quit = file->addAction(tr("&Quit"));
+        aboutAct = own->addAction(tr("&About Anthem"));
+        connect(aboutAct, &QAction::triggered, this, [this] { about(); });
+        own->addSeparator();
+        auto *quit = own->addAction(tr("&Quit"));
         quit->setShortcut(QKeySequence::Quit);
         connect(quit, &QAction::triggered, this, &QWidget::close);
-        auto *mm = menuBar()->addMenu(tr("&Machine"));
-        mm->addActions({startAct, pauseAct, suspendAct, stopAct, showAct});
-        mm->addSeparator();
-        mm->addAction(renameAct);
-        mm->addAction(removeAct);
-        auto *help = menuBar()->addMenu(tr("&Help"));
-        aboutAct = help->addAction(tr("&About Anthem"));
-        connect(aboutAct, &QAction::triggered, this, [this] { about(); });
+        // (there is no menu bar: the window has the actions, for their keys)
+        addActions({newAct, prefs, quit, startAct, showAct, renameAct});
 
         auto *split = new QSplitter;
         // the left side: a field to find a machine, New, the machines by name (shell.h)
         side = new shell::MachineSide(newAct);
         list = side->list;
+        side->program->setMenu(own);
+        side->host->setFolder(take(anthem_about_json())["work"].toString());
         auto *find = new QShortcut(QKeySequence::Find, this);
         connect(find, &QShortcut::activated, this, [this] {
             // (in a log: its own field; else the list's)
@@ -255,7 +254,7 @@ public:
         stack = new QStackedWidget;
         stack->addWidget(buildNone());
         // the marked machine: its header with what can be done with it, and the tabs under it
-        header = new shell::MachineHeader(startAct, pauseAct, stopAct, showAct);
+        header = new shell::MachineHeader(startAct, showAct);
         tabs = new QTabWidget;
         shell::styleTabs(tabs);
         auto *machineSide = new QWidget;
@@ -285,27 +284,45 @@ public:
         };
         wiz->onChanged = [this] { followSetup(); };
         stack->addWidget(wiz);
+        maker = new newmachine::Page;
+        maker->names = [this] { return side->names(); };
+        maker->onCancel = [this] {
+            makerUp = false;
+            showSide();
+        };
+        maker->onMade = [this](const QString &id) {
+            makerUp = false;
+            wanted = id;
+            refreshList();
+            showSide();
+        };
+        maker->onInstall = [this](const QJsonObject &machine) {
+            makerUp = false;
+            wiz->install(machine);
+        };
+        wiz->onFirstMade = [](const QString &id, const QString &layout) { newmachine::keepLayout(take(anthem_status_json(id.toUtf8().constData()))["folder"].toString(), layout); };
+        stack->addWidget(maker);
         // ... and how far it is, under the list, while another page is in front
         setupLine = new wizard::Brief;
         setupLine->clicked = [this] { wiz->showBuild(); };
         setupLine->hide();
         side->foot->addWidget(setupLine);
+        stack->setAutoFillBackground(true);       // (else a line of the style's shows at the top of the window)
         split->addWidget(stack);
         split->setStretchFactor(1, 1);
         split->setHandleWidth(1);
         split->setChildrenCollapsible(false);
-        split->setSizes({270, 910});
+        split->setSizes({shell::look().px(280), 1000});
         setCentralWidget(split);
 
         buildOverview();
-        buildScreen();
-        buildLaptop();
-        buildPanes();
         buildSettings();
         buildLogs();
-        // behind the header's "···": what is not asked for every day
+        // behind the header's "···"
+        header->menu->addActions({pauseAct, suspendAct, stopAct});
+        header->menu->addSeparator();
         header->menu->addAction(renameAct);
-        connect(header->menu->addAction(tr("Open its &folder")), &QAction::triggered, this, [this] {
+        connect(header->menu->addAction(tr("Open VM &folder")), &QAction::triggered, this, [this] {
             if (!status["folder"].toString().isEmpty())
                 QDesktopServices::openUrl(QUrl::fromLocalFile(status["folder"].toString()));
         });
@@ -313,12 +330,15 @@ public:
         header->menu->addAction(removeAct);
 
         connect(list, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *it) {
-            wizardUp = false;       // (a machine marked by hand: set-up steps aside; the File menu and its line bring it back)
+            // (a machine marked by hand: set-up steps aside, its line under the list brings it back; so does the page
+            // for a new machine, but not while one is made)
+            wizardUp = false;
+            makerUp = maker->isMaking();
             select(it ? it->data(shell::IdRole).toString() : QString());
         });
         connect(list, &QListWidget::itemClicked, this, [this] {
-            if (wizardUp) {
-                wizardUp = false;
+            if (wizardUp || (makerUp && !maker->isMaking())) {
+                wizardUp = makerUp = false;
                 showSide();
             }
         });
@@ -366,7 +386,12 @@ public:
     void renameSelected() { renameAct->trigger(); }
     void deleteSelected() { removeAct->trigger(); }
     void playSettings(const QString &what, const QString &arg) { settingsPage->play(what, arg); }
-    void playScreen(const QString &what, const QString &arg) { if (inTab) inTab->view()->play(what, arg); }
+    // the panes and the screen of the marked machine's console window ("term", "files", "laptop", "screen")
+    void playConsole(const QString &what, const QString &arg)
+    {
+        if (MachineWindow *w = openWindow(current))
+            w->play(what, arg);
+    }
     void playLog(const QString &what, const QString &arg)
     {
         if (what == "choose")
@@ -375,45 +400,7 @@ public:
             logView->findField()->setText(arg);
     }
     void playAbout() { aboutAct->trigger(); }
-    // "term type TEXT" (\r Enter, \e Escape, \cX Ctrl+X), "term size", "term scroll LINES", "term attach" / "term detach"
-    // (the Console tab), "term connect" / "term disconnect" / "term newshell" (the adb tab): the terminal of the tab in front
-    void playTerm(const QString &what, QString arg)
-    {
-        QWidget *w = shell::inner(tabs->currentWidget());
-        TerminalView *t = w == consoleTab && consolePage ? consolePage->terminal
-                          : w == adbTab && adbShells ? static_cast<AdbPage *>(adbShells->currentWidget())->terminal : nullptr;
-        if (what == "attach" && consolePage)
-            consolePage->attach();
-        else if (what == "detach" && consolePage)
-            consolePage->detach();
-        else if (what == "connect" && adbPage)
-            adbPage->connectNow();
-        else if (what == "disconnect" && adbPage)
-            adbPage->disconnect();
-        else if (what == "newshell" && adbPage)
-            addShell();
-        else if (t && what == "type") {
-            arg.replace("\\r", "\r").replace("\\e", QString(QChar(0x1b)));
-            for (qsizetype at = arg.indexOf("\\c"); at >= 0 && at + 2 < arg.size(); at = arg.indexOf("\\c", at + 1))
-                arg.replace(at, 3, QChar(arg[at + 2].unicode() & 0x1f));
-            t->typeWhenConnected(arg);
-        } else if (t && what == "size")
-            t->tellSize();
-        else if (t && what == "scroll")
-            t->scrollBy(arg.toInt());
-    }
-    // "files connect", and files.h's own: "files remote FOLDER", "files select NAME", "files upload" ...
-    void playFiles(const QString &what, const QString &arg)
-    {
-        if (!filesPage)
-            return;
-        what == "connect" ? filesPage->connectAsked() : (void)filesPage->play(what, arg);
-    }
-    void playLaptop(const QString &what, const QString &arg)     // (laptop.h)
-    {
-        if (laptopPane)
-            laptopPane->play(what, arg);
-    }
+    newmachine::Page *newPage() { return maker; }
     void playWizard(const QString &what, const QString &arg) { wiz->play(what, arg); }
     void playNew() { newAct->trigger(); }
     void playPreferences(const QString &file)
@@ -430,7 +417,15 @@ public:
             return nullptr;
         MachineWindow *w = windows.value(id);
         if (!w) {
-            w = new MachineWindow(id, [this] { refreshList(); refreshStatus(); });
+            w = new MachineWindow(id, [this] { refreshList(); refreshStatus(); }, [this, id](const QString &key) {
+                selectId(id);
+                showTab(QStringLiteral("Settings"));
+                if (!key.isEmpty())
+                    settingsPage->play(QStringLiteral("show"), key);
+                show();
+                raise();
+                activateWindow();
+            });
             windows.insert(id, w);
         }
         w->show();
@@ -443,6 +438,8 @@ protected:
     void closeEvent(QCloseEvent *e) override
     {
         QSettings().setValue("manager/geometry", saveGeometry());
+        if (maker->isMaking())      // (the making goes on into this window)
+            return e->ignore();
         if (!settleQuit(QString()))
             return e->ignore();
         for (const QPointer<MachineWindow> &w : std::as_const(windows))
@@ -523,7 +520,7 @@ private:
             wanted.clear();
             side->setMachines(ms, starting ? startingId : QString(), keep);
             listKnown = true;
-            noneText->setText(ms.isEmpty() ? tr("There are no machines yet.") : QString());
+            noneText->setText(ms.isEmpty() ? tr("No virtual machines.") : QString());
             showSide();
             const QString id = side->currentId();
             if (id != current) {
@@ -544,8 +541,7 @@ private:
     {
         current = id;
         showSide();
-        dropScreen();
-        dropPanes();
+        dropPreview();
         status = QJsonObject();
         loaded.clear();
         const QListWidgetItem *it = list->currentItem();
@@ -583,7 +579,7 @@ private:
     void showSide()
     {
         const bool nothing = listKnown && current.isEmpty() && wiz->nothingYet();
-        stack->setCurrentIndex(wizardUp || nothing ? 2 : current.isEmpty() ? 0 : 1);
+        stack->setCurrentIndex(makerUp ? 3 : wizardUp || nothing ? 2 : current.isEmpty() ? 0 : 1);
         followSetup();
     }
 
@@ -592,7 +588,8 @@ private:
     {
         // (the plan became known, or a system ready: the right side may be another)
         const bool nothing = listKnown && current.isEmpty() && wiz->nothingYet();
-        const int want = wizardUp || nothing ? 2 : current.isEmpty() ? 0 : 1;
+        side->setVisible(!makerUp);         // (a new machine has the whole window)
+        const int want = makerUp ? 3 : wizardUp || nothing ? 2 : current.isEmpty() ? 0 : 1;
         if (stack->currentIndex() != want)
             stack->setCurrentIndex(want);
         QString level;
@@ -624,7 +621,7 @@ private:
         noneText->setWordWrap(true);
         v->addWidget(noneText);
         v->addSpacing(10);
-        auto *add = new QPushButton(tr("New machine…"));
+        auto *add = new QPushButton(tr("New virtual machine"));
         add->setProperty("shell", "main");
         add->setCursor(Qt::PointingHandCursor);
         connect(add, &QPushButton::clicked, newAct, &QAction::trigger);
@@ -633,7 +630,7 @@ private:
         return page;
     }
 
-    // ---- Overview
+    // ---- Details
 
     void buildOverview()
     {
@@ -643,10 +640,11 @@ private:
                 logView->choose(log);
             showTab(tr("Logs"));
         };
-        tabs->addTab(overview, tr("Overview"));
+        overview->hero->clicked = [this] { openWindow(current); };
+        tabs->addTab(overview, tr("Details"));
     }
 
-    // What is known of the marked machine, said everywhere it is said: the header, its row, the Overview,
+    // What is known of the marked machine, said everywhere it is said: the header, its row, the Details,
     // and what can be done with it now
     void showOverview()
     {
@@ -654,205 +652,48 @@ private:
         if (!s.isEmpty())
             currentName = s["name"].toString();
         state = shell::describe(stateWord, s, starting && current == startingId);
-        const QListWidgetItem *it = list->currentItem();
-        const QString kind = shell::kindName(s.isEmpty() ? (it ? it->data(shell::WhatRole).toString() : QString()) : s["kind"].toString());
-        const QJsonObject set = s["settings"].toObject();
-        QStringList what;
-        if (!kind.isEmpty())
-            what << kind;
-        if (const QString mac = s["macos"].toObject()["label"].toString(); !mac.isEmpty())
-            what << mac;
-        if (!set.isEmpty())
-            what << (set["cpus"].toString() == "1" ? tr("1 processor") : tr("%1 processors").arg(set["cpus"].toString())) << tr("%1 memory").arg(set["memory"].toString());
-        header->show(currentName, state, what.join(QStringLiteral(" · ")), current);
+        const QString mac = s["macos"].toObject()["label"].toString();
+        header->show(currentName, state, s.isEmpty() ? QString() : tr("Guest OS: %1").arg(mac.isEmpty() ? tr("not detected yet") : mac), current);
         if (!s.isEmpty())
             side->say(current, stateWord, state);
         overview->show(s, state);
         settingsPage->setRunning(state.on);
-        if (consolePage)
-            consolePage->terminal->setRunning(state.on);
-        if (adbShells)
-            for (int i = 0; i < adbShells->count(); i++)
-                static_cast<AdbPage *>(adbShells->widget(i))->setRunning(state.on);
-        if (filesPage)
-            filesPage->setRunning(state.on);
-        if (!s.isEmpty() || current.isEmpty())
-            tabs->setTabVisible(tabs->indexOf(laptopTab), s["laptop"].isObject());
-        if (inTab) {
-            inTab->setStatus(s, state);
-            screenChooser->follow();
-        }
+        followPreview();
         const bool some = !current.isEmpty();
         startAct->setEnabled(some && !state.on && !starting);
         startAct->setText(state.suspended ? tr("&Resume") : tr("&Start"));
-        startAct->setToolTip(state.suspended ? tr("Bring the suspended machine back where it was") : tr("Switch the machine on: it keeps running in the background"));
+        startAct->setToolTip(state.suspended ? tr("Restore the saved state (Ctrl+R)") : tr("Power on the VM (Ctrl+R)"));
         pauseAct->setEnabled(some && state.on);
         suspendAct->setEnabled(some && state.on && (stateWord == "running" || stateWord == "paused" || stateWord == "panicked"));
         pauseAct->setText(held() ? tr("&Resume") : tr("&Pause"));
         pauseAct->setIcon(held() ? themed("media-playback-start", QStyle::SP_MediaPlay) : themed("media-playback-pause", QStyle::SP_MediaPause));
-        pauseAct->setToolTip(held() ? tr("Let the guest go on") : tr("Hold the guest still"));
+        pauseAct->setToolTip(held() ? tr("Resume the vCPUs") : tr("Pause the vCPUs"));
         stopAct->setEnabled(some && (state.on || state.suspended));
-        stopAct->setText(state.suspended ? tr("&Discard saved state…") : tr("S&top…"));
+        stopAct->setText(state.suspended ? tr("&Discard saved state…") : tr("P&ower off…"));
         showAct->setEnabled(some);
         renameAct->setEnabled(some);
         removeAct->setEnabled(some && !state.on && !starting);
-        removeAct->setToolTip(state.on ? tr("Switch the machine off first") : QString());
+        removeAct->setToolTip(state.on ? tr("Power off the VM first") : QString());
     }
 
-    // ---- Screen
-
-    // The machine's screen, live, made while the tab is in front; under it which display, what the
-    // keyboard does, and the way to the machine's own window
-    void buildScreen()
+    // The marked machine's display in the Details, small and live: only while that is in front and it runs (a
+    // display that is watched is read all the time)
+    void followPreview()
     {
-        screenPage = new QWidget;
-        auto *l = new QVBoxLayout(screenPage);
-        l->setContentsMargins(0, 0, 0, 0);
-        l->setSpacing(0);
-        screenHolder = new QVBoxLayout;
-        l->addLayout(screenHolder, 1);
-        screenRow = new QHBoxLayout;
-        screenRow->setContentsMargins(12, 4, 12, 6);
-        screenLead = new shell::OneLine;
-        screenLead->setColor(shell::look().softer);
-        screenRow->addWidget(screenLead, 1);
-        auto *own = new QPushButton(tr("Open its window"));
-        connect(own, &QPushButton::clicked, showAct, &QAction::trigger);
-        screenRow->addWidget(own);
-        l->addLayout(screenRow);
-        sayScreenKeys(false);
-        tabs->addTab(screenPage, tr("Screen"));
-    }
-    // the Screen tab's content goes (another machine, another tab in front): its screen is watched no longer
-    void dropScreen()
-    {
-        if (!inTab)
-            return;
-        delete screenChooser;
-        screenChooser = nullptr;
-        delete inTab;
-        inTab = nullptr;
-        sayScreenKeys(false);
-    }
-    void sayScreenKeys(bool here)
-    {
-        screenLead->setText(here ? tr("%1 gives the keyboard back.").arg(ScreenView::wayOut()) : tr("Click the screen to type into it."));
-    }
-
-    // ---- Laptop
-
-    // A laptop's battery, lid and the rest (laptop.h): a tab that is there only for a machine with laptop mode,
-    // made when it first comes to the front
-    void buildLaptop()
-    {
-        laptopTab = new QWidget;
-        laptopHolder = new QVBoxLayout(laptopTab);
-        laptopHolder->setContentsMargins(0, 0, 0, 0);
-        tabs->addTab(laptopTab, tr("Laptop"));
-        tabs->setTabVisible(tabs->indexOf(laptopTab), false);
-    }
-
-    // ---- Console, adb, Files
-
-    // The machine window's panes as tabs here, for the marked machine: the kernel's console, a root shell
-    // through adb (more shells as tabs under it), the guest's files beside this computer's. Each is made when
-    // its tab first comes to the front, and stays - attached, connected, with what was typed - until another
-    // machine is marked.
-    void buildPanes()
-    {
-        const auto holder = [this](const QString &title, QVBoxLayout **l) {
-            auto *w = new QWidget;
-            *l = new QVBoxLayout(w);
-            (*l)->setContentsMargins(0, 0, 0, 0);
-            tabs->addTab(w, title);
-            return w;
-        };
-        consoleTab = holder(tr("Console"), &consoleHolder);
-        adbTab = holder(tr("adb"), &adbHolder);
-        filesTab = holder(tr("Files"), &filesHolder);
-    }
-    void dropPanes()
-    {
-        for (QVBoxLayout *l : {consoleHolder, adbHolder, filesHolder, laptopHolder})
-            while (QLayoutItem *it = l->takeAt(0)) {
-                delete it->widget();
-                delete it;
-            }
-        consolePage = nullptr;
-        adbPage = nullptr;
-        adbShells = nullptr;
-        filesPage = nullptr;
-        laptopPane = nullptr;
-        adbKnown = false;
-    }
-    // whether the marked machine has adb (asked once for a machine)
-    bool hasAdb()
-    {
-        if (!adbKnown) {
-            adbKnown = true;
-            adbThere = false;
-            for (const auto &v : take(anthem_terminals_json(current.toUtf8().constData()))["terminals"].toArray())
-                adbThere = adbThere || v.toObject()["id"].toString() == "adb";
+        const bool want = !current.isEmpty() && state.on && tabs->currentWidget() == overview && stack->currentIndex() == 1 && isVisible() && !isMinimized();
+        if (!want)
+            return dropPreview();
+        if (!preview) {
+            preview = new ScreenPane(current);
+            overview->hero->setLive(preview);
         }
-        return adbThere;
+        preview->setStatus(status, state);
+        preview->view()->setFocusPolicy(Qt::NoFocus);
     }
-    // One more shell, in a tab of its own under the adb tab: its own stream on the same connection
-    void addShell()
+    void dropPreview()
     {
-        auto *p = new AdbPage(current, true);
-        p->openTab = [this] { addShell(); };
-        p->setRunning(state.on);
-        const int at = adbShells->addTab(p, tr("Shell %1").arg(++shellCount));
-        adbShells->setCurrentIndex(at);
-        p->terminal->setFocus();
-    }
-    void loadPanes(QWidget *w)
-    {
-        if (w == laptopTab) {
-            if (!laptopPane)
-                laptopHolder->addWidget(laptopPane = new LaptopPane(current));
-        } else if (w == consoleTab) {
-            if (!consolePage) {
-                consolePage = new SerialPage(current, QStringLiteral("console"));
-                consolePage->terminal->setRunning(state.on);
-                consoleHolder->addWidget(consolePage);
-            }
-            consolePage->terminal->setFocus();
-        } else if (w == adbTab) {
-            if (!adbHolder->count()) {
-                if (!hasAdb()) {
-                    adbHolder->addWidget(paneNote(noAdbWords()));
-                } else {
-                    // (the first shell cannot be closed; the others are closed by their tabs)
-                    adbShells = new QTabWidget;
-                    adbShells->setDocumentMode(true);
-                    adbShells->setTabBarAutoHide(true);
-                    adbShells->setTabsClosable(true);
-                    adbPage = new AdbPage(current);
-                    adbPage->openTab = [this] { addShell(); };
-                    adbPage->setRunning(state.on);
-                    shellCount = 1;
-                    adbShells->addTab(adbPage, tr("Shell 1"));
-                    adbShells->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
-                    adbShells->tabBar()->setTabButton(0, QTabBar::LeftSide, nullptr);
-                    connect(adbShells, &QTabWidget::tabCloseRequested, this, [this](int i) {
-                        if (i > 0)
-                            delete adbShells->widget(i);
-                    });
-                    adbHolder->addWidget(adbShells);
-                }
-            }
-            if (adbShells)
-                static_cast<AdbPage *>(adbShells->currentWidget())->terminal->setFocus();
-        } else if (w == filesTab && !filesHolder->count()) {
-            if (!hasAdb()) {
-                filesHolder->addWidget(paneNote(noAdbWords()));
-            } else {
-                filesPage = new FilesPage(current);
-                filesPage->setRunning(state.on);
-                filesHolder->addWidget(filesPage);
-            }
-        }
+        if (preview)
+            overview->hero->setLive(nullptr);
     }
 
     // ---- Settings
@@ -865,6 +706,7 @@ private:
             refreshList();
             refreshStatus();
         };
+        settingsPage->onDone = [this] { tabs->setCurrentWidget(overview); };
         tabs->addTab(settingsPage, tr("Settings"));
     }
 
@@ -883,19 +725,7 @@ private:
         if (current.isEmpty())
             return;
         QWidget *w = shell::inner(tabs->currentWidget());
-        if (w == screenPage && !inTab) {        // (only while its tab is in front: a screen that is watched is read all the time)
-            inTab = new ScreenPane(current);
-            inTab->onKeyboard = [this](bool here) { sayScreenKeys(here); };
-            screenChooser = new DisplayChooser(inTab, inTab);
-            inTab->onDisplays = [this] { screenChooser->follow(); };
-            screenRow->insertWidget(0, screenChooser);
-            screenHolder->addWidget(inTab);
-            inTab->setStatus(status, state);
-            screenChooser->follow();
-        } else if (w != screenPage) {
-            dropScreen();
-        }
-        loadPanes(w);
+        followPreview();
         if (w == logView && !loaded.contains("logs")) {
             loaded.insert("logs");
             logView->load(current);
@@ -924,11 +754,10 @@ private:
 
     void newMachine()
     {
-        NewMachineDialog d(this);
-        if (d.exec() == QDialog::Accepted) {
-            wanted = d.made;
-            refreshList();
-        }
+        wizardUp = false;
+        makerUp = true;
+        maker->begin(wiz->planNow());
+        showSide();
     }
 
     void renameMachine()
@@ -936,7 +765,7 @@ private:
         if (current.isEmpty())
             return;
         bool ok = false;
-        const QString to = QInputDialog::getText(this, tr("Rename the machine"), tr("Name:"), QLineEdit::Normal, currentName, &ok).trimmed();
+        const QString to = QInputDialog::getText(this, tr("Rename VM"), tr("Name:"), QLineEdit::Normal, currentName, &ok).trimmed();
         if (!ok || to.isEmpty() || to == currentName)
             return;
         const QByteArray i = current.toUtf8(), v = QJsonDocument(QJsonObject{{"name", to}}).toJson(QJsonDocument::Compact);
@@ -972,9 +801,9 @@ private:
         // (an overlay's and a link's image is not the machine's: it stays - status's disk)
         const QJsonObject disk = status["disk"].toObject();
         const QString base = disk["base"].toString();
-        const QString kept = base.isEmpty() ? QString() : QStringLiteral(" ") + tr("%1 stays.").arg(QFileInfo(base).fileName());
-        if (!sure(this, windowTitle(), tr("Delete \"%1\"?").arg(currentName), (state.suspended ? tr("Its folder goes, with its disk, its stick and its saved state. This cannot be undone.")
-                                    : tr("Its folder goes, with its disk and stick. This cannot be undone.")) + kept, tr("Delete the machine")))
+        const QString kept = base.isEmpty() ? QString() : QStringLiteral(" ") + tr("The base image %1 is kept.").arg(QFileInfo(base).fileName());
+        if (!sure(this, windowTitle(), tr("Delete \"%1\"?").arg(currentName), (state.suspended ? tr("Deletes the VM's folder with its virtual disk, boot image and saved state. This cannot be undone.")
+                                    : tr("Deletes the VM's folder with its virtual disk and boot image. This cannot be undone.")) + kept, tr("Delete VM")))
             return;
         if (MachineWindow *w = windows.take(current))
             w->close();
@@ -998,24 +827,9 @@ private:
     shell::MachineHeader *header;
     QLabel *noneText;
     OverviewPage *overview;
-    QWidget *screenPage;
-    QVBoxLayout *screenHolder;
-    QHBoxLayout *screenRow;
-    shell::OneLine *screenLead;
-    // the Console, adb and Files tabs: their pages, once their tabs were in front (loadPanes)
-    QWidget *consoleTab, *adbTab, *filesTab;
-    QVBoxLayout *consoleHolder, *adbHolder, *filesHolder;
-    SerialPage *consolePage = nullptr;
-    AdbPage *adbPage = nullptr;
-    QTabWidget *adbShells = nullptr;        // the adb tab's shells: the first, and those added
-    FilesPage *filesPage = nullptr;
-    QWidget *laptopTab;
-    QVBoxLayout *laptopHolder;
-    LaptopPane *laptopPane = nullptr;       // (as the pages above: once its tab was in front)
-    int shellCount = 0;
-    bool adbKnown = false, adbThere = false;
-    ScreenPane *inTab = nullptr;            // the Screen tab's content, while the tab is in front
-    DisplayChooser *screenChooser = nullptr;
+    QPointer<ScreenPane> preview;           // the display in the Details (followPreview)
+    newmachine::Page *maker;
+    bool makerUp = false;           // the page for a new machine is in front
     SettingsPage *settingsPage;
     LogView *logView = nullptr;
     QJsonObject status;
@@ -1034,7 +848,7 @@ static void usage()
            "  --start ID                         with that machine switched on, as by its Start button\n"
            "    (a launcher that is open already for the same work folder is handed the request)\n"
            "  --selftest OUT.png [ID [TAB]]      a picture of the launcher, with that machine and tab in front\n"
-           "  --selftest-new OUT.png [SECONDS]   a picture of the dialog for a new machine\n"
+           "  --selftest-new OUT.png [SECONDS]   a picture of the page for a new machine\n"
            "  --selftest-window ID OUT.png [SECONDS]\n"
            "                                     a picture of that machine's own window\n"
            "  --icon OUT.png [SIZE]              Anthem's icon as a picture\n"
@@ -1320,7 +1134,7 @@ int main(int argc, char **argv)
 
     // For pictures and tests of the launcher: ANTHEM_MANAGER_PLAY="SECONDS WHAT ARG|...": select ID, start, stop, pause,
     // suspend (the marked machine's), show ID (its own window), tab NAME, settings set KEY VALUE / default KEY / show KEY
-    // (settings.h), screen ... (the Screen tab's screen: ScreenView::play), log choose NAME / find TEXT,
+    // (settings.h), screen ... (the console window: MachineWindow::play), log choose NAME / find TEXT,
     // rename, delete (the marked machine's, each with its question), appearance light|dark|system (for this run),
     // prefs FILE.png (the Preferences' picture), about, grab FILE.png, grabmodal FILE.png (the question in front),
     // field TEXT (typed into the question in front), press BUTTON (of the question in front), close (the launcher's window)
@@ -1349,17 +1163,15 @@ int main(int argc, char **argv)
         else if (what == "settings")
             m.playSettings(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "screen")
-            m.playScreen(arg.section(' ', 0, 0), arg.section(' ', 1));
-        else if (what == "term")        // the terminal of the tab in front: "term type TEXT", "term attach", "term connect" ... (Manager::playTerm)
-            m.playTerm(arg.section(' ', 0, 0), arg.section(' ', 1));
-        else if (what == "files")       // the Files tab: "files connect", "files remote FOLDER", "files select NAME" ... (files.h)
-            m.playFiles(arg.section(' ', 0, 0), arg.section(' ', 1));
-        else if (what == "laptop")      // the Laptop tab: "laptop drag charge 80 20", "laptop lid", "laptop press Sleep" ... (laptop.h)
-            m.playLaptop(arg.section(' ', 0, 0), arg.section(' ', 1));
+            m.playConsole(arg.section(' ', 0, 0), arg.section(' ', 1));
+        else if (what == "term")        // the terminal of the console window's pane in front: "term type TEXT", "term attach", "term connect" ...
+            m.playConsole(arg.section(' ', 0, 0), arg.section(' ', 1));
+        else if (what == "files" || what == "laptop")       // the console window's panes: "files connect", "laptop lid" ... (files.h, laptop.h)
+            m.playConsole(what, arg);
         else if (what == "wizard")      // "wizard begin", "wizard next", "wizard start", "wizard agree TEXT" ... (wizard::Page::play)
             m.playWizard(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "new")         // the dialog for a new machine, as from the menu (it stays in front: grabmodal, press)
-            m.playNew();
+            arg.isEmpty() ? m.playNew() : m.newPage()->play(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "log")
             m.playLog(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "appearance" && appearance::parseMode(arg, &mode))
@@ -1382,7 +1194,7 @@ int main(int argc, char **argv)
     // --show ID: with that machine's own window open; --start ID: switched on first, as the Start button does
     // --selftest OUT.png [ID [TAB]]: the launcher's picture (after ANTHEM_SELFTEST_SECONDS, else 3.5; TAB: its
     // number or its name)
-    // --selftest-new OUT.png [SECONDS]: the dialog for a new machine (ANTHEM_NEW_PLAY: things done in it)
+    // --selftest-new OUT.png [SECONDS]: the page for a new machine (ANTHEM_NEW_PLAY: things done in it)
     // --selftest-window ID OUT.png [SECONDS]: a machine's own window (ANTHEM_SCREEN_PLAY: things done to its screen)
     if ((args.value(1) == "--show" || args.value(1) == "--start") && args.size() >= 3) {
         request(args[1], args[2]);
@@ -1398,23 +1210,24 @@ int main(int argc, char **argv)
         QTimer::singleShot(envSet("SELFTEST_SECONDS") ? int(envValue("SELFTEST_SECONDS").toDouble() * 1000) : 3500, &m, [&] { QApplication::exit(m.grab().save(args[2]) ? 0 : 1); });
     } else if (args.value(1) == "--selftest-new" && args.size() >= 3) {
         m.quiet = true;
-        auto *d = new NewMachineDialog(&m);
-        d->show();
-        // ANTHEM_NEW_PLAY="SECONDS WHAT ARG|...": name TEXT, disk FILE, stick FILE, kind KIND, from HOW, make
-        // (NewMachineDialog::play); grab FILE.png (the dialog)
-        play(envValue("NEW_PLAY"), d, [d](const QString &what, const QString &arg) {
+        newmachine::Page *d = m.newPage();
+        QTimer::singleShot(700, &m, [&] { m.playNew(); });
+        // ANTHEM_NEW_PLAY="SECONDS WHAT ARG|...": things done in it (newmachine::Page::play); grab FILE.png (the window)
+        play(envValue("NEW_PLAY"), d, [d, &m](const QString &what, const QString &arg) {
             if (what == "grab")
-                d->grab().save(arg);
+                m.grab().save(arg);
             else
                 d->play(what, arg);
         });
         // (a "make" that ends with the machine made ends the program too, saying so)
-        QObject::connect(d, &QDialog::finished, [d](int r) {
-            printf("new: %s %s\n", r == QDialog::Accepted ? "made" : "closed", qPrintable(d->made));
+        const auto made = d->onMade;
+        d->onMade = [made](const QString &id) {
+            made(id);
+            printf("new: made %s\n", qPrintable(id));
             fflush(stdout);
             QTimer::singleShot(200, [] { QApplication::exit(0); });
-        });
-        QTimer::singleShot(int(args.value(3, "1.5").toDouble() * 1000), d, [&, d] { QApplication::exit(d->grab().save(args[2]) ? 0 : 1); });
+        };
+        QTimer::singleShot(int(args.value(3, "1.5").toDouble() * 1000), d, [&] { QApplication::exit(m.grab().save(args[2]) ? 0 : 1); });
     } else if (args.value(1) == "--selftest-window" && args.size() >= 4) {
         m.quiet = true;
         MachineWindow *w = m.openWindow(args[2]);
