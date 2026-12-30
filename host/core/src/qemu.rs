@@ -460,7 +460,7 @@ fn arguments(
     // machine's own copy of it, written, for a system that runs from the stick and keeps its changes there)
     if m.own_boot() {
         // (started from after the disk: an empty disk falls through to it)
-        if let Some(i) = m.meta["installer"].as_str().filter(|_| on("installer")).and_then(|i| installer_at(i, crate::release::installer_image())) {
+        if let Some(i) = m.meta["installer"].as_str().filter(|_| on("installer")).and_then(|i| installer_at(i, crate::release::channel::installer_like(std::path::Path::new(i)))) {
             add(&["-drive", &format!("file={},format=raw,if=none,id=stick,snapshot=on", commas(&i.to_string_lossy()))]);
             add(&["-device", "usb-storage,bus=xhci.0,port=1,drive=stick,bootindex=1"]);
         }

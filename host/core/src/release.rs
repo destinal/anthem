@@ -3,7 +3,7 @@
 //! the system disk here. No checkout, no compiler. The version of macOS is the one the release is for.
 //!
 //! It is a set-up like the others (setup.rs: the job, its events file, the licence's answer, `stop`), under the
-//! name "release" where they have a build of macOS, in `<work>/release`:
+//! name "release" where they have a build of macOS, in `<work>/release` (previews "experimental", channel.rs):
 //!   engine/VERSION/     the engine, taken out of the image; installer.img, the image itself (`installer_image`)
 //!   system/cache, out   what the engine fetched and made so far; gone once the disk is made
 //!   system/disk.img     the system disk: partitioned as the installer partitions a PC's, with its own boot partition
@@ -19,15 +19,17 @@ use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+pub mod channel;
 pub mod parts;
 
-/// What stands for the released version where the others have a build of macOS.
+/// What stands for the stable release where the others have a build of macOS (the previews': channel.rs).
 pub const BUILD: &str = "release";
 
-/// The public half of the key Anathema signs its releases with (crates/anathema-flash, sums.rs; MIT).
-const KEY: &str = "bo++Osqea+ROdaIokT0764V8K63te7v+SF35kVCUTZw=";
-const RELEASES: &str = "https://api.github.com/repos/summythq/anathema/releases?per_page=100";
-const DOWNLOADS: &str = "https://github.com/summythq/anathema/releases/download";
+/// A version that Anathema's installer makes, of either channel.
+pub fn is(build: &str) -> bool {
+    channel::Channel::of_build(build).is_some()
+}
+
 /// Far above a real SHA256SUMS (2 KB).
 const MAX_SUMS: u64 = 64 * 1024;
 /// Free space for all of it, the finished disk included (0.1.3 measured: docs/DESIGN.md).
@@ -112,8 +114,9 @@ fn home() -> PathBuf {
     version().home()
 }
 
+/// The channel's that is meant (channel.rs).
 pub fn version() -> Version {
-    Version { build: BUILD.into(), known: None }
+    channel::now().version()
 }
 
 fn sys() -> PathBuf {
@@ -139,7 +142,8 @@ fn note(key: &str, value: Value) -> Result<()> {
 
 /// "macOS (26C62), Anathema 0.1.3"; with parts built here "macOS (26C62), Anathema 615a3daa2 built here"
 pub fn label() -> String {
-    label_of(&state())
+    let l = label_of(&state());
+    if channel::now() == channel::Channel::Stable { l } else { format!("{l} (Experimental)") }
 }
 
 fn label_of(s: &Value) -> String {
@@ -225,7 +229,7 @@ pub fn plan() -> Value {
     let v = version();
     let left: Vec<&Step> = steps().into_iter().filter(|s| !done(s.id)).collect();
     json!({
-        "macos": v.json(), "versions": crate::versions::describe(), "system": sys(), "free_gb": setup::free_gb(&sys()),
+        "macos": v.json(), "channel": channel::describe(), "versions": crate::versions::describe(), "system": sys(), "free_gb": setup::free_gb(&sys()),
         "steps": steps().iter().map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s),
             "licence": (s.id == "fetch").then_some("Apple's software licence for macOS"), "state": if done(s.id) { "done" } else { "todo" }})).collect::<Vec<_>>(),
         "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| minutes(s)).sum::<u32>(), "ready": disk().is_some(),
@@ -279,6 +283,9 @@ pub fn start_job(account: Option<&Account>) -> Result<()> {
         bail!("a set-up of {} is running already", r.label());
     }
     refuse_changes(if account.is_some() { &["the new account"] } else { &[] })?;
+    if let Some(why) = channel::now().why_not() {
+        bail!("{why}");
+    }
     if let Some(a) = account.filter(|_| !done("make")) {
         a.check()?;
     }
@@ -312,6 +319,9 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         outer(&v);
     };
     let v = version();
+    if let Some(why) = channel::now().why_not().filter(|_| disk().is_none()) {
+        bail!("{why}");
+    }
     if let Some(o) = only.filter(|o| !steps().iter().any(|s| s.id == *o)) {
         bail!("there is no step \"{o}\" (anthem setup lists them)");
     }
@@ -323,7 +333,7 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         let _ = std::fs::remove_dir_all(sys().join("out"));
         parts::tidy();
         private(&sys())?;
-        say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": BUILD}));
+        say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": v.build}));
         say(&json!({"kind": "line", "id": "disk", "text": format!("{} is set up already; nothing was changed", label())}));
         return Ok(());
     }
@@ -334,7 +344,7 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
     std::fs::create_dir_all(sys())?;
     private(&sys())?;
     let _lock = setup::hold(&v)?.ok_or_else(|| anyhow!("a set-up is running already in {}", sys().display()))?;
-    say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": BUILD}));
+    say(&json!({"kind": "begin", "pid": std::process::id(), "job": job, "system": sys(), "macos": v.build}));
     // (asked for before the long downloads, not after them)
     let account = if done("make") || only.is_some_and(|o| o != "make") { Account::default() } else { account()? };
     if !account.user.is_empty() {
@@ -399,11 +409,6 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
 
 // ---- the installer: fetched, checked, unpacked
 
-/// The key releases are checked with. A debug build takes a test key from the environment, as Anathema's own tool does.
-fn key() -> String {
-    test_setting("ANTHEM_RELEASE_TEST_KEY").unwrap_or_else(|| KEY.into())
-}
-
 /// A setting of our own tests: another key, files that lie on this computer already. Programs that users get don't look
 /// for them (only a debug build, or one made with RUSTFLAGS="--cfg anthem_test", does).
 fn test_setting(name: &str) -> Option<String> {
@@ -439,31 +444,11 @@ fn verified(sums: &[u8], sig: &[u8], key: &str, name: &dyn Fn(&str) -> String) -
         .map_err(|_| anyhow!("the release's signature is not Anathema's: nothing of it is used"))?;
     let text = std::str::from_utf8(sums)?;
     let version = text.lines().next().and_then(|l| l.strip_prefix("version:")).context("the release does not say its version")?.trim().to_string();
-    ensure!(is_version(&version), "the release has a strange version");
+    ensure!(channel::Channel::Experimental.order(&version).is_some(), "the release has a strange version");
     let name = name(&version);
     let digest = text.lines().skip(1).find_map(|l| l.split_once(char::is_whitespace).filter(|(_, n)| n.trim_start().trim_start_matches('*') == name).map(|(d, _)| d.to_ascii_lowercase()));
     let digest = digest.filter(|d| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit())).with_context(|| format!("the release has no {name}"))?;
     Ok((version, digest))
-}
-
-fn is_version(v: &str) -> bool {
-    let p: Vec<&str> = v.split('.').collect();
-    p.len() == 3 && p.iter().all(|n| (1..=4).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit()))
-}
-
-fn numbers(v: &str) -> Vec<u32> {
-    v.split('.').filter_map(|n| n.parse().ok()).collect()
-}
-
-/// The newest installer among GitHub's releases: neither a draft nor a preview.
-fn newest(all: &Value) -> Option<String> {
-    all.as_array()?
-        .iter()
-        .filter(|r| r["draft"] != true && r["prerelease"] != true)
-        .filter_map(|r| r["tag_name"].as_str()?.strip_prefix("installer-v"))
-        .filter(|v| is_version(v))
-        .max_by_key(|v| numbers(v))
-        .map(str::to_string)
 }
 
 /// `from`: an address, or a folder with the release's files (ANTHEM_RELEASE_FROM, for a copy that is here already; it is
@@ -552,18 +537,22 @@ fn sha256(path: &Path) -> Result<String> {
 fn get(say: Say) -> Result<()> {
     let line = |t: String| say(&json!({"kind": "line", "id": "get", "text": t}));
     line(FROM_ANATHEMA.into());
-    let base = match test_setting("ANTHEM_RELEASE_FROM") {
+    let from = channel::now();
+    // (first of all: without a key of its own a channel fetches nothing)
+    let key = from.key().ok_or_else(|| anyhow!(from.why_not().unwrap_or_default()))?;
+    let base = match from.folder() {
         Some(f) => f,
         None => {
             let mut b = Vec::new();
-            open(RELEASES, 0)?.0.take(32 << 20).read_to_end(&mut b)?;
-            let v = newest(&serde_json::from_slice(&b).context("GitHub's list of releases")?).context("no published installer was found")?;
-            format!("{DOWNLOADS}/installer-v{v}")
+            open(from.releases(), 0)?.0.take(32 << 20).read_to_end(&mut b)?;
+            let v = from.newest(&serde_json::from_slice(&b).context("GitHub's list of releases")?).with_context(|| format!("no published installer was found in the {} channel", from.name()))?;
+            format!("{}/installer-v{v}", from.downloads())
         }
     };
     let name = |v: &str| format!("anathema-online-installer-{v}-x86_64.img.zst");
-    let (version, digest) = verified(&small(&format!("{base}/SHA256SUMS"))?, &small(&format!("{base}/SHA256SUMS.sig"))?, &key(), &name)?;
-    ensure!(!base.starts_with(DOWNLOADS) || base.ends_with(&format!("/installer-v{version}")), "the release is of another version than its name says");
+    let (version, digest) = verified(&small(&format!("{base}/SHA256SUMS"))?, &small(&format!("{base}/SHA256SUMS.sig"))?, &key, &name)?;
+    ensure!(from.order(&version).is_some(), "Anathema {version} is a preview, and the {} channel doesn't take one", from.name());
+    ensure!(!base.starts_with(from.downloads()) || base.ends_with(&format!("/installer-v{version}")), "the release is of another version than its name says");
     line(format!("Anathema {version}; the signature is good"));
     let dir = home().join("engine");
     std::fs::create_dir_all(&dir)?;

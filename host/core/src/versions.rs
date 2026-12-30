@@ -16,6 +16,7 @@
 //! `<work>/system`, "engine" in work.json), so nothing of it moved. Every other build has a folder of
 //! its own, `<work>/macos/<build>`, with the same two inside, and an entry in work.json's "engines".
 
+use crate::release::channel::Channel;
 use crate::{engine, paths, setup};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -144,8 +145,8 @@ impl Version {
 
     /// "macOS 27.3 beta (26C5056a)"
     pub fn label(&self) -> String {
-        if self.build == crate::release::BUILD {
-            return crate::release::label();
+        if let Some(c) = Channel::of_build(&self.build) {
+            return c.with(crate::release::label);
         }
         format!("{} ({})", self.name(), self.build)
     }
@@ -160,14 +161,14 @@ impl Version {
         if self.tested() {
             "tested"
         } else {
-            "not booted yet"
+            if crate::release::is(&self.build) { "preview" } else { "not booted yet" }
         }
     }
 
     /// The folder with its `engine` and `system`.
     pub fn home(&self) -> PathBuf {
-        if self.build == crate::release::BUILD {
-            paths::work().join("release")
+        if crate::release::is(&self.build) {
+            paths::work().join(&self.build)
         } else if self.build == FIRST {
             paths::work()
         } else {
@@ -203,7 +204,7 @@ impl Version {
         let systems = setup::systems(self);
         json!({
             "build": self.build, "name": self.name(), "label": self.label(), "kdk": self.kdk(),
-            "about": if self.build == crate::release::BUILD { crate::release::ABOUT } else { self.known.map(|k| k.about).unwrap_or("A build Anthem knows nothing of but what its Anathema says.") },
+            "about": if crate::release::is(&self.build) { crate::release::ABOUT } else { self.known.map(|k| k.about).unwrap_or("A build Anthem knows nothing of but what its Anathema says.") },
             "version": self.known.map(|k| k.version),
             "released": self.build == crate::release::BUILD || self.known.is_some_and(|k| k.released), "tested": self.tested(), "state": self.state(),
             "begun": self.begun(), "ready": systems.as_array().is_some_and(|s| !s.is_empty()), "systems": systems,
@@ -220,7 +221,10 @@ pub fn list() -> Vec<Version> {
             out.push(Version::of(&build));
         }
     }
-    out.push(crate::release::version());
+    // (the chosen channel's before the other's: `default` takes the first that has a system)
+    let chosen = crate::release::channel::now();
+    out.push(chosen.version());
+    out.extend(crate::release::channel::ALL.into_iter().filter(|c| *c != chosen && (*c == Channel::Stable || c.version().home().is_dir())).map(Channel::version));
     out
 }
 
@@ -250,7 +254,7 @@ pub fn default() -> Version {
 /// has an engine.
 pub fn engine_default() -> Version {
     let d = default();
-    if d.build != crate::release::BUILD {
+    if !crate::release::is(&d.build) {
         return d;
     }
     list().into_iter().find(|v| engine::load(v).is_some()).unwrap_or_else(|| Version::of(FIRST))

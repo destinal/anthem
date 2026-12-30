@@ -44,9 +44,9 @@ pub fn image(sys: &Path, kind: &str) -> Option<(PathBuf, PathBuf)> {
 
 /// The system disks there are of a version: [{"kind", "disk", "stick", "macos", "label"}].
 pub fn systems(v: &Version) -> Value {
-    if v.build == release::BUILD {
+    if let Some(c) = release::channel::Channel::of_build(&v.build) {
         // (no stick: it starts from its own disk)
-        let disk = release::disk().into_iter();
+        let disk = c.with(release::disk).into_iter();
         return json!(disk.map(|d| json!({"kind": "desktop", "disk": d, "stick": "", "macos": v.build, "label": v.label()})).collect::<Vec<_>>());
     }
     let sys = v.system_dir();
@@ -71,7 +71,7 @@ pub(crate) fn free_gb(dir: &Path) -> Option<u64> {
 pub fn left_behind() -> Option<String> {
     let old: Vec<String> = versions::list()
         .iter()
-        .filter(|v| v.build != release::BUILD && v.system_dir().join("done").is_dir() && systems(v).as_array().is_some_and(Vec::is_empty))
+        .filter(|v| !release::is(&v.build) && v.system_dir().join("done").is_dir() && systems(v).as_array().is_some_and(Vec::is_empty))
         .map(|v| v.system_dir().display().to_string())
         .collect();
     (!old.is_empty()).then(|| {
@@ -109,7 +109,7 @@ pub fn plan_text(p: &Value) -> String {
     }
     s.push_str(&match p["next"].as_str() {
         // (where an earlier Anthem's system is the one meant, this one has to be named)
-        None => format!("Ready: anthem create NAME system=desktop{}\n", if versions::default().build == release::BUILD { "" } else { " macos=release" }),
+        None => format!("Ready: anthem create NAME system=desktop{}\n", if versions::default() == release::version() { String::new() } else { format!(" macos={}", release::version().build) }),
         Some(next) => format!("Next: {next} (anthem setup run); about {} minutes for what is left\n", p["minutes_left"]),
     });
     s

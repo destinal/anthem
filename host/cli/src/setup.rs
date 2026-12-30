@@ -1,6 +1,6 @@
 //! `setup`: from an empty work folder to a system disk, a step at a time, each one resumable (release.rs).
 
-use anthem_core::release::{self, Account};
+use anthem_core::release::{self, channel, Account};
 use anthem_core::setup::{self, Licence};
 use anthem_core::{paths, vdisk};
 use anthem_core::versions::Version;
@@ -127,11 +127,54 @@ fn replay(macos: &Version, file: &std::path::Path) -> Result<i32> {
     Ok(0)
 }
 
+fn channel_text(d: &Value) -> String {
+    let mut s = String::new();
+    for c in d["channels"].as_array().into_iter().flatten() {
+        let word = |k: &str| c[k].as_str().unwrap_or("");
+        let mark = if c["id"] == d["chosen"] { "*" } else { " " };
+        let is = match (c["installed"] == true, c["release"].as_str()) {
+            (true, Some(v)) => format!(": Anathema {v} is set up"),
+            (false, Some(v)) => format!(": Anathema {v} was downloaded"),
+            _ => String::new(),
+        };
+        s.push_str(&format!("{mark} {:<13} {}{is}\n", word("id"), word("about")));
+        for k in ["warning", "why_not"] {
+            if let Some(t) = c[k].as_str() {
+                s.push_str(&format!("                {t}\n"));
+            }
+        }
+    }
+    s
+}
+
 pub fn run(args: &[String]) -> Result<i32> {
     let json = has(args, "--json");
+    let word = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
+    if args.get(1).is_some_and(|a| a == "channel") {
+        if let Some(c) = args.get(2).filter(|a| *a != "--json") {
+            channel::choose(channel::Channel::named(c)?)?;
+        }
+        let d = channel::describe();
+        if json {
+            println!("{}", serde_json::to_string_pretty(&d)?);
+        } else {
+            print!("{}", channel_text(&d));
+        }
+        return Ok(0);
+    }
+    if let Some(c) = word("channel=") {
+        let c = channel::Channel::named(c)?;
+        if let Some(w) = c.warning().filter(|_| c != channel::chosen()) {
+            eprintln!("Warning: {w}");
+        }
+        channel::choose(c)?;
+    }
+    // (a job is told its version; from here on the choice can't change under this process)
+    let named = word("macos=").and_then(channel::Channel::of_build);
+    channel::fix(named.unwrap_or_else(channel::chosen));
     let macos = &release::version();
     // (what earlier versions of Anthem set up, each from a checkout: finished ones are used, none is made or gone on with)
-    if let Some(b) = args.iter().find_map(|a| a.strip_prefix("macos=")).filter(|b| *b != release::BUILD) {
+    if let Some(b) = args.iter().find_map(|a| a.strip_prefix("macos=")).filter(|b| !release::is(b)) {
         let v = Version::named(b)?;
         if setup::systems(&v).as_array().is_some_and(|s| !s.is_empty()) {
             println!("{} was set up by an earlier Anthem and can still be used: anthem create NAME system=desktop macos={b}", v.label());
@@ -139,7 +182,7 @@ pub fn run(args: &[String]) -> Result<i32> {
         }
         bail!("Anthem sets up the newest macOS that Anathema supports, not {} by itself: anthem setup run", v.label());
     }
-    match args.iter().filter(|a| !a.starts_with("macos=")).nth(1).map(String::as_str) {
+    match args.iter().filter(|a| !a.starts_with("macos=") && !a.starts_with("channel=")).nth(1).map(String::as_str) {
         None | Some("--json") => {
             let p = release::plan();
             if json {
@@ -217,7 +260,6 @@ pub fn run(args: &[String]) -> Result<i32> {
                 &ask_in_terminal
             };
             // (asked for by name in a terminal; the window has said it before it started the job)
-            let word = |k: &str| args.iter().find_map(|a| a.strip_prefix(k));
             release::parts::set_source(word("source="), word("commit="), word("drivers="))?;
             release::parts::choose_words(word("parts="), word("checkout="), word("sdk="))?;
             let ran = release::run(has(args, "--anyway"), only, &|| account(args, events), &say, ask, job);
@@ -239,6 +281,6 @@ pub fn run(args: &[String]) -> Result<i32> {
             setup::stop_job(macos)?;
             Ok(0)
         }
-        Some(other) => bail!("setup, setup stop, or setup run [STEP] [--progress json] [user=NAME] [full_name=NAME] [autologin=on] [helper=on] [parts=released|build] [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL], not \"{other}\""),
+        Some(other) => bail!("setup, setup channel [stable|experimental], setup stop, or setup run [STEP] [channel=stable|experimental] [--progress json] [user=NAME] [full_name=NAME] [autologin=on] [helper=on] [parts=released|build] [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL], not \"{other}\""),
     }
 }

@@ -162,6 +162,10 @@ usage: anthem <command>
                                      drivers=: kept; one given empty goes back), or DIR, which is only read. Takes 40 to 70
                                      minutes longer and 30 GB more; missing programs are named first. sdk=: a macOS SDK you
                                      have, in place of a download. The choice is kept
+  setup channel [stable|experimental] [--json]
+                                     the release channels, and what is set up of each; with a name it is chosen from
+                                     now on. experimental: previews of Anathema's next version, less tested, with a
+                                     system disk of their own beside the stable one. setup run channel=... does both
   setup stop                         ends a set-up the window started, with the step it is at
   engine [macos=BUILD] [--json]      the Anathema checkout that builds a version's sticks: where it is, what it can
                                      build, what is missing. Exits 0 when it is ready
@@ -257,7 +261,7 @@ fn of_setup(kind: &str, macos: Option<&str>) -> Result<(PathBuf, PathBuf)> {
         let build = &among[0].build;
         anyhow!(
             "there is no system disk \"{kind}\"{} here. anthem setup run makes one of the newest macOS that Anathema supports",
-            if build == anthem_core::release::BUILD { String::new() } else { format!(" of {}", among[0].label()) }
+            if anthem_core::release::is(build) { String::new() } else { format!(" of {}", among[0].label()) }
         )
     })?;
     println!("{}", v.label());

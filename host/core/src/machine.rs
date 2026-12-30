@@ -410,8 +410,9 @@ impl Machine {
         let mut checked: serde_json::Map<String, Value> = host.defaults().into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         let mut system = Value::Null;
         // (what a system of the released installer has drivers for; the caller's own settings go over it)
-        if installer.is_some() || crate::release::disk().is_some_and(|d| std::fs::canonicalize(d).ok() == std::fs::canonicalize(&c.disk).ok()) {
-            system = crate::release::machine_system(installer.is_some());
+        let of = if installer.is_some() { Some(crate::release::channel::now()) } else { crate::release::channel::of_disk(&c.disk) };
+        if let Some(of) = of {
+            system = of.with(|| crate::release::machine_system(installer.is_some()));
             checked.extend(system["defaults"].as_object().cloned().unwrap_or_default());
         }
         for (k, v) in c.settings.as_object().into_iter().flatten() {
@@ -801,10 +802,17 @@ impl Machine {
         crate::versions::Macos::of(self, true)
     }
 
+    /// The channel its macOS came from; None: from a checkout or a disk image of the user's.
+    pub fn channel(&self) -> Option<&'static str> {
+        use crate::release::channel::Channel;
+        let by_disk = self.meta["disk"]["macos"].as_str().and_then(Channel::of_build);
+        by_disk.or_else(|| Channel::of_file(Path::new(self.meta["installer"].as_str()?))).map(Channel::id)
+    }
+
     pub fn summary(&self) -> Value {
         let set = self.settings();
         json!({"cpus": crate::settings::text(set, "cpus"), "memory": crate::settings::text(set, "memory"),
-               "id": self.id, "name": self.name(), "kind": self.meta["kind"], "created": self.meta["created"],
+               "id": self.id, "name": self.name(), "kind": self.meta["kind"], "created": self.meta["created"], "channel": self.channel(),
                "started": self.meta["started"], "state": self.state(),
                "macos": crate::versions::Macos::of(self, false).json()})
     }
@@ -817,7 +825,7 @@ impl Machine {
         let size = |p: &Path| std::fs::metadata(p).map(|m| json!(m.len())).unwrap_or(Value::Null);
         let mut v = json!({
             "id": self.id, "name": self.name(), "kind": self.meta["kind"], "state": state,
-            "created": self.meta["created"], "started": self.meta["started"], "macos": self.macos().json(),
+            "created": self.meta["created"], "started": self.meta["started"], "macos": self.macos().json(), "channel": self.channel(),
             "folder": self.dir, "run_folder": run,
             "disk": {"file": self.disk(), "bytes": size(&self.disk()), "from": self.meta["disk"]["from"], "base": self.meta["disk"]["base"],
                      "virtual_bytes": vdisk::virtual_size(&self.disk()), "guest_pending": vdisk::pending(self)},

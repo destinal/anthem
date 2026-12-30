@@ -760,6 +760,26 @@ pub unsafe extern "C" fn anthem_disk_json(id: *const c_char, size: *const c_char
     })
 }
 
+/// The release channel that set-up is of (release/channel.rs). NULL or "" only asks; "stable" or "experimental" chooses, which
+/// is refused while a set-up runs or where "available" is false. Answers, as the plan's "channel" does, {"chosen", "channels":
+/// [{"id", "name", "about", "warning", "release": the version downloaded or null, "installed", "folder", "available", "why_not"}]}.
+/// Each channel has a system disk of its own; choosing deletes nothing.
+///
+/// # Safety
+///
+/// The argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_setup_channel_json(channel: *const c_char) -> *mut c_char {
+    let wanted = text(channel);
+    guarded(move || {
+        use anthem_core::release::channel;
+        if !wanted.is_empty() {
+            channel::choose(channel::Channel::named(&wanted)?)?;
+        }
+        Ok(channel::describe())
+    })
+}
+
 /// Where Anathema's own parts come from: {"build": true, "checkout": "/folder" or left out
 /// (Anathema's repository)} chooses, NULL or "" only asks. Answers {"build", "chosen", "checkout", "from", "missing":
 /// [programs that building needs and this computer lacks]}. {"open": true} takes the choice back. {"look": true} asks GitHub
