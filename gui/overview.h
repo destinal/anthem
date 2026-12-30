@@ -1,16 +1,79 @@
-// The launcher's Overview page for the marked machine: a red note when its kernel panicked, and
-// boxes - what it is doing now, what it is made of, and while it runs how to reach it (adb, its
-// sockets) and where its logs are. Few words: a file by its name, the rest in its tip. All of it
-// is read from the machine's status (anthem_status_json).
+// The launcher's Details page for the marked machine: its display (live while it runs, else its
+// picture), a red note when its kernel panicked, and boxes - what it has of the host's processors and
+// memory, its devices, where it comes from, and while it runs how to reach it (adb, its sockets). A
+// file by its name, the rest in its tip. All of it is read from the machine's status (anthem_status_json).
 //
 // The layout is scribbler's overview.h (same author, GPL-2.0-or-later); what the boxes say is new.
 #pragma once
 #include "shell.h"
+#include "names.h"
+
+// The machine's picture: what its display shows, put in here while there is one to show (setLive), else
+// its own colours. A click opens its console.
+class HeroPicture : public QWidget
+{
+public:
+    std::function<void()> clicked;
+
+    HeroPicture()
+    {
+        auto *v = new QVBoxLayout(this);
+        v->setContentsMargins(1, 1, 1, 1);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        setMinimumHeight(shell::look().px(150));
+    }
+    QSize sizeHint() const override { return QSize(400, shell::look().px(330)); }
+    void setMachine(const QString &id)
+    {
+        art = shell::artOf(id);
+        update();
+    }
+    // w: the display (this takes it), or none; the one before goes
+    void setLive(QWidget *w)
+    {
+        delete live;
+        live = w;
+        if (w) {
+            w->setAttribute(Qt::WA_TransparentForMouseEvents);
+            layout()->addWidget(w);
+        }
+        setCursor(w ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        setToolTip(w ? tr("Open the console") : QString());
+        update();
+    }
+    bool isLive() const { return live; }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        const shell::Look l = shell::look();
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        if (live)
+            p.fillRect(rect(), Qt::black);
+        else
+            shell::paintArt(&p, r, art, 8);
+        p.setPen(l.line);
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(r, live ? 0 : 8, live ? 0 : 8);
+    }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (live && e->button() == Qt::LeftButton && clicked)
+            clicked();
+    }
+
+private:
+    int art = 0;
+    QPointer<QWidget> live;
+};
 
 class OverviewPage : public QScrollArea
 {
 public:
     std::function<void(const QString &)> onLogs;        // the Logs tab, with that log in front ("serial" ...)
+    HeroPicture *hero;
 
     OverviewPage()
     {
@@ -21,8 +84,8 @@ public:
         auto *page = new QWidget;
         page->setStyleSheet(shell::sheet(l));
         auto *v = new QVBoxLayout(page);
-        v->setContentsMargins(28, 22, 28, 22);
-        v->setSpacing(18);
+        v->setContentsMargins(l.px(28), l.px(20), l.px(28), l.px(20));
+        v->setSpacing(l.px(14));
 
         // the kernel panicked: its first line, and when
         panic = new QFrame;
@@ -40,7 +103,7 @@ public:
         nv->addWidget(panicLine);
         nv->addWidget(panicMore);
         nl->addLayout(nv, 1);
-        auto *console = new QPushButton(tr("Kernel console"));
+        auto *console = new QPushButton(tr("Serial log"));
         console->setProperty("shell", "bad");
         console->setCursor(Qt::PointingHandCursor);
         connect(console, &QPushButton::clicked, this, [this] { if (onLogs) onLogs(QStringLiteral("serial")); });
@@ -48,46 +111,50 @@ public:
         panic->hide();
         v->addWidget(panic);
 
-        grid = new QGridLayout;
-        grid->setSpacing(16);
-        v->addLayout(grid);
-        v->addStretch(1);
+        hero = new HeroPicture;
+        v->addWidget(hero, 1);
+        note = words(QString(), l.soft);
+        v->addWidget(note);
 
-        // Now
-        QVBoxLayout *c = card(tr("Now"));
-        now = words(QString(), l.text, QFont::DemiBold, 1.45);
-        c->addWidget(now);
-        nowMore = words(QString(), l.soft);
-        c->addWidget(nowMore);
+        grid = new QGridLayout;
+        grid->setSpacing(l.px(14));
+        v->addLayout(grid);
+
+        // System: what it has of the host's
+        QVBoxLayout *c = card(tr("System"));
+        cpus = amount(c, tr("vCPUs"), &cpuBar);
+        c->addSpacing(l.px(4));
+        ram = amount(c, tr("RAM"), &ramBar);
+        c->addSpacing(l.px(4));
+        system = new QVBoxLayout;
+        system->setSpacing(l.px(8));
+        c->addLayout(system);
         c->addStretch(1);
 
-        // What it is made of
-        c = card(tr("About"));
+        c = card(tr("Devices"));
+        disk = amount(c, tr("Virtual disk"), &diskBar);
+        c->addSpacing(l.px(4));
+        devices = new QVBoxLayout;
+        devices->setSpacing(l.px(8));
+        c->addLayout(devices);
+        c->addStretch(1);
+
+        c = card(tr("General"));
         what = new QVBoxLayout;
-        what->setSpacing(8);
+        what->setSpacing(l.px(8));
         c->addLayout(what);
         c->addStretch(1);
 
-        // Reach it
-        c = card(tr("Connect"));
+        // Reach it: while it runs
+        c = card(tr("Connections"));
+        connections = cards.last();
         reach = new QVBoxLayout;
-        reach->setSpacing(8);
+        reach->setSpacing(l.px(8));
         c->addLayout(reach);
-        adbNote = words(tr("adb has no authentication (127.0.0.1 only)."), l.waitText);
+        adbNote = words(tr("The adb service has no authentication. It is bound to 127.0.0.1."), l.waitText);
         c->addWidget(adbNote);
-        reachNote = words(QString(), l.softer);
-        c->addWidget(reachNote);
         c->addStretch(1);
-
-        // Its logs
-        c = card(tr("Logs"));
-        logs = new QVBoxLayout;
-        logs->setSpacing(8);
-        c->addLayout(logs);
-        logsNote = words(QString(), l.softer);
-        c->addWidget(logsNote);
-        c->addStretch(1);
-        c->addWidget(link(tr("Read them"), [this] { if (onLogs) onLogs(QString()); }), 0, Qt::AlignLeft);
+        connections->hide();
 
         setWidget(page);
         place();
@@ -97,45 +164,75 @@ public:
     void show(const QJsonObject &s, const shell::State &st)
     {
         const QJsonObject set = s["settings"].toObject(), run = s["run"].toObject();
+        hero->setMachine(s["id"].toString());
 
         // the panic: while its run lives
         const QJsonObject p = run["panic"].toObject();
         panic->setVisible(st.on && !p.isEmpty());
         if (!p.isEmpty()) {
             const QString at = p["at"].toDouble() > 0 ? QDateTime::fromSecsSinceEpoch(qint64(p["at"].toDouble())).toString(QStringLiteral("HH:mm:ss")) : QString();
-            panicTitle->setText(at.isEmpty() ? tr("The kernel panicked") : tr("The kernel panicked at %1").arg(at));
+            panicTitle->setText(at.isEmpty() ? tr("Guest kernel panic") : tr("Guest kernel panic at %1").arg(at));
             panicLine->setText(p["line"].toString());
-            panicMore->setText(s["state"].toString() == "panicked" ? tr("The guest is held still.") : QString());
+            panicMore->setText(s["state"].toString() == "panicked" ? tr("The VM is paused.") : QString());
             panicMore->setVisible(!panicMore->text().isEmpty());
         }
+        note->setText(st.more);
+        note->setVisible(!st.more.isEmpty());
 
-        now->setText(s.isEmpty() ? QString() : st.now);
-        nowMore->setText(st.more);
-        nowMore->setVisible(!st.more.isEmpty());
-
-        // What it is made of: a file by its name, where it is in its tip
+        // of the host's: threads, RAM
+        const int mine = set["cpus"].toString().toInt(), all = QThread::idealThreadCount();
+        cpus->setText(set.isEmpty() ? QString() : tr("%1 of %2").arg(mine).arg(all));
+        cpuBar->set(all > 0 ? double(mine) / all : 0);
+        const double gb = shell::gigabytes(set["memory"].toString()), host = shell::HostMeters::hostRam();
+        ram->setText(set.isEmpty() ? QString() : host > 0 ? tr("%1 of %2 GB").arg(QLocale().toString(gb, 'f', std::abs(gb - std::round(gb)) < 0.05 ? 0 : 1)).arg(qRound(host)) : shell::gbWords(gb));
+        ramBar->set(host > 0 ? gb / host : 0);
         QList<QStringList> rows;
+        if (!set.isEmpty()) {
+            rows << QStringList{tr("CPU model"), set["cpu"].toString().section(',', 0, 0), QString(), set["cpu"].toString()};
+            rows << QStringList{tr("Input"), names::choice("input", set["input"].toString())};
+            if (s["laptop"].isObject())
+                rows << QStringList{tr("Profile"), tr("Laptop (ACPI)")};
+        }
+        fill(system, systemRows, rows);
+
+        // its devices
+        const QJsonObject d = s["disk"].toObject();
+        const double used = d["bytes"].toDouble(), whole = d["virtual_bytes"].toDouble();
+        disk->setText(s.isEmpty() ? QString() : whole > 0 ? tr("%1 of %2 GB").arg(QLocale().toString(used / 1073741824.0, 'f', used < 10737418240.0 ? 1 : 0)).arg(qRound(whole / 1073741824.0)) : used > 0 ? shell::human(used) : QString());
+        disk->setToolTip(whole > 0 ? tr("Allocated on the host of the virtual size") : QString());
+        diskBar->set(whole > 0 ? used / whole : 0);
+        rows.clear();
+        if (!set.isEmpty()) {
+            const auto named = [&set](const char *key) { return names::choice(QLatin1String(key), set[QLatin1String(key)].toString()); };
+            rows << QStringList{tr("Controller"), named("disk_bus") + (set["disk_writes"].toString() == "discard" ? tr(", non-persistent") : QString())};
+            const int n = set["displays"].toString().toInt();
+            rows << QStringList{tr("Display"), named("gpu") + (n > 1 ? tr(", %1 displays").arg(n) : QString())};
+            const bool net = set["network"].toString() != "none", wifi = set["wifi"].toString() != "off" && !set["wifi"].toString().isEmpty();
+            rows << QStringList{tr("Network"), net ? tr("%1, %2").arg(named("network"), named("nic")) : named("network")};
+            if (wifi)
+                rows << QStringList{tr("Wi-Fi"), named("wifi")};
+            rows << QStringList{tr("Audio"), named("sound")};
+            if (!set["share"].toString().isEmpty())
+                rows << QStringList{tr("Shared folder"), set["share"].toString(), QStringLiteral("path")};
+        }
+        fill(devices, deviceRows, rows);
+
+        // Where it comes from: a file by its name, where it is in its tip
+        rows.clear();
         if (!s.isEmpty()) {
-            const QJsonObject d = s["disk"].toObject(), k = s["stick"].toObject();
-            const QString from = d["from"].toString(), base = d["base"].toString();
-            const QString size = d["bytes"].isDouble() ? QStringLiteral(" · ") + shell::human(d["bytes"].toDouble()) : QString();
-            rows << QStringList{tr("Created"), shell::whenShort(s["created"].toDouble())};
+            const QJsonObject k = s["stick"].toObject();
+            const QString from = d["from"].toString(), base = d["base"].toString(), file = d["file"].toString();
             const QString last = shell::whenShort(s["started"].toDouble());
-            rows << QStringList{tr("Last started"), last.isEmpty() ? tr("never") : last};
-            rows << QStringList{tr("Disk"), (from == "overlay" ? tr("Overlay on %1").arg(QFileInfo(base).fileName())
-                                             : from == "link" ? tr("Link to %1").arg(QFileInfo(base).fileName())
-                                             : from == "copy" ? tr("A copy of its own") : QFileInfo(d["file"].toString()).fileName()) + size,
-                                QString(), base.isEmpty() ? d["file"].toString() : tr("%1\non %2").arg(d["file"].toString(), base)};
-            if (set["disk_writes"].toString() == "discard")
-                rows << QStringList{tr("Writes"), tr("Discarded at switch-off")};
-            // (which build of macOS is on the disk, and the stick's where that is another)
+            rows << QStringList{tr("Last power-on"), last.isEmpty() ? tr("Never") : last};
+            rows << QStringList{tr("Created"), shell::whenShort(s["created"].toDouble())};
+            rows << QStringList{tr("Disk image"), from == "overlay" ? tr("Overlay on %1").arg(QFileInfo(base).fileName()) : from == "link" ? tr("Linked: %1").arg(QFileInfo(base).fileName()) : QFileInfo(file).fileName(),
+                                QString(), base.isEmpty() ? file : tr("%1\non %2").arg(file, base)};
+            if (!k["file"].toString().isEmpty())
+                rows << QStringList{tr("Boot image"), QFileInfo(k["file"].toString()).fileName(), QString(), k["file"].toString()};
+            // (the boot image is of another build of macOS than the disk)
             const QJsonObject mac = s["macos"].toObject();
-            const QString label = mac["label"].toString();
-            rows << QStringList{tr("macOS"), label.isEmpty() ? tr("not known until it has run") : label.startsWith("macOS ") ? label.mid(6) : label};
-            const bool differs = mac["match"].isBool() && !mac["match"].toBool();
-            if (differs)
-                rows << QStringList{tr("Stick's macOS"), tr("%1, not the disk's").arg(mac["stick_label"].toString().replace(QLatin1String("macOS "), QString())), QStringLiteral("wrap")};
-            rows << QStringList{tr("Stick"), k["bytes"].isDouble() ? shell::human(k["bytes"].toDouble()) : QFileInfo(k["file"].toString()).fileName(), QString(), k["file"].toString()};
+            if (mac["match"].isBool() && !mac["match"].toBool())
+                rows << QStringList{tr("Boot image OS"), tr("%1, differs from the disk").arg(mac["stick_label"].toString()), QStringLiteral("wrap")};
             rows << QStringList{tr("Folder"), s["folder"].toString(), QStringLiteral("path")};
         }
         fill(what, whatRows, rows);
@@ -153,26 +250,23 @@ public:
                                                     : QStringLiteral("%1: %2").arg(link["line"].toString(), link["phase"].toString()), QStringLiteral("wrap")};
         }
         if (st.on) {
-            for (const auto &[key, name] : {std::pair<const char *, QString>{"qmp", tr("QEMU (QMP)")}, {"vnc", tr("Display (VNC)")},
-                                            {"serial", tr("Kernel console")}, {"gdb", tr("Debugger (gdb)")}})
+            for (const auto &[key, name] : {std::pair<const char *, QString>{"qmp", tr("QMP")}, {"vnc", tr("VNC")}, {"serial", tr("Serial console")}, {"gdb", tr("GDB stub")}})
                 if (!socks[QLatin1String(key)].toString().isEmpty())
                     rows << QStringList{name, socks[QLatin1String(key)].toString(), QStringLiteral("copy")};
             if (s["vsock_cid"].isDouble())
                 rows << QStringList{tr("vsock CID"), QString::number(s["vsock_cid"].toInt()), QStringLiteral("copy")};
+            const QJsonObject lg = s["logs"].toObject();
+            for (const auto &[key, name] : {std::pair<const char *, QString>{"serial", tr("Serial log")}, {"qemu", tr("QEMU log")}})
+                if (!lg[QLatin1String(key)].toString().isEmpty())
+                    rows << QStringList{name, lg[QLatin1String(key)].toString(), QStringLiteral("copy")};
         }
         fill(reach, reachRows, rows);
         adbNote->setVisible(hasAdb);
-        reachNote->setText(s.isEmpty() ? QString() : !st.on ? tr("While it runs.") : QString());
-        reachNote->setVisible(!reachNote->text().isEmpty());
-
-        // Its logs: where the files are - while it runs
-        rows.clear();
-        const QJsonObject lg = s["logs"].toObject();
-        for (const auto &[key, name] : {std::pair<const char *, QString>{"serial", tr("Kernel console")}, {"qemu", tr("QEMU")}, {"launch", tr("Last start")}})
-            if (!lg[QLatin1String(key)].toString().isEmpty())
-                rows << QStringList{name, lg[QLatin1String(key)].toString(), QStringLiteral("copy")};
-        fill(logs, logRows, rows);
-        logsNote->setVisible(false);
+        if (connections->isHidden() == !rows.isEmpty()) {
+            connections->setVisible(!rows.isEmpty());
+            columns = 0;
+            place();
+        }
     }
 
 protected:
@@ -200,13 +294,18 @@ private:
         return w;
     }
 
-    QPushButton *link(const QString &text, std::function<void()> go)
+    // "RAM   12 of 32 GB" over a bar; the label its value is said in
+    QLabel *amount(QVBoxLayout *to, const QString &name, shell::Meter **bar)
     {
-        auto *b = new QPushButton(text);
-        b->setProperty("shell", "link");
-        b->setCursor(Qt::PointingHandCursor);
-        connect(b, &QPushButton::clicked, this, go);
-        return b;
+        auto *h = new QHBoxLayout;
+        h->addWidget(new QLabel(name));
+        h->addStretch(1);
+        QLabel *value = words(QString(), shell::look().text);
+        value->setWordWrap(false);
+        h->addWidget(value);
+        to->addLayout(h);
+        to->addWidget(*bar = new shell::Meter);
+        return value;
     }
 
     QVBoxLayout *card(const QString &title)
@@ -215,31 +314,34 @@ private:
         auto *f = new QFrame;
         f->setObjectName(QStringLiteral("shellCard"));
         auto *v = new QVBoxLayout(f);
-        v->setContentsMargins(18, 16, 18, 16);
-        v->setSpacing(10);
-        QLabel *t = words(title, l.softer, QFont::Medium);
-        QFont tf = t->font();
-        tf.setPixelSize(l.small());
-        t->setFont(tf);
+        v->setContentsMargins(l.px(18), l.px(16), l.px(18), l.px(16));
+        v->setSpacing(l.px(8));
+        QLabel *t = words(title, l.text, QFont::DemiBold);
         v->addWidget(t);
         cards << f;
         return v;
     }
 
-    // the boxes side by side as the width allows: two in a row, or one
+    // the boxes side by side as the width allows: three in a row, two, or one; the connections, with their
+    // long lines, take a row of their own
     void place()
     {
-        const int w = viewport()->width() - 56;
-        const int cols = w >= 2 * 360 + 16 ? 2 : 1;
+        const shell::Look l = shell::look();
+        const int w = viewport()->width() - 2 * l.px(28), one = l.px(270);
+        const int cols = w >= 3 * one + 2 * l.px(14) ? 3 : w >= 2 * one + l.px(14) ? 2 : 1;
         if (cols == columns)
             return;
         columns = cols;
         for (QFrame *c : std::as_const(cards))
             grid->removeWidget(c);
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < 3; i++)
             grid->setColumnStretch(i, i < cols ? 1 : 0);
-        for (int i = 0; i < cards.size(); i++)
-            grid->addWidget(cards[i], i / cols, i % cols);
+        int at = 0;
+        for (QFrame *c : std::as_const(cards)) {
+            const bool wide = c == connections || (cols == 2 && at == 2);
+            grid->addWidget(c, at / cols, wide ? 0 : at % cols, 1, wide ? cols : 1);
+            at = wide ? (at / cols + 1) * cols : at + 1;
+        }
     }
 
     static void clear(QLayout *l)
@@ -266,9 +368,9 @@ private:
         clear(to);
         const shell::Look l = shell::look();
         // the names in a column as wide as the longest of them (not under a width that keeps the boxes' columns alike)
-        int names = qRound(l.base * 6.0);
+        int column = qRound(l.base * 4.5);
         for (const QStringList &r : rows)
-            names = qMax(names, fontMetrics().horizontalAdvance(r[0]) + 6);
+            column = qMax(column, fontMetrics().horizontalAdvance(r[0]) + 6);
         for (const QStringList &r : rows) {
             const QString how = r.value(2);
             auto *h = new QHBoxLayout;
@@ -276,7 +378,7 @@ private:
             auto *k = new shell::OneLine(r[0]);
             k->setColor(l.soft);
             k->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-            k->setFixedWidth(names);
+            k->setFixedWidth(column);
             h->addWidget(k, 0, how == "wrap" ? Qt::AlignTop : Qt::AlignVCenter);      // (beside the first of several lines)
             if (how == "wrap") {
                 h->addWidget(words(r[1], l.text), 1);
@@ -309,11 +411,12 @@ private:
         }
     }
 
-    QFrame *panic;
-    QLabel *panicTitle, *panicLine, *panicMore, *now, *nowMore, *adbNote, *reachNote, *logsNote;
+    QFrame *panic, *connections;
+    QLabel *panicTitle, *panicLine, *panicMore, *note, *adbNote, *cpus, *ram, *disk;
+    shell::Meter *cpuBar, *ramBar, *diskBar;
     QGridLayout *grid;
-    QVBoxLayout *what, *reach, *logs;
+    QVBoxLayout *system, *devices, *what, *reach;
     QList<QFrame *> cards;
-    QList<QStringList> whatRows, reachRows, logRows;
+    QList<QStringList> systemRows, deviceRows, whatRows, reachRows;
     int columns = 0;
 };

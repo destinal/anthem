@@ -68,9 +68,9 @@ inline bool sure(QWidget *parent, const QString &title, const QString &text, con
 // Before a running machine is switched off: a stop is QEMU told to quit, the guest is not asked
 inline bool sureToStop(QWidget *parent, const QString &name)
 {
-    return sure(parent, QObject::tr("Anthem"), QObject::tr("Stop \"%1\"?").arg(name),
-                QObject::tr("This pulls the plug: what macOS has not written to its disk is lost."),
-                QObject::tr("Pull the plug"));
+    return sure(parent, QObject::tr("Anthem"), QObject::tr("Power off \"%1\"?").arg(name),
+                QObject::tr("Hard power-off: the guest OS is not shut down. Data not yet written to the virtual disk is lost."),
+                QObject::tr("Power off"));
 }
 
 // Stop, asked first; `then` once it is off (or the stop failed, which is said)
@@ -103,9 +103,9 @@ inline void suspendMachine(QWidget *parent, const QString &id, std::function<voi
 inline void discardMachine(QWidget *parent, const QString &id, const QString &name, std::function<void()> then)
 {
     if (id.isEmpty()
-        || !sure(parent, QObject::tr("Anthem"), QObject::tr("Throw away the saved state of \"%1\"?").arg(name),
-                 QObject::tr("It is suspended. Without its saved state it is off, as if its plug had been pulled when it was suspended: what macOS had not written to its disk is lost."),
-                 QObject::tr("Throw away")))
+        || !sure(parent, QObject::tr("Anthem"), QObject::tr("Discard the saved state of \"%1\"?").arg(name),
+                 QObject::tr("The VM is then powered off. Data the guest had not written to the virtual disk when it was suspended is lost."),
+                 QObject::tr("Discard")))
         return;
     const QByteArray i = id.toUtf8();
     async(parent, [i] { return take(anthem_discard_json(i.constData())); }, [parent, then](const QJsonObject &r) {
@@ -142,5 +142,20 @@ inline void startMachine(QWidget *parent, const QString &id, std::function<void(
         complain(parent, r);
         if (r["ok"].toBool() && !r["note"].toString().isEmpty())
             QMessageBox::information(parent, QObject::tr("Anthem"), r["note"].toString());
+    });
+}
+
+// The reset button: every device and vCPU back to its power-on state, asked first
+inline void resetMachine(QWidget *parent, const QString &id, const QString &name, std::function<void()> then)
+{
+    if (id.isEmpty()
+        || !sure(parent, QObject::tr("Anthem"), QObject::tr("Reset \"%1\"?").arg(name),
+                 QObject::tr("The guest is not asked: data it has not written to the virtual disk is lost."), QObject::tr("Reset")))
+        return;
+    const QByteArray i = id.toUtf8();
+    async(parent, [i] { return take(anthem_qmp_json(i.constData(), "system_reset", "")); }, [parent, then](const QJsonObject &r) {
+        complain(parent, r);
+        if (then)
+            then();
     });
 }

@@ -176,7 +176,10 @@ public:
             &shell::Look::waitBack, &shell::Look::waitText, &shell::Look::offBack, &shell::Look::offText, &shell::Look::noteBack,
             &shell::Look::noteLine, &shell::Look::noteTitle, &shell::Look::noteText, &shell::Look::dotOn, &shell::Look::dotWait,
             &shell::Look::dotOff, &shell::Look::badBack, &shell::Look::badLine, &shell::Look::badText, &shell::Look::badMore,
-            &shell::Look::dotBad};
+            &shell::Look::dotBad, &shell::Look::button, &shell::Look::buttonLine, &shell::Look::buttonOver, &shell::Look::field,
+            &shell::Look::meter};
+        whole = shell::sheet(a);
+        counterpart = shell::sheet(b);
         for (const auto f : fields)
             pair(a.*f, b.*f);
         pair(blend(a.line, a.text, 0.25), blend(b.line, b.text, 0.25));
@@ -204,6 +207,7 @@ public:
 
 private:
     QHash<QRgb, QColor> map;
+    QString whole, counterpart;     // the frame's own style sheet (shell::sheet) in the old and the new set
 
     bool find(const QColor &c, QColor *to) const
     {
@@ -251,7 +255,10 @@ private:
     {
         bool changed = false;
         const QString sheet = w->styleSheet();
-        if (!sheet.isEmpty()) {
+        // (exactly: in one set two of its colours can be the same, which colour by colour could not be told apart again)
+        if (!sheet.isEmpty() && sheet == whole) {
+            w->setStyleSheet(counterpart);
+        } else if (!sheet.isEmpty()) {
             const QString s = text(sheet, &changed);
             if (changed)
                 w->setStyleSheet(s);
@@ -334,7 +341,7 @@ public:
         trace = envSet("APPEARANCE_TRACE");
         originalStyle = QApplication::style()->name();
         Mode m = Mode::System;
-        parseMode(QSettings().value("preferences/appearance", "system").toString(), &m);
+        parseMode(QSettings().value("preferences/appearance", "dark").toString(), &m);
         kept = m;
         if (envSet("APPEARANCE")) {
             if (parseMode(envValue("APPEARANCE"), &m))

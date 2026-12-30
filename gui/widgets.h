@@ -322,6 +322,7 @@ public:
     }
 
     static QString wayOut() { return QStringLiteral("Ctrl+Alt+G"); }
+    static QString fullScreenKeys() { return QStringLiteral("Ctrl+Alt+F"); }
 
     // Whether the desktop's own shortcuts (Super, Alt+Tab ...) go to the guest too while the screen has
     // the keyboard: asked of the window system, which may say no (Preferences)
@@ -378,6 +379,8 @@ public:
     QSize screenSize() const { return live() ? pic : fallback; }
     // the picture comes as a dma-buf and is drawn by the graphics card
     bool onGpu() const { return native && !glFailed; }
+    // changes of the picture in the last second; -1 where nothing counts them (VNC)
+    int rate() const { return native ? anthem_screen_rate(screen) : -1; }
     // the keys go to the guest now
     bool hasKeyboard() const { return hasFocus(); }
     void takeKeyboard() { setFocus(Qt::OtherFocusReason); }
@@ -388,6 +391,7 @@ public:
     }
     std::function<void()> onResize;         // the screen's own size became known or changed
     std::function<void(bool)> onKeyboard;   // the keys go to the guest from now on, or no longer
+    std::function<void()> onFullScreen;     // Ctrl+Alt+F: full screen on or off (the window's to do)
 
     QSize sizeHint() const override { return zoom > 0 ? screenSize() * zoom : screenSize(); }
 
@@ -1005,6 +1009,11 @@ protected:
         const Qt::KeyboardModifiers m = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier);
         if (e->key() == Qt::Key_G && m == (Qt::ControlModifier | Qt::AltModifier)) {      // the way out
             giveKeyboardBack();
+            return;
+        }
+        if (e->key() == Qt::Key_F && m == (Qt::ControlModifier | Qt::AltModifier) && onFullScreen) {
+            if (!e->isAutoRepeat())
+                QTimer::singleShot(0, this, onFullScreen);
             return;
         }
         key(e, true);
