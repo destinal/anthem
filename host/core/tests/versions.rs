@@ -384,7 +384,7 @@ fn a_channel_takes_only_what_its_own_key_signed() {
     std::env::remove_var("ANTHEM_PREVIEW_TEST_KEY");
     let d = channel::describe();
     assert_eq!((&d["chosen"], &d["channels"][0]["how"], &d["channels"][1]["how"], &d["channels"][1]["available"]), (&json!("stable"), &json!("release"), &json!("build"), &json!(true)), "{d}");
-    assert!(d["channels"][1]["release"].is_null() && d["channels"][1]["note"].as_str().is_some_and(|n| n.contains("built on this PC")), "{d}");
+    assert!(d["channels"][1]["release"].is_null() && d["channels"][1]["note"].as_str().is_some_and(|n| n.contains("built on this host")), "{d}");
     let run = || {
         let said = std::cell::RefCell::new(String::new());
         let r = release::run(false, Some("get"), &|| panic!("no account is asked for"), &|v| said.borrow_mut().push_str(&v.to_string()), &|_| false, false);

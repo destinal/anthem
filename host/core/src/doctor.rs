@@ -301,6 +301,9 @@ pub fn judge(f: &Facts) -> Vec<Check> {
         "sudo modprobe udmabuf",
     ));
     out.push(match &f.vulkan {
+        _ if matches!(f.qemu, Some((_, false, _))) => {
+            Check::new("vulkan", "Guest graphics", Level::Ok, "gpu=auto: Standard VGA", "macOS finds a virtio-gpu only in Anthem's own QEMU.")
+        }
         Ok((kind, at)) if crate::graphics::proven(kind) => {
             Check::new("vulkan", "Guest graphics", Level::Ok, format!("gpu=auto: virtio-gpu with 3D acceleration (Vulkan driver {kind})"), at.clone())
         }
@@ -531,6 +534,8 @@ mod tests {
         let says = |v| judge(&Facts { vulkan: v, ..good() }).into_iter().find(|c| c.id == "vulkan").unwrap().says;
         assert_eq!(says(Ok(("nvidia", "/icd".into()))), "gpu=auto: virtio-gpu, 2D");
         assert_eq!(says(Err("none".into())), "gpu=auto: virtio-gpu, 2D");
+        let stock = judge(&Facts { qemu: Some(("/usr/bin/qemu-system-x86_64".into(), false, "QEMU emulator version 11.2.0".into())), ..good() });
+        assert_eq!(stock.into_iter().find(|c| c.id == "vulkan").unwrap().says, "gpu=auto: Standard VGA");
         assert!(says(Ok(("amd", "/icd".into()))).contains("3D acceleration (Vulkan driver amd)"));
         let warn = || vec![Check::new("zc-list", "", Level::Warn, "", ""), Check::new("zc-dev", "", Level::Ok, "", "")];
         assert_eq!(only_3d(warn(), false).iter().map(|c| c.level).collect::<Vec<_>>(), [Level::Info, Level::Ok]);

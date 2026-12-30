@@ -39,9 +39,9 @@ const NEEDS_GB: u64 = 72;
 pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded from Apple and put together on this computer, the way Anathema's installer does it on a PC.";
 
 /// Where everything comes from: said by the wizard and by `anthem setup`, in these words.
-pub const FROM_APPLE: &str = "macOS itself is always downloaded from Apple to this computer, after you've read Apple's licence, and put together here. One part of Apple's does not come from Apple's own servers: the Kernel Debug Kit, with the kernel and Apple's drivers. Anathema's installer downloads it from a copy on GitHub that is not Apple's, and checks it against a fixed checksum. Anthem never contains or shares any of this.";
-pub const FROM_ANATHEMA: &str = "Anathema's own parts (installer, translator, drivers, graphics) are downloaded from Anathema's release page.";
-pub const BUILT_HERE: &str = "Anathema's own parts (engine, translator, drivers, graphics) are built on this computer from its source code. Its companion app, which only a Mac can build, comes from Anathema's release page.";
+pub const FROM_APPLE: &str = "macOS is always downloaded from Apple to this host, after you have accepted Apple's licence, and assembled here. One of Apple's components does not come from Apple's servers: the Kernel Debug Kit, with the kernel and Apple's drivers. Anathema's installer downloads it from a copy on GitHub that is not Apple's, and verifies it against a fixed checksum. Anthem never contains or distributes any of this.";
+pub const FROM_ANATHEMA: &str = "Anathema's own components (installer, translator, drivers, graphics) are downloaded from Anathema's release page.";
+pub const BUILT_HERE: &str = "Anathema's own components (engine, translator, drivers, graphics) are built on this host from source. Its companion app, which only a Mac can build, comes from Anathema's release page.";
 
 pub struct Step {
     pub id: &'static str,
@@ -53,9 +53,9 @@ pub struct Step {
 const STEPS: [Step; 5] = [
     Step { id: "get", title: "Anathema's installer", about: "The published installer (150 to 300 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
     // only where the user chose it (parts.rs). Its time: PARTS_MINUTES
-    Step { id: "parts", title: "Building Anathema's parts", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source code. This keeps the CPU busy: 71 to 106 minutes were measured on a PC with 20 threads, longer on others.", minutes: 90 },
+    Step { id: "parts", title: "Building Anathema's components", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source code. This keeps the CPU busy: 71 to 106 minutes were measured on a PC with 20 threads, longer on others.", minutes: 90 },
     Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers.", minutes: 15 },
-    Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and recompiles its arm64 programs to x86-64. Done once, not for every virtual machine.", minutes: 15 },
+    Step { id: "make", title: "Preparing macOS for this host", about: "Unpacks macOS and recompiles its arm64 programs to x86-64. Done once, not for every virtual machine.", minutes: 15 },
     Step { id: "disk", title: "The system disk", about: "The base image: every virtual machine is a linked clone of it.", minutes: 6 },
 ];
 
@@ -235,7 +235,7 @@ pub fn new_machine(source: &str) -> Value {
     let by_hand = source == "installer";
     let of = if by_hand { Some(channel::now()) } else { channel::of_disk(Path::new(source)) };
     let system = of.map_or(Value::Null, |c| c.with(|| machine_system(by_hand)));
-    json!({"settings": settings::describe_for(&system, &json!({})), "gpu_auto": crate::graphics::for_new(&system),
+    json!({"settings": settings::describe_for(&system, &json!({})), "defaults": system["defaults"], "gpu_auto": crate::graphics::for_new(&system),
         "gpu_std": if by_hand { None } else { crate::graphics::std_why(&system) }})
 }
 

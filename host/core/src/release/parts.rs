@@ -191,7 +191,7 @@ pub fn missing() -> Vec<String> {
 
 pub fn check() -> Result<()> {
     let m = missing();
-    ensure!(m.is_empty(), "Building Anathema's parts needs programs that this computer doesn't have yet: {}. Install them with your system's package manager, or use the released parts", m.join(", "));
+    ensure!(m.is_empty(), "Building Anathema's components needs programs that this host doesn't have yet: {}. Install them with your system's package manager, or use the released binaries", m.join(", "));
     Ok(())
 }
 
@@ -222,7 +222,7 @@ pub fn source() -> Result<()> {
 }
 
 fn published(repository: &str, commit: Option<&str>) -> Result<()> {
-    ensure!(has_script(repository, commit)?, "The source text that Anathema has published so far ({}) can't be built on your computer yet: the program that builds all its parts is not in it. Use Anathema's released parts for now, or name a folder with a newer copy of Anathema", repository.trim_start_matches("https://"));
+    ensure!(has_script(repository, commit)?, "The source code Anathema has published so far ({}) can't be built on this host yet: the script that builds all its components is not in it. Use the released binaries for now, or name a folder with a newer checkout of Anathema", repository.trim_start_matches("https://"));
     Ok(())
 }
 
@@ -661,7 +661,7 @@ mod tests {
         at(&theirs, &["commit", "-qm", "one"]);
         let url = format!("file://{}", theirs.display());
         let why = published(&url, None).unwrap_err().to_string();
-        assert!(why.contains("can't be built on your computer yet"), "{why}");
+        assert!(why.contains("can't be built on this host yet"), "{why}");
         assert_eq!(offered_by(&url, None), "not-yet");
         assert_eq!(offered_by(&format!("{url}-nowhere"), None), "unreachable");
         std::fs::write(theirs.join(SCRIPT), "x\n").unwrap();

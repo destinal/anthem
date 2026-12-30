@@ -30,7 +30,7 @@ const STABLE_KEY: &str = "bo++Osqea+ROdaIokT0764V8K63te7v+SF35kVCUTZw=";
 const EXPERIMENTAL_KEY: Option<&str> = None;
 
 /// (measured: docs/DESIGN.md)
-const SELF_BUILT: &str = "No signed preview has been published yet, so 0.2.0 is built on this PC from its source code: 1 to 2 hours longer than Stable, 12 GB more disk space during set-up. It needs build tools (named below if any is missing) and, in addition, your acceptance of Apple's licence for the macOS SDK.";
+const SELF_BUILT: &str = "No signed preview has been published yet, so it is built on this host from source: 1 to 2 hours longer than Stable, 12 GB more disk space during set-up. It needs build tools (named below if any is missing) and, in addition, your acceptance of Apple's licence for the macOS SDK.";
 
 thread_local!(static MEANT: Cell<Option<Channel>> = const { Cell::new(None) });
 static FIXED: OnceLock<Channel> = OnceLock::new();
@@ -102,7 +102,7 @@ impl Channel {
     pub fn about(self) -> &'static str {
         match self {
             Stable => "Anathema's final releases (github.com/summythq/anathema).",
-            Experimental if self.self_built() => "Anathema 0.2.0, the next version, built on this PC from the fork it is developed in (github.com/destinal/anathema).",
+            Experimental if self.self_built() => "Anathema 0.2.0, the next version, from the fork it is developed in (github.com/destinal/anathema).",
             Experimental => "Previews of Anathema 0.2.0, the next version, from the fork it is developed in (github.com/destinal/anathema).",
         }
     }

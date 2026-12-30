@@ -96,10 +96,10 @@ fn accounts_that_can_be_made() {
 fn the_texts_name_both_sources() {
     let p = plan();
     let (apple, own) = (p["from_apple"].as_str().unwrap(), p["from_anathema"].as_str().unwrap());
-    assert!(apple.contains("always downloaded from Apple to this computer") && apple.contains("licence") && apple.contains("never contains or shares"));
+    assert!(apple.contains("always downloaded from Apple to this host") && apple.contains("licence") && apple.contains("never contains or distributes"));
     // (the one part of Apple's that comes from elsewhere is named wherever this text is shown)
     assert!(apple.contains("Kernel Debug Kit") && apple.contains("a copy on GitHub that is not Apple's") && apple.contains("fixed checksum"), "{apple}");
-    assert!(own.contains("Anathema's own parts (installer, translator, drivers, graphics)"));
+    assert!(own.contains("Anathema's own components (installer, translator, drivers, graphics)"));
     let wizard = include_str!("../../../../gui/wizard.h");
     assert!(wizard.contains(r#"plan["from_apple"]"#) && wizard.contains(r#"plan["from_anathema"]"#));
     let terminal = setup::plan_text(&p);

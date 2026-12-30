@@ -96,7 +96,7 @@ pub fn plan_text(p: &Value) -> String {
     }
     if let Some(m) = p["parts"]["missing"].as_array().filter(|m| !m.is_empty()) {
         let m: Vec<&str> = m.iter().filter_map(|m| m.as_str()).collect();
-        s.push_str(&format!("Building Anathema's parts needs programs that this computer doesn't have yet: {}\n", m.join(", ")));
+        s.push_str(&format!("Building Anathema's components needs programs that this host doesn't have yet: {}\n", m.join(", ")));
     }
     if let Some(t) = p["left_behind"].as_str() {
         s.push_str(&format!("{t}\n"));
