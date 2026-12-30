@@ -8,7 +8,7 @@
 //!   <work>/release/source/anathema     our own copy: what the user named is only read
 //!   <work>/release/source/work         downloads and builds, gone once the system disk is made
 
-use super::{done, engine, home, jobs, note, revoked, state, sys};
+use super::{channel, done, engine, home, jobs, note, revoked, state, sys};
 use crate::setup::{self, Licence, Say};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -47,9 +47,9 @@ fn choice() -> Value {
     std::fs::read(file()).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_else(|| json!({}))
 }
 
-/// The parts are to be built here.
+/// The parts are to be built here: the user's choice, or the only way there is (no preview to fetch: channel.rs).
 pub fn building() -> bool {
-    choice()["build"] == true
+    choice()["build"] == true || channel::now().self_built()
 }
 
 /// The checkout the user named.
@@ -147,7 +147,7 @@ pub fn choose(build: bool, checkout: Option<&Path>, sdk: Option<&Path>) -> Resul
 
 /// Somebody chose, or a set-up was started with what the window proposed: from then on nothing is proposed any more.
 pub fn chosen() -> bool {
-    file().is_file()
+    file().is_file() || channel::now().self_built()
 }
 
 /// What a started set-up goes by, written down where nobody chose: the released parts.

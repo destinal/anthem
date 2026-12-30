@@ -305,9 +305,6 @@ pub fn start_job(account: Option<&Account>) -> Result<()> {
         bail!("a set-up of {} is running already", r.label());
     }
     refuse_changes(if account.is_some() { &["the new account"] } else { &[] })?;
-    if let Some(why) = channel::now().why_not() {
-        bail!("{why}");
-    }
     if let Some(a) = account.filter(|_| !done("make")) {
         a.check()?;
     }
@@ -341,9 +338,6 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
         outer(&v);
     };
     let v = version();
-    if let Some(why) = channel::now().why_not().filter(|_| disk().is_none()) {
-        bail!("{why}");
-    }
     if let Some(o) = only.filter(|o| !steps().iter().any(|s| s.id == *o)) {
         bail!("there is no step \"{o}\" (anthem setup lists them)");
     }
@@ -565,9 +559,9 @@ fn sha256(path: &Path) -> Result<String> {
 fn get(say: Say) -> Result<()> {
     let line = |t: String| say(&json!({"kind": "line", "id": "get", "text": t}));
     line(FROM_ANATHEMA.into());
-    let from = channel::now();
-    // (first of all: without a key of its own a channel fetches nothing)
-    let key = from.key().ok_or_else(|| anyhow!(from.why_not().unwrap_or_default()))?;
+    let from = channel::now().source();
+    // (first of all: without a key a channel fetches nothing)
+    let key = from.key().context("there is no key to check this channel's releases with")?;
     let base = match from.folder() {
         Some(f) => f,
         None => {
@@ -583,6 +577,9 @@ fn get(say: Say) -> Result<()> {
     ensure!(!base.starts_with(from.downloads()) || base.ends_with(&format!("/installer-v{version}")), "the release is of another version than its name says");
     line(format!("Anathema {version}; the signature is good"));
     revoked::check(&version)?;
+    if channel::now().self_built() {
+        line("Of this release only the companion app and the licence texts are used; the rest is built here".into());
+    }
     let dir = home().join("engine");
     std::fs::create_dir_all(&dir)?;
     // one fetched half goes on where it stopped; a wrong one is said and thrown away

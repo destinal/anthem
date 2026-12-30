@@ -91,7 +91,7 @@ in the window (the commands are there: "PCI and USB passthrough").
 ## Build
 
 In one go, from nothing to the first machine (it names the packages that are missing and asks before it installs them with sudo;
-`start.sh experimental` takes the preview of Anathema's next version instead):
+`start.sh experimental` takes Anathema's next version instead):
 
     git clone https://github.com/destinal/anthem && anthem/start.sh
 
@@ -147,7 +147,7 @@ folder of its own (72 GB free again), and name that folder each time you use it:
 A machine starts only on the system disk it was made from. If that disk is gone or was replaced, Anthem says so and doesn't start it.
 
 Anathema's own parts (translator, drivers, graphics) come from its release page. To build them on your computer instead
-(40 to 70 minutes longer, 30 GB more while it builds; the programs it needs are named before anything starts):
+(1 to 2 hours longer, 12 GB more disk space during set-up; the programs it needs are named before anything starts):
 
     anthem setup run parts=build                      # commit e58b6b412 of github.com/destinal/anathema
     anthem setup run parts=build checkout=DIR         # your own copy; it is only read
@@ -167,7 +167,9 @@ version from the fork it is developed in, signed with a key of their own that An
 
 Each channel has a system disk of its own (`release` and `experimental` in Anthem's work folder), so both can be set up side by side,
 each with its own disk space. A machine stays with the channel it was created from. As long as no preview is published that this
-version of Anthem has a key for, the experimental channel can't be chosen, and Anthem says so.
+version of Anthem has a key for, the experimental channel builds Anathema 0.2.0 on your computer from the public source (commit
+above). Only the companion app and the licence texts come from the newest final release. That takes 1 to 2 hours
+longer than Stable, needs 84 GB of free disk space instead of 72 and asks for Apple's licence for the macOS SDK in addition.
 
 Before a release is set up, Anthem reads Anathema's signed list of withdrawn releases. A withdrawn one is refused, and without
 a list that can be checked nothing is set up.

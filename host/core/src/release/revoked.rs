@@ -45,7 +45,7 @@ fn read(list: &[u8], sig: &[u8], key: &str) -> Result<(u64, Vec<String>)> {
 
 /// Ok only when the channel's list is good and does not name `version` ("0.2.0-preview.1" is of 0.2.0).
 pub(super) fn check(version: &str) -> Result<()> {
-    let from = channel::now();
+    let from = channel::now().source();
     let list = || -> Result<Vec<String>> {
         let base = from.folder().unwrap_or_else(|| format!("{}/revoked", from.downloads()));
         let key = from.key().context("no key")?;

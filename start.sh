@@ -4,7 +4,7 @@
 # them for this user, sets macOS up and makes the first machine. Run again, it goes on where it was.
 # usage: start.sh [stable|experimental] [--build-only]
 #   stable         Anathema's newest final release (the default)
-#   experimental   the newest preview of its next version, with a system disk of its own
+#   experimental   Anathema's next version (built on this PC while no signed preview exists), with a system disk of its own
 #   --build-only   checks, builds and installs Anthem; no macOS
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); CHANNEL=stable; ONLY=0
