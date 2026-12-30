@@ -6,7 +6,7 @@
 
 use anthem_core::machine::{Create, DiskFrom, Machine, Tie};
 use anthem_core::hostdev::Host;
-use anthem_core::{laptop, passthrough, paths, rfb, settings};
+use anthem_core::{identity, laptop, passthrough, paths, rfb, settings};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -343,6 +343,41 @@ pub unsafe extern "C" fn anthem_laptop_set_json(id: *const c_char, changes_json:
 pub unsafe extern "C" fn anthem_laptop_touch_json(id: *const c_char, fingers_json: *const c_char) -> *mut c_char {
     let (id, fingers) = (text(id), text(fingers_json));
     guarded(move || laptop::touch(&Machine::open(&id)?, &parsed(&fingers)?).map(|_| json!({})))
+}
+
+// ---- the machine identity (identity.rs)
+
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_identity_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || identity::info(&Machine::open(&id)?))
+}
+
+/// New random values, by the generator of Anathema 0.2.0. Nothing is written.
+#[no_mangle]
+pub extern "C" fn anthem_identity_random_json() -> *mut c_char {
+    guarded(|| Ok(identity::random()?.json()))
+}
+
+/// `values`: {"model", "board_id", "serial", "mlb", "rom", "uuid"}, or NULL or "": the identity is taken out.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_identity_set_json(id: *const c_char, values_json: *const c_char) -> *mut c_char {
+    let (id, values) = (text(id), text(values_json));
+    guarded(move || {
+        let mut m = Machine::open(&id)?;
+        if values.is_empty() {
+            identity::remove(&mut m)?;
+            return Ok(json!({"fields": {}}));
+        }
+        identity::set(&mut m, &parsed(&values)?)
+    })
 }
 
 // ---- the screen

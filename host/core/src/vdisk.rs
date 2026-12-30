@@ -108,7 +108,7 @@ const SECTOR: u64 = 512;
 /// The protective MBR, the header and the table.
 const HEAD: u64 = 34 * SECTOR;
 
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     !data.iter().fold(!0u32, |c, b| (0..8).fold(c ^ u32::from(*b), |c, _| (c >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(c & 1))))
 }
 

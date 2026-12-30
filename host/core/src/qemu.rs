@@ -477,6 +477,11 @@ fn arguments(
         add(&["-gdb", &sock(ends, "gdb")]);
     }
 
+    // the system UUID of the machine identity (identity.rs): SMBIOS type 1, which Anathema's loader gives macOS
+    if let Some(u) = crate::identity::uuid(m) {
+        add(&["-uuid", u]);
+    }
+
     // ---- firmware, stick, disk
     add(&["-drive", &format!("if=pflash,format=raw,readonly=on,file={}", commas(&code.to_string_lossy()))]);
     add(&["-drive", &format!("if=pflash,format=raw,file={}", commas(&vars.to_string_lossy()))]);

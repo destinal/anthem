@@ -13,6 +13,7 @@
 #include "actions.h"
 #include "names.h"
 #include "devices.h"
+#include "identity.h"
 
 // A switch, as on a phone: on at the right.
 class Switch : public QAbstractButton
@@ -221,6 +222,8 @@ public:
                 it = it->second ? std::next(it) : said.erase(it);
             refreshItems();
         }
+        if (identity)
+            identity->load();
         if (devices) {      // (Attach means another thing now)
             shown.clear();
             rebuild();
@@ -239,6 +242,8 @@ public:
             choosePage(arg);
         else if (what == "advanced")
             advanced->setChecked(arg == "on");
+        else if (what == "identity" && identity)
+            identity->press(arg);
         else if (what == "device" && devices)
             devices->press(arg);
         else if (what == "expand")
@@ -377,8 +382,8 @@ private:
                 keys[n.page] << v.toObject()["key"].toString();
         }
         // (the host's devices: lists of their own, whatever settings there are beside them)
-        const QString usb = names::pages()[4], pci = names::pages()[5];
-        there.removeIf([&](const QString &p) { return !keys.contains(p) && (data.isEmpty() || (p != usb && p != pci)); });
+        const QString usb = names::pages()[4], pci = names::pages()[5], ids = names::pages()[8];
+        there.removeIf([&](const QString &p) { return !keys.contains(p) && (data.isEmpty() || (p != usb && p != pci && p != ids)); });
         if (!there.contains(page))
             page = there.value(0);
         for (const QString &name : std::as_const(there)) {
@@ -402,6 +407,9 @@ private:
         if (page == names::pages()[1] && !mine.isEmpty())
             groups->addWidget(diskRow());
         devices = nullptr;
+        identity = nullptr;
+        if (page == ids)
+            groups->addWidget(identity = new settings::Identity(id));
         if (page == usb || page == pci)
             groups->addWidget(devices = new settings::HostDevices(page == usb ? settings::HostDevices::Usb : settings::HostDevices::Pci, id, running));
         for (const QString &key : std::as_const(mine)) {
@@ -850,5 +858,6 @@ private:
     QTimer *timer;
     quint64 asks = 0;               // the answers asked for so far: only the last one counts
     settings::HostDevices *devices = nullptr;   // on the USB and PCI pages
+    QPointer<settings::Identity> identity;
     bool asking = false, running = false;
 };

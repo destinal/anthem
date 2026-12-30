@@ -517,6 +517,16 @@ impl Machine {
                 say("The stick: a copy");
                 copy_file(&c.stick, &dir.join("stick.img"))?;
             }
+            // a machine made from another one's disk or stick does not carry its identity on (identity.rs). A linked
+            // disk is that machine's disk itself and stays as it is.
+            let copies = [(!own_boot).then(|| (dir.join("stick.img"), false)), (own_boot && installer.is_none() && c.disk_from != DiskFrom::Link).then(|| (disk.clone(), true))];
+            for (medium, is_disk) in copies.into_iter().flatten() {
+                match crate::identity::strip(&medium, is_disk, &dir) {
+                    Ok(true) => say("The source had a machine identity (serial number): it is not copied; this machine has none"),
+                    Ok(false) => {}
+                    Err(e) => say(&format!("Warning: could not look for a machine identity in the copy ({e:#}); look at Settings, Machine identity")),
+                }
+            }
             let mut meta = json!({"name": name, "kind": c.kind, "created": now(), "disk": how, "settings": Value::Object(checked)});
             if own_boot {
                 meta["boot"] = json!("disk");

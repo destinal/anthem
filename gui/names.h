@@ -25,7 +25,8 @@ struct Name {
 inline QStringList pages()
 {
     return {QObject::tr("System"), QObject::tr("Storage"), QObject::tr("Display"), QObject::tr("Network"),
-            QObject::tr("USB"), QObject::tr("PCI passthrough"), QObject::tr("Sharing and audio"), QObject::tr("Debugging")};
+            QObject::tr("USB"), QObject::tr("PCI passthrough"), QObject::tr("Sharing and audio"), QObject::tr("Debugging"),
+            QObject::tr("Machine identity")};
 }
 
 inline const QList<QPair<QString, Name>> &table()

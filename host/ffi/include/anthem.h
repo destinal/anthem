@@ -59,6 +59,9 @@ char *anthem_setup_answer_json(const char *sha256, int agree);
  *   set: any of charge ac battery lid brightness auto speed, and "press" ("sleep", "power", "brightness-up",
  *           "brightness-down"); answers the state after it. On a machine that is off: what it starts with.
  *   touch: the fingers on the touchpad at one moment, [{"slot":0,"what":"begin|move|end","x":0..1,"y":0..1}] */
+char *anthem_identity_json(const char *id);
+char *anthem_identity_random_json(void);
+char *anthem_identity_set_json(const char *id, const char *values_json); /* NULL or "": taken out */
 char *anthem_laptop_json(const char *id);
 char *anthem_laptop_set_json(const char *id, const char *changes_json);
 char *anthem_laptop_touch_json(const char *id, const char *fingers_json);

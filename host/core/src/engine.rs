@@ -545,6 +545,7 @@ pub fn build_stick(m: &mut Machine, say: &dyn Fn(&str)) -> Result<Value> {
     }
     let new = m.dir.join("stick.img.new");
     std::fs::copy(&made, &new)?;
+    crate::identity::carry(&m.stick(), &new, &m.dir).context("carrying the machine identity over to the new stick")?;
     let _ = std::fs::rename(m.stick(), m.dir.join("stick.prev.img"));
     std::fs::rename(&new, m.stick())?;
     let about = json!({"built": crate::machine::now(), "macos": v.build, "engine": d["commit"], "boot_uuid": uuid,
