@@ -30,6 +30,7 @@ pub mod setup;
 pub mod suspend;
 pub mod term;
 pub mod tweak;
+pub mod vdisk;
 pub mod versions;
 #[cfg(unix)]
 pub mod vncserve;

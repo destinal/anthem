@@ -20,6 +20,7 @@ char *anthem_set_settings_json(const char *id, const char *changes_json);
 
 typedef void (*anthem_line_cb)(const char *line, void *user);
 char *anthem_create_json(const char *options_json, anthem_line_cb line, void *user);
+char *anthem_disk_json(const char *id, const char *size); /* the virtual disk; size "200G": increased, the machine powered off; NULL or "": only asked */
 
 char *anthem_start_json(const char *id);
 char *anthem_stop_json(const char *id);

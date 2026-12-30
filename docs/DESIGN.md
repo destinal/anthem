@@ -86,10 +86,30 @@ machine's, not the system's:
 | The volume's making | in the installer | the same steps here; the inputs are deleted before the disk is written |
 | Where it is written | a disk, or a partition beside another system | a whole disk image. The engine's `--target` (a partition) needs root, so it isn't offered |
 | Language, region, keyboard | asked by the installer | not passed to the engine: macOS starts with its defaults |
+| Virtual disk | the whole drive | 128 GB unless `disk_size=` says otherwise; see below |
 | Processors used | all | two fewer than there are (32 at most), so the desktop stays usable |
 | A broken network | the installer tries again for a while | the step stops after 60 s without data and keeps what is there; starting set-up again goes on from it |
 
 `ANTHEM_RELEASE_FROM`, `_MEDIA` and `_TEST_KEY` are for tests: only in debug builds and with `--cfg anthem_test`.
+
+### Virtual disk size
+
+A set-up system is one image; each machine made from it has a qcow2 overlay whose virtual size may be larger. The size is
+chosen at set-up (`anthem setup run disk_size=256G`, the default of the machines made from it), for one machine
+(`anthem create ... disk_size=256G`), or later while the machine is powered off (`anthem disk ID size=300G`). It is
+dynamically allocated: the host's storage holds what the guest has written, and a size above the free space on the host is a
+warning, not an error.
+
+Growing is two steps (host/core/src/vdisk.rs). The host enlarges the qcow2 and moves the backup GPT to the new last sector,
+in the overlay only: the base image is not written to. The guest then extends its APFS container
+(`diskutil apfs resizeContainer <store> 0`): with `adb=on` Anthem runs that at the next start, without it `anthem disk`
+prints the command to run once in Terminal. The file `disk-grow` in the machine's folder says that this is still to be done.
+A smaller size is refused: APFS would have to be shrunk from inside first, and a mistake costs the guest's data.
+
+Tried with Anathema 0.2.0's system (macOS 27.3): 80 GB at set-up, 260 GB at creation, then 300 GB; it booted from the disk each
+time, and the running system extended its container from 85.9 to 321.6 GB (diskutil's units) in 22 seconds, volumes verified before and after.
+
+The lowest size is 64 GB: the set-up system has 26.6 GB on its disk, and what is left has to hold swap, an account's files and apps.
 
 ## What comes from where
 

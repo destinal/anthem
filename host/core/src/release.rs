@@ -11,7 +11,7 @@
 
 use crate::settings;
 use crate::setup::{self, Licence, Say};
-use crate::versions::Version;
+use crate::{vdisk, versions::Version};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -30,8 +30,6 @@ const RELEASES: &str = "https://api.github.com/repos/summythq/anathema/releases?
 const DOWNLOADS: &str = "https://github.com/summythq/anathema/releases/download";
 /// Far above a real SHA256SUMS (2 KB).
 const MAX_SUMS: u64 = 64 * 1024;
-/// The size the guest sees; the file takes only what is written.
-const DISK_BYTES: u64 = 128 << 30;
 /// Free space for all of it, the finished disk included (0.1.3 measured: docs/DESIGN.md).
 const NEEDS_GB: u64 = 85;
 
@@ -72,6 +70,8 @@ pub struct Account {
     pub autologin: bool,
     /// Anthem's helper (`HELPER`) is put into the new system: a command line there as its administrator, without a password.
     pub helper: bool,
+    /// The system disk's virtual size in bytes (vdisk.rs); 0: the default.
+    pub disk: u64,
 }
 
 /// The program inside macOS that Anthem copies files, opens shared folders and sets the clock with (guest/adbd). Whoever
@@ -85,13 +85,14 @@ pub const HELPER_ABOUT: &str = "For copying files in and out, shared folders tha
 impl Account {
     pub fn from_json(v: &Value) -> Result<Account> {
         let word = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        let a = Account { user: word("user"), full_name: word("full_name"), password: word("password"), autologin: v["autologin"] == true, helper: v["helper"] == true };
+        let a = Account { user: word("user"), full_name: word("full_name"), password: word("password"), autologin: v["autologin"] == true, helper: v["helper"] == true,
+            disk: vdisk::chosen(&word("disk_size"), vdisk::MIN)? };
         a.check()?;
         Ok(a)
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"user": self.user, "full_name": self.full_name, "password": self.password, "autologin": self.autologin, "helper": self.helper})
+        json!({"user": self.user, "full_name": self.full_name, "password": self.password, "autologin": self.autologin, "helper": self.helper, "disk_size": if self.disk == 0 { String::new() } else { format!("{}G", self.disk / vdisk::GIB) }})
     }
 
     /// Said before anything is fetched; the engine has the last word.
@@ -232,7 +233,7 @@ pub fn plan() -> Value {
         "needs_gb": if disk().is_some() || setup::running(&v) { 0 } else { needs_gb() }, "account": state()["user"], "account_name": state()["full_name"], "wants": state()["wants"],
         // (null: not known before the installer is here)
         "autologin": engine_name().is_some().then(|| engine_has("--autologin") || engine_has("--test-autologin")),
-        "helper": engine_name().is_some().then(|| engine_has("--test-vm")), "helper_about": HELPER_ABOUT, "installer": installer_image(),
+        "helper": engine_name().is_some().then(|| engine_has("--test-vm")), "helper_about": HELPER_ABOUT, "virtual_disk": vdisk::limits(setup::free_gb(&sys()).map(|g| g * vdisk::GIB)), "installer": installer_image(),
         "from_apple": FROM_APPLE, "from_anathema": if parts::building() { BUILT_HERE } else { FROM_ANATHEMA },
         "parts": {"build": parts::building(), "checkout": parts::checkout(), "from": parts::from(),
                   "missing": if parts::building() && !done("parts") { parts::missing() } else { Vec::new() }},
@@ -339,7 +340,7 @@ pub fn run(anyway: bool, only: Option<&str>, account: &dyn Fn() -> Result<Accoun
     if !account.user.is_empty() {
         note("user", json!(account.user))?;
         note("full_name", json!(account.full_name))?;
-        note("wants", json!({"autologin": account.autologin, "helper": account.helper}))?;
+        note("wants", json!({"autologin": account.autologin, "helper": account.helper, "disk_gb": account.disk / vdisk::GIB}))?;
     }
     if only.is_none_or(|o| o != "get") {
         // (what was started stays as it was started, whatever is proposed to others later)
@@ -927,7 +928,7 @@ fn make(account: &Account, log: &Path, say: Say) -> Result<()> {
     let mut args = words(&["build", "--cache", "cache", "--out", "out", "--assets"]);
     args.push(engine(&engine_name().context("the engine is not here yet")?).join("assets").to_string_lossy().into_owned());
     args.extend(words(&["--password-stdin", "--installed", "--aot", "all", "--aot-backend", "cranelift", "--jobs"]));
-    args.extend([jobs.to_string(), "--size".into(), DISK_BYTES.to_string(), "--user".into(), account.user.clone()]);
+    args.extend([jobs.to_string(), "--size".into(), if account.disk == 0 { vdisk::DEFAULT } else { account.disk }.to_string(), "--user".into(), account.user.clone()]);
     if !account.full_name.is_empty() {
         args.extend(["--full-name".into(), account.full_name.clone()]);
     }

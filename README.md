@@ -108,6 +108,16 @@ From nothing (85 GB free; 30 to 45 minutes on a PC with 20 threads, and Apple's 
     anthem create "Desktop" system=desktop
     anthem start desktop
 
+A new machine has a dynamically allocated virtual disk of 128 GB. Its size can be chosen, and increased while the machine is
+powered off:
+
+    anthem setup run disk_size=256G          # the virtual disk size of the machines made from this set-up
+    anthem create "Big" system=desktop disk_size=512G
+    anthem disk big size=1T                  # larger only; the guest extends its APFS container at the next start
+
+Without the helper (below) macOS does not extend its container by itself: `anthem disk big` then prints the one command to run
+in Terminal.
+
 Nothing that asks for no password is put into macOS by itself. `helper=on` (a tick in the window, off by default) adds
 Anthem's helper ([guest/adbd](guest/adbd/README.md)), a command line inside macOS as its administrator without a password:
 

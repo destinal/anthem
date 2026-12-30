@@ -182,7 +182,7 @@ fn a_machine_knows_its_builds() {
     let Some((disk, stick)) = image("26C62") else { return eprintln!("no qemu-img: not tried") };
     let make = |name: &str, disk: PathBuf| {
         let c =
-            Create { name: name.into(), disk, stick: stick.clone(), disk_from: DiskFrom::Copy, kind: String::new(), settings: json!({}) };
+            Create { name: name.into(), disk, stick: stick.clone(), disk_from: DiskFrom::Copy, kind: String::new(), disk_size: None, settings: json!({}) };
         Machine::create(&c, &|_| {}).unwrap()
     };
     let mut m = make("New", disk.clone());
@@ -289,7 +289,7 @@ fn a_finished_set_up_and_its_machines_keep_their_disk() {
     assert!(said.borrow().contains("is set up already; nothing was changed"), "{}", said.borrow());
     assert_eq!(std::fs::metadata(base.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
 
-    let c = Create { name: "On It".into(), disk: base.clone(), stick: PathBuf::new(), disk_from: DiskFrom::Overlay, kind: String::new(), settings: json!({}) };
+    let c = Create { name: "On It".into(), disk: base.clone(), stick: PathBuf::new(), disk_from: DiskFrom::Overlay, kind: String::new(), disk_size: None, settings: json!({}) };
     let Ok(m) = Machine::create(&c, &|_| {}) else { return eprintln!("no qemu-img: not tried") };
     assert_eq!(m.meta["disk"]["base_id"], "01".repeat(16));
     m.check_base().unwrap();
@@ -307,4 +307,48 @@ fn a_finished_set_up_and_its_machines_keep_their_disk() {
     m.meta["disk"].as_object_mut().unwrap().remove("base_id");
     disk(2);
     m.check_base().unwrap();
+}
+
+#[path = "../src/vdisk/gpt_fixture.rs"]
+mod gpt_fixture;
+
+/// disk_size at creation and `anthem disk` later: the overlay is larger than its image, the guest is asked to extend its
+/// container, and nothing makes the disk smaller.
+#[test]
+fn a_virtual_disk_grows_and_never_shrinks() {
+    use anthem_core::vdisk::{self, GIB};
+    let w = Work::new("vdisk");
+    let base = w.at.join("mac.img");
+    std::fs::write(&base, gpt_fixture::head(64 * GIB)).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&base).unwrap().set_len(64 * GIB).unwrap();
+    let make = |name: &str, size: Option<u64>, disk_from: DiskFrom| {
+        Machine::create(&Create { name: name.into(), disk: base.clone(), stick: PathBuf::new(), disk_from, kind: String::new(), disk_size: size, settings: json!({"adb": "off"}) }, &|_| {})
+    };
+    let m = match make("As It Is", None, DiskFrom::Overlay) {
+        Err(e) if e.to_string().contains("qemu-img was not found") => return eprintln!("no qemu-img: not tried"),
+        m => m.unwrap(),
+    };
+    assert_eq!(vdisk::virtual_size(&m.disk()), Some(64 * GIB));
+    assert!(!vdisk::pending(&m) && vdisk::status(&m)["guest_pending"] == false);
+    // smaller than the image: refused, and no half-made machine stays
+    let why = make("Small", Some(32 * GIB), DiskFrom::Overlay).err().unwrap().to_string();
+    assert!(why.contains("can't be smaller"), "{why}");
+    assert!(Machine::open("small").is_err());
+    let big = make("Big", Some(200 * GIB), DiskFrom::Overlay).unwrap();
+    assert_eq!(vdisk::virtual_size(&big.disk()), Some(200 * GIB));
+    assert!(vdisk::pending(&big));
+    // without adb the user is told the command
+    assert!(vdisk::status(&big)["in_guest"].as_str().unwrap().contains("diskutil apfs resizeContainer"));
+
+    assert!(vdisk::grow(&m, 32 * GIB).unwrap_err().to_string().contains("can be increased, not reduced"));
+    assert!(vdisk::grow(&m, 64 * GIB).unwrap().contains("already has 64 GB") && !vdisk::pending(&m));
+    let said = vdisk::grow(&m, 96 * GIB).unwrap();
+    assert!(said.contains("has 96 GB") && said.contains("Terminal"), "{said}");
+    assert_eq!(vdisk::virtual_size(&m.disk()), Some(96 * GIB));
+    assert!(vdisk::pending(&m));
+    // a disk macOS could not extend is left as it is, and the guest is asked nothing
+    std::fs::write(&base, vec![0u8; 1 << 20]).unwrap();
+    let blank = make("Blank", None, DiskFrom::Overlay).unwrap();
+    assert!(vdisk::grow(&blank, 200 * GIB).unwrap_err().to_string().contains("no GPT"));
+    assert!(vdisk::virtual_size(&blank.disk()) == Some(1 << 20) && !vdisk::pending(&blank));
 }

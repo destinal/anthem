@@ -14,7 +14,7 @@
 //! (its status says so). What was done, and what the guest said, is in `run/guest.json`.
 
 use crate::machine::Machine;
-use crate::{adb, adbfiles, adblink, settings, versions};
+use crate::{adb, adbfiles, adblink, settings, vdisk, versions};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +23,9 @@ use std::time::Duration;
 
 /// What is written down of the fixes of this start (`Machine::status`'s "guest").
 pub const STATE_FILE: &str = "guest.json";
+
+/// The virtual disk was increased (vdisk.rs): the guest takes the space.
+const EXTEND: &str = "the APFS container over all of the virtual disk";
 
 /// A word for the guest's shell, whatever is in it.
 fn quoted(word: &str) -> String {
@@ -51,7 +54,10 @@ pub fn fixes(set: &Value) -> Vec<(String, String)> {
 /// Does the machine's fixes each time its guest's adb daemon is a new one (the guest started, or
 /// started again), until `stop`. On a thread of its own.
 pub fn watch(m: &Machine, stop: Arc<AtomicBool>) {
-    let fixes = fixes(m.settings());
+    let mut fixes = fixes(m.settings());
+    if vdisk::pending(m) {
+        fixes.push((EXTEND.to_string(), vdisk::IN_GUEST.to_string()));
+    }
     let (id, run): (String, PathBuf) = (m.id.clone(), m.run_dir());
     if adb::port(m).is_none() {
         if fixes.is_empty() {
@@ -83,6 +89,14 @@ pub fn watch(m: &Machine, stop: Arc<AtomicBool>) {
                     Err(e) => json!({"what": what, "ok": false, "said": format!("{e:#}")}),
                 })
                 .collect();
+            // (once: the next start of the guest finds nothing left to extend)
+            if results.iter().any(|r| r["what"] == EXTEND && r["ok"] == true) {
+                if let Ok(m) = Machine::open(&id) {
+                    vdisk::guest_took_it(&m.dir);
+                }
+                println!("the guest's APFS container has all of the virtual disk now");
+                fixes.retain(|(what, _)| what != EXTEND);
+            }
             for r in results.iter().filter(|r| r["ok"] == false) {
                 eprintln!("in the guest, {} failed: {}", r["what"].as_str().unwrap_or(""), r["said"].as_str().unwrap_or(""));
             }

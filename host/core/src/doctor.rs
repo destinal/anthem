@@ -405,8 +405,8 @@ fn existing(p: &Path) -> PathBuf {
     p
 }
 
-fn disk_free(dir: &Path) -> Option<u64> {
-    let c = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
+pub(crate) fn disk_free(dir: &Path) -> Option<u64> {
+    let c = std::ffi::CString::new(existing(dir).as_os_str().as_encoded_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| st.f_bavail * st.f_frsize)
 }
@@ -426,7 +426,7 @@ pub fn gather() -> Facts {
         flags: cpuinfo("flags").map(|f| f.split_whitespace().map(str::to_string).collect()).unwrap_or_default(),
         threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
         memory: memory(),
-        disk_free: disk_free(&existing(&work)),
+        disk_free: disk_free(&work),
         work,
         kvm: device("/dev/kvm"),
         udmabuf: device("/dev/udmabuf"),

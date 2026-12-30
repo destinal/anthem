@@ -17,7 +17,7 @@
 
 use crate::paths;
 use crate::qmp::{ask, Endpoints, Qmp};
-use crate::settings;
+use crate::{settings, vdisk};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
@@ -111,6 +111,8 @@ pub struct Create {
     /// "desktop", "headless" or "" (not known): what the image starts into.
     pub kind: String,
     pub settings: Value,
+    /// The virtual disk's size in bytes; None: that of the image it is made from (an empty disk: the default).
+    pub disk_size: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -452,14 +454,32 @@ impl Machine {
                     json!({"from": "link", "base": base})
                 }
                 DiskFrom::Installer => {
-                    say("The disk: a new, empty one of 128 GB (the file grows as it is written)");
-                    let out = std::process::Command::new(&img).args(["create", "-q", "-f", "qcow2"]).arg(&disk).arg("128G").output()?;
+                    let bytes = c.disk_size.unwrap_or(vdisk::MIN_INSTALLER).max(vdisk::MIN_INSTALLER);
+                    say(&format!("The disk: a new, empty virtual disk of {}, dynamically allocated", vdisk::show(bytes)));
+                    let out = std::process::Command::new(&img).args(["create", "-q", "-f", "qcow2"]).arg(&disk).arg(bytes.to_string()).output()?;
                     if !out.status.success() {
                         bail!("qemu-img could not make the disk: {}", String::from_utf8_lossy(&out.stderr).trim());
                     }
                     json!({"from": "installer"})
                 }
             };
+            if let Some(bytes) = c.disk_size.filter(|_| installer.is_none()) {
+                let of_image = vdisk::virtual_size(&disk).unwrap_or(0);
+                if bytes < of_image {
+                    bail!("virtual disk size: the image this machine starts from has {}, and a disk made from it can't be smaller", vdisk::show(of_image));
+                }
+                if bytes > of_image {
+                    if c.disk_from == DiskFrom::Link {
+                        bail!("a linked disk image keeps its size (disk_from=overlay or copy can be larger)");
+                    }
+                    vdisk::enlarge(&disk, bytes)?;
+                    vdisk::expect_guest(&dir, bytes)?;
+                    say(&format!("The virtual disk: {}. The guest's APFS container is extended when it has started", vdisk::show(bytes)));
+                    if let Some(w) = vdisk::overcommits(&dir, bytes) {
+                        say(&format!("Warning: {w}."));
+                    }
+                }
+            }
             if let Some(build) = crate::versions::of_disk_image(&base) {
                 how["macos"] = json!(build);
             }
@@ -755,7 +775,8 @@ impl Machine {
             "id": self.id, "name": self.name(), "kind": self.meta["kind"], "state": state,
             "created": self.meta["created"], "started": self.meta["started"], "macos": self.macos().json(),
             "folder": self.dir, "run_folder": run,
-            "disk": {"file": self.disk(), "bytes": size(&self.disk()), "from": self.meta["disk"]["from"], "base": self.meta["disk"]["base"]},
+            "disk": {"file": self.disk(), "bytes": size(&self.disk()), "from": self.meta["disk"]["from"], "base": self.meta["disk"]["base"],
+                     "virtual_bytes": vdisk::virtual_size(&self.disk()), "guest_pending": vdisk::pending(self)},
             "stick": {"file": self.stick(), "bytes": size(&self.stick()), "starts_from": self.boot_stick(), "writable": settings::on(self.settings(), "stick_writable")},
             "settings": settings::CATALOGUE.iter().map(|s| (s.key.to_string(), json!(settings::text(set, s.key)))).collect::<serde_json::Map<_, _>>(),
             "changed": set.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),

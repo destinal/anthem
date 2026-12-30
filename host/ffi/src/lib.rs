@@ -123,7 +123,8 @@ pub unsafe extern "C" fn anthem_set_settings_json(id: *const c_char, changes_jso
 pub type anthem_line_cb = Option<unsafe extern "C" fn(line: *const c_char, user: *mut c_void)>;
 
 /// options_json: {"name", "disk", "stick" (empty: it starts from its disk), "disk_from": "overlay"|"copy"|"link"|"installer"
-/// (a new, empty disk and Anathema's installer in a USB port), "kind", "settings": {...}}.
+/// (a new, empty disk and Anathema's installer in a USB port), "kind", "disk_size": "200G" or left out (the image's own size;
+/// never less), "settings": {...}}.
 /// {"id", "name"} of the machine made.
 ///
 /// # Safety
@@ -150,6 +151,7 @@ pub unsafe extern "C" fn anthem_create_json(options_json: *const c_char, line: a
             stick: PathBuf::from(word("stick")),
             disk_from,
             kind: word("kind"),
+            disk_size: Some(word("disk_size")).filter(|s| !s.is_empty()).map(|s| anthem_core::vdisk::parse(&s)).transpose()?,
             settings: if o["settings"].is_object() { o["settings"].clone() } else { json!({}) },
         };
         let say = |l: &str| {
@@ -702,7 +704,8 @@ pub extern "C" fn anthem_setup_plan_json() -> *mut c_char {
 
 /// Starts the set-up as a job of its own, which goes on when this program ends: the steps not done yet. Follow it with
 /// anthem_setup_events_json.
-/// account_json: {"user", "full_name", "password", "autologin", "helper"}: the new system's account, not kept anywhere here;
+/// account_json: {"user", "full_name", "password", "autologin", "helper", "disk_size": "200G" or left out (the default; the plan's
+/// "virtual_disk" has the bounds)}: the new system's account, not kept anywhere here;
 /// empty or NULL: only the installer is fetched, for a machine to be installed by hand.
 ///
 /// # Safety
@@ -715,6 +718,25 @@ pub unsafe extern "C" fn anthem_setup_release_json(account_json: *const c_char) 
         let account = if account.is_empty() { None } else { Some(anthem_core::release::Account::from_json(&parsed(&account)?)?) };
         anthem_core::release::start_job(account.as_ref())?;
         Ok(json!({}))
+    })
+}
+
+/// A machine's virtual disk: {"file", "size_gb", "size", "allocated", "guest_pending", "in_guest": what the user has to run in a guest
+/// without Anthem's helper}. size: NULL or "" only asks; "200G" increases it (the machine powered off; it is never reduced), and
+/// "note" says what happens next.
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_disk_json(id: *const c_char, size: *const c_char) -> *mut c_char {
+    let (id, size) = (text(id), text(size));
+    guarded(move || {
+        let m = Machine::open(&id)?;
+        let note = if size.is_empty() { None } else { Some(anthem_core::vdisk::grow(&m, anthem_core::vdisk::parse(&size)?)?) };
+        let mut v = anthem_core::vdisk::status(&m);
+        v["note"] = json!(note);
+        Ok(v)
     })
 }
 

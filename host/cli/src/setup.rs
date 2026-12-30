@@ -2,13 +2,14 @@
 
 use anthem_core::release::{self, Account};
 use anthem_core::setup::{self, Licence};
+use anthem_core::{paths, vdisk};
 use anthem_core::versions::Version;
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::io::{BufRead, IsTerminal, Write};
 
 /// What a set-up is told once and keeps.
-const CHOICES: [&str; 10] = ["user=", "full_name=", "autologin=", "helper=", "parts=", "checkout=", "sdk=", "source=", "commit=", "drivers="];
+const CHOICES: [&str; 11] = ["disk_size=", "user=", "full_name=", "autologin=", "helper=", "parts=", "checkout=", "sdk=", "source=", "commit=", "drivers="];
 
 fn has(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
@@ -91,8 +92,11 @@ fn account(args: &[String], from_program: bool) -> Result<Account> {
         Some("on") => Ok(true),
         Some(other) => bail!("{k} is on or off, not \"{other}\""),
     };
-    let a = Account { full_name: given("full_name=").unwrap_or_default(), user, password, autologin: on("autologin=")?, helper: on("helper=")? };
+    let a = Account { full_name: given("full_name=").unwrap_or_default(), user, password, autologin: on("autologin=")?, helper: on("helper=")?, disk: vdisk::chosen(&given("disk_size=").unwrap_or_default(), vdisk::MIN)? };
     a.check()?;
+    if let Some(w) = vdisk::overcommits(&paths::machines(), a.disk) {
+        eprintln!("Warning: {w}.");
+    }
     Ok(a)
 }
 

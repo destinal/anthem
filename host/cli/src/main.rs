@@ -9,7 +9,7 @@ mod wait;
 
 use anthem_core::machine::{Create, DiskFrom, Machine};
 use anthem_core::versions::{self, Version};
-use anthem_core::{paths, qemu, runner, settings, term};
+use anthem_core::{paths, qemu, runner, settings, term, vdisk};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -50,7 +50,12 @@ usage: anthem <command>
                                      disk is a new file that keeps only what differs from IMAGE, which is never
                                      written to and has to stay where it is; copy - a copy of its own (a reflink
                                      where the file system has them); link - IMAGE itself, in its place, written to.
-                                     kind: what the image starts into, for the list. KEY=VALUE: settings, as for set
+                                     kind: what the image starts into, for the list. KEY=VALUE: settings, as for set.
+                                     disk_size=200G (or 1T): a virtual disk larger than the image, dynamically allocated
+  disk ID [size=200G]                the machine's virtual disk: its size and what is allocated on the host. size=:
+                                     increases it while the machine is powered off (it can't be reduced). The guest
+                                     extends its APFS container at the next start, over adb; without adb the command to
+                                     run in the guest is printed
   set ID KEY=VALUE ...               change settings (anthem settings lists them); KEY= or KEY=default takes one
                                      back to its default; name=NEW renames. A running machine has them from its
                                      next start
@@ -127,12 +132,14 @@ usage: anthem <command>
                                      yourself), put together here, and the disk made. The Kernel Debug Kit, one part of
                                      Apple's, comes from a copy on GitHub that is not Apple's, and is checked against a
                                      fixed checksum. It says how much disk space it needs
-  setup run [STEP] [user=NAME] [full_name=NAME] [autologin=on] [helper=on] [--progress json] [--anyway]
+  setup run [STEP] [user=NAME] [full_name=NAME] [autologin=on] [helper=on] [disk_size=128G] [--progress json] [--anyway]
                                      runs the steps that are not done, in order; STEP: that one alone. The account of
                                      the new system is asked for where it is not given, its password always. A run that
                                      was stopped goes on where it was. --progress json: a line of JSON for everything
                                      that happens, for a program; a licence is then answered on standard input with the
                                      line: AGREE <sha256 of its text>. --anyway: also where the disk has too little room.
+                                     disk_size: the virtual disk of the machines made from it (128G; 64G at least),
+                                     dynamically allocated. A machine can have a larger one: create, disk.
                                      helper=on (off where nothing is said): Anthem can work inside this macOS without
                                      its password: adb, push and pull, shared folders that open by themselves, the
                                      right time after a pause. Any program and any user of this computer can then do
@@ -279,11 +286,13 @@ fn create(args: &[String]) -> Result<()> {
         Some("link") => DiskFrom::Link,
         Some(other) => bail!("disk_from: overlay, copy or link, not \"{other}\""),
     };
+    let disk_size = take("disk_size");
     let kind = take("kind").or(system.map(|s| if s == "installer" { "desktop".into() } else { s })).unwrap_or_default();
     if !["", "desktop", "headless"].contains(&kind.as_str()) {
         bail!("kind: desktop or headless, not \"{kind}\"");
     }
-    let c = Create { name: name.clone(), disk: PathBuf::from(disk), stick: PathBuf::from(stick), disk_from, kind, settings: opts };
+    let disk_size = disk_size.map(|s| vdisk::parse(&s)).transpose()?;
+    let c = Create { name: name.clone(), disk: PathBuf::from(disk), stick: PathBuf::from(stick), disk_from, kind, disk_size, settings: opts };
     let m = Machine::create(&c, &|line| println!("{line}"))?;
     println!("Made \"{}\" (id {}): anthem start {}", m.name(), m.id, m.id);
     Ok(())
@@ -383,6 +392,13 @@ fn main() {
                 }
                 if let Some(note) = m.set_settings(&pairs(&args[2..])?)? {
                     println!("{note}");
+                }
+            }
+            "disk" => {
+                let m = machine(&args)?;
+                match args.get(2).map(|a| a.strip_prefix("size=").unwrap_or(a)) {
+                    None => show(&vdisk::status(&m)),
+                    Some(size) => println!("{}", vdisk::grow(&m, vdisk::parse(size)?)?),
                 }
             }
             "status" => show(&machine(&args)?.status()),
