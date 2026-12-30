@@ -50,7 +50,7 @@ pub struct Step {
 }
 
 const STEPS: [Step; 5] = [
-    Step { id: "get", title: "Anathema's installer", about: "The published installer (about 150 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
+    Step { id: "get", title: "Anathema's installer", about: "The published installer (150 to 300 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
     // only where the user chose it (parts.rs). Its time: PARTS_MINUTES
     Step { id: "parts", title: "Building Anathema's parts", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source text. This takes long, and the computer has a lot to do: 71 minutes on a fast PC with 14 threads at work, longer on others.", minutes: 71 },
     Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers. Apple's licence is shown first.", minutes: 15 },
