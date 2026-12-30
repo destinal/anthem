@@ -108,11 +108,15 @@ folder. The engine writes the volume from its entry lists (`--image-from entries
 
 The most is used while the volume is written and what it is made from is still there. `NEEDS_GB` (72 GiB, 77 GB) is that and a margin.
 
+0.2.0 built here (`parts=build`), the whole of it on 2026-12-30 on the same PC, load above 10: the parts 6386 s, Apple's download 234 s,
+preparing 2304 s, the disk 478 s; 82.7 GB (77 GiB) at the most, 28.5 GB stay. Another time the parts took 4260 s.
+`parts::NEEDS_GB` (12 GiB) is what that is more than `NEEDS_GB`, with a margin.
+
 ### Release channels
 
 host/core/src/release/channel.rs. A channel is a release page and a key: Stable is github.com/summythq/anathema with Anathema's
-release key, Experimental github.com/destinal/anathema with a key of its own (`EXPERIMENTAL_KEY`; None until there is one, and then
-the channel is unavailable). Neither key is tried in the other channel, so whoever signs previews can't sign something that Stable
+release key, Experimental github.com/destinal/anathema with a key of its own (`EXPERIMENTAL_KEY`; None until there is one, and until
+then the channel builds the pinned commit of 0.2.0 here, as `parts=build` does). Neither key is tried in the other channel, so whoever signs previews can't sign something that Stable
 takes, and a release copied to the fork's page is refused there too. There is no unsigned preview.
 
 | | Stable | Experimental |

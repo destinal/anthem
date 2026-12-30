@@ -661,6 +661,7 @@ private:
         devicesOf = which;
         const QJsonObject of = take(from.isEmpty() ? anthem_settings_json(nullptr) : anthem_new_settings_json(from.toUtf8().constData()));
         gpuAuto = of["gpu_auto"].toObject();
+        gpuStd = of["gpu_std"].toString();
         const QJsonArray all = of["settings"].toArray();
         for (const auto &x : all) {
             const QJsonObject s = x.toObject();
@@ -724,6 +725,8 @@ private:
             w = tr("The VM boots from the installer medium onto a new, empty virtual disk.");
         else if (keeps)
             w = tr("The guest writes to the image itself. Its size is kept.");
+        else if (!warning)
+            w = gpuStd;
         about->setText(w);
         QPalette p = about->palette();
         p.setColor(QPalette::WindowText, warning ? l.waitText : l.soft);
@@ -790,7 +793,7 @@ private:
         boxes["nic"]->setEnabled(!making && boxes["network"]->currentData() != "none");
         const QString gpu = boxes["gpu"]->currentData().toString();
         const bool sized = gpu != "std" && !(gpu == "auto" && gpuAuto["card"].toString() == "std");
-        boxes["gpu"]->setToolTip(gpu == "std" ? tr("One display. Ignores the resolution setting.") : gpu == "auto" ? gpuAuto["why"].toString() : QString());
+        boxes["gpu"]->setToolTip(gpu == "std" ? (gpuStd.isEmpty() ? QString() : gpuStd + '\n') + tr("One display. Ignores the resolution setting.") : gpu == "auto" ? gpuAuto["why"].toString() : QString());
         boxes["resolution"]->setEnabled(!making && sized);
         boxes["resolution"]->setToolTip(sized ? QString() : tr("Standard VGA ignores it. Needs virtio-gpu"));
         // the summary
@@ -926,6 +929,7 @@ private:
     QPushButton *cancel, *back, *quick, *next = nullptr;
     QList<QJsonObject> systems;             // those set-up made
     QString devicesOf;                      // the source the boxes of the devices were filled for
+    QString gpuStd;                         // why its default is Standard VGA; empty: it is not, or nothing is known
     QJsonObject gpuAuto;                    // what gpu=auto takes there: {"card", "why"}
     QJsonObject host;                       // anthem_resources_json
     int ofImage = 0;                        // the size of the image it is made from, in GB (0: none, or not known)

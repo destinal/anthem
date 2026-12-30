@@ -25,6 +25,9 @@ b=$(run b "2 wizard build|3 wizard goto 1|4 wizard next|5 wizard say|5.5 wizard 
 want "$b" "step 1, Next on" "Next can be pressed while the password is missing, and stays on the page"
 want "$b" "step 2" "with the password it goes on"
 # the machine's name, given in the page for a new machine, is still there when the window was closed during the set-up
+cat > "$d/work/release/system/state.json" <<'J'
+{"user": "testuser", "full_name": "Test User", "version": "0.1.5", "made_with": "0.1.5", "macos": "26C62", "licence": "b88e", "drivers": ["nvme", "e1000e", "hda"], "done": {"fetch": true, "make": true}}
+J
 mkdir -p "$d/c/anthem"; truncate -s 64G "$d/work/release/system/disk.img"; : > "$d/work/release/system/events.jsonl"
 printf '[setup]\nmachine="{\\"name\\":\\"Work Mac\\"}"\n' > "$d/c/anthem/anthem.conf"
 c=$(run c "2 wizard begin|5 wizard say") || c="(said nothing)"
@@ -36,4 +39,30 @@ e=$(run e "2 new|3 new say|3.5 new name my mac|4 new next|4.5 new say|5 new name
 want "$e" 'step 1, name "My Mac 2", Next on, ""' "a free name is proposed"
 want "$e" 'step 1, name "my mac", Next off, "A virtual machine named "my mac" already exists."' "a taken name is refused, with the reason"
 want "$e" 'step 2, name "Other", Next on, ""' "with another name it goes on"
+# a window opened again after the set-up, with no machine yet: that macOS is ready, by its version
+rm -r "$d/work/machines"
+f=$(run f "3 wizard text") || f="(said nothing)"
+want "$f" "macOS 27.3 (26C62), Anathema 0.1.5 is set up and ready to use." "a window opened after the set-up says that macOS is ready"
+# ... and that 0.1.5 has Standard VGA, with the reason
+g=$(run g "2 wizard begin|5 wizard text") || g="(said nothing)"
+want "$g" "Standard VGA: this Anathema version does not enable its virtio-gpu driver by default" "the last page says why the display adapter is Standard VGA"
+# a set-up that runs: what is left in all is never less than what its step says itself
+rm "$d/work/release/system/disk.img"; now=$(date +%s)
+cat > "$d/work/release/system/events.jsonl" <<J
+{"kind":"begin","pid":1,"t":$((now - 7200))}
+{"kind":"step","id":"make","title":"Preparing","about":"","minutes":26,"n":3,"of":4,"state":"start","t":$((now - 7200))}
+{"kind":"status","id":"make","text":"0.7 of 1.6 GB, about 19 min left","left_s":1140,"t":$((now + 5))}
+J
+flock "$d/work/release/system/setup.lock" sleep 14 & h=$(run h "2 wizard build|5 wizard text") || h="(said nothing)"
+wait
+want "$h" "Step 3 of 4 | About 26 min left in all" "19 minutes left in the step, 1 and 6 for the others: 26 in all"
+want "$h" "longer than the usual" "a step past its usual time says so"
+# a licence that was accepted is not asked for any more, whichever step asked
+cat >> "$d/work/release/system/events.jsonl" <<J
+{"kind":"licence","id":"fetch","what":"Apple's licence","t":$((now + 6))}
+{"kind":"line","id":"make","text":"goes on","t":$((now + 7))}
+J
+flock "$d/work/release/system/setup.lock" sleep 14 & i=$(run i "2 wizard build|5 wizard text") || i="(said nothing)"
+wait
+want "$i" "left in all" "after the answer the set-up is shown as running again"
 exit $bad

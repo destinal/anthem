@@ -253,6 +253,8 @@ public:
     QList<Step> steps;
     QString current;            // the step that runs or waits
     QString status;             // its passing line (a download's progress)
+    double leftSaid = -1;       // the seconds that line gives what it is at, and when it said so (-1: none)
+    qint64 leftAt = 0;
     double done = -1, total = 0;        // its counted work (-1: none)
     QString what;               // ... and the item it is at
     QJsonObject licence;        // the licence it waits for an answer to (empty: none)
@@ -265,9 +267,15 @@ public:
     // The steps there are, as the plan has them; a step the job has not spoken of is as the plan says
     void setPlan(const QJsonArray &plan)
     {
-        for (const auto &v : plan) {
-            const QJsonObject p = v.toObject();
+        for (qsizetype n = 0; n < plan.size(); n++) {
+            const QJsonObject p = plan[n].toObject();
             Step *s = step(p["id"].toString(), true);
+            // (in the plan's order, whichever the job spoke of first)
+            const qsizetype was = s - steps.data();
+            if (was > n) {
+                steps.move(was, n);
+                s = &steps[n];
+            }
             s->title = p["title"].toString();
             if (s->about.isEmpty())
                 s->about = p["about"].toString();
@@ -292,6 +300,7 @@ public:
         said.clear();
         current.clear();
         status.clear();
+        leftSaid = -1;
         what.clear();
         done = -1;
         total = 0;
@@ -328,6 +337,7 @@ public:
                 s->error.clear();
                 current = id;
                 status.clear();
+                leftSaid = -1;
                 what.clear();
                 done = -1;
                 total = 0;
@@ -348,6 +358,8 @@ public:
             answered(id);
         } else if (kind == "status") {
             status = e["text"].toString();
+            leftSaid = at ? e["left_s"].toDouble(-1) : -1;
+            leftAt = at;
             answered(id);
         } else if (kind == "progress") {
             done = e["done"].toDouble();
@@ -427,8 +439,8 @@ public:
         return qMax(0.0, total - done) * ms / made / 1000.0;
     }
 
-    // About how long everything not done takes, in minutes: the running step's own estimate where it has
-    // one, else what is left of its usual time; and the usual times of the steps after it
+    // About how long everything not done takes, in minutes: what is left of the running step's usual time, but never
+    // less than it says itself (what it counts or loads now may be only a part of it); and the steps after it
     int minutesLeftInAll() const
     {
         double minutes = 0;
@@ -436,12 +448,13 @@ public:
             if (s.state == "todo" || s.state == "user" || s.state == "failed") {
                 minutes += s.minutes;
             } else if (s.state == "run") {
-                const double left = secondsLeftInStep();
-                const double gone = s.began ? double(QDateTime::currentMSecsSinceEpoch() - s.began) / 60000.0 : 0;
-                minutes += left >= 0 ? left / 60.0 : qMax(1.0, s.minutes - gone);
+                const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                const double gone = s.began ? double(now - s.began) / 60000.0 : 0;
+                const double said = leftSaid < 0 ? 0 : leftSaid - double(now - leftAt) / 1000.0;
+                minutes += qMax(qMax(1.0, s.minutes - gone), qMax(secondsLeftInStep(), said) / 60.0);
             }
         }
-        return qRound(minutes);
+        return qCeil(minutes);         // (as the step's own line rounds)
     }
 
 private:
@@ -461,11 +474,13 @@ private:
     // the step said something after its licence was asked: the question is answered, it runs again
     void answered(const QString &id)
     {
-        if (!licence.isEmpty() && licence["id"].toString() == id) {
-            licence = QJsonObject();
-            if (Step *s = step(id, false))
-                s->state = QStringLiteral("run");
-        }
+        const QString asked = licence["id"].toString();
+        if (licence.isEmpty() || (asked != id && current != id))
+            return;
+        licence = QJsonObject();
+        for (const QString &i : {asked, id})
+            if (Step *s = step(i, false); s && s->state == "user")
+                s->state = i == current ? QStringLiteral("run") : QStringLiteral("todo");
     }
 
     QSet<QString> said;                         // the steps the job has spoken of
@@ -530,7 +545,7 @@ public:
 
     Page()
     {
-        names = {tr("Your computer"), tr("macOS"), tr("Build"), tr("Done")};
+        names = {tr("Host check"), tr("macOS"), tr("Build"), tr("Done")};
         auto *v = new QVBoxLayout(this);
         v->setContentsMargins(0, 0, 0, 0);
         outer = new QStackedWidget;
@@ -571,6 +586,16 @@ public:
         return planKnown() && !plan["ready"].toBool() && plan["systems"].toArray().isEmpty();
     }
     bool jobRunning() const { return running; }
+    // The system virtual machines can be made from, in words; empty: none yet
+    QString readyLabel() const
+    {
+        if (plan["ready"].toBool())
+            return plan["macos"].toObject()["label"].toString();
+        for (const auto &v : plan["versions"].toArray())
+            if (v.toObject()["ready"].toBool())
+                return v.toObject()["label"].toString();
+        return QString();
+    }
 
     // The welcome page, the steps left as they are behind it
     void showWelcome()
@@ -624,7 +649,7 @@ public:
         const int n = job.place(job.current);
         if (!job.licence.isEmpty()) {
             *level = QStringLiteral("user");
-            return tr("Set-up waits for you: a licence to read");
+            return tr("Set-up waits: a licence to accept");
         }
         if (running && foreign) {
             *level = QStringLiteral("run");
@@ -639,14 +664,14 @@ public:
         }
         if (job.ended && !seenEnd) {
             *level = job.ok ? QStringLiteral("ok") : QStringLiteral("stop");
-            return job.ok ? tr("Set-up is done") : tr("Set-up stopped: a step failed");
+            return job.ok ? tr("%1 is ready").arg(plan["macos"].toObject()["label"].toString()) : tr("Set-up stopped: a step failed");
         }
         level->clear();
         return QString();
     }
 
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
-    // "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
+    // "text" (every text in view, for tests), "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
     // "hand", "auto", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade",
     // "say" (one line on stdout for tests: the step, Next's words and state, the footer's words, the password's field, the machine's name)
     void play(const QString &what, const QString &arg)
@@ -697,6 +722,17 @@ public:
             const bool seen = !passEdit->visibleRegion().isEmpty();
             printf("wizard: step %d, %s %s, \"%s\", password field %s%s; machine \"%s\"; %s\n", at, qPrintable(next->text()), next->isEnabled() ? "on" : "off", qPrintable(words.join(' ')),
                    seen ? "seen" : "not seen", passEdit->hasFocus() ? " and focused" : "", qPrintable(nameEdit->text()), qPrintable(welcomeDisk->text()));
+            fflush(stdout);
+        }
+        else if (what == "text") {          // every text in view in this window, on one line
+            QStringList words;
+            for (const QLabel *l : window()->findChildren<QLabel *>())
+                if (l->isVisible() && !l->text().isEmpty())
+                    words << l->text();
+            for (const QAbstractButton *b : window()->findChildren<QAbstractButton *>())
+                if (b->isVisible() && !b->text().isEmpty())
+                    words << '[' + b->text() + ']';
+            printf("wizard: %s\n", qPrintable(words.join(QStringLiteral(" | ")).replace('\n', ' ')));
             fflush(stdout);
         }
         else if (what == "log")
@@ -937,7 +973,7 @@ private:
         welcomeGo = mainButton(tr("Set up macOS"));
         connect(welcomeGo, &QPushButton::clicked, this, [this] { begin(); });
         buttons->addWidget(welcomeGo);
-        auto *byHand = new QPushButton(tr("I have a disk and a stick: New machine…"));
+        auto *byHand = new QPushButton(tr("Import a disk image…"));
         byHand->setProperty("shell", "plain");
         connect(byHand, &QPushButton::clicked, this, [this] { if (onNewMachine) onNewMachine(); });
         buttons->addWidget(byHand);
@@ -953,12 +989,12 @@ private:
         const int minutes = plan["minutes_left"].toInt();
         const QString system = shortPath(plan["system"].toString());
         if (!planKnown()) {
-            welcomeTime->setText(tr("Looking at what is there already…"));
+            welcomeTime->setText(tr("Reading the state of the set-up…"));
             welcomeDisk->setText(QString());
         } else if (running) {
             welcomeTime->setText(tr("Set-up is running."));
         } else if (plan["ready"].toBool()) {
-            welcomeTime->setText(tr("A system is ready."));
+            welcomeTime->setText(tr("%1 is set up and ready to use.").arg(plan["macos"].toObject()["label"].toString()));
         } else {
             int todo = 0;
             for (const auto &s : plan["steps"].toArray())
@@ -976,7 +1012,7 @@ private:
                                                 : tr("Needs about %1 GB; %2 GB are free in %3.").arg(needs).arg(free).arg(system));
             welcomeDiskMark->setLevel(known && free < needs ? QStringLiteral("warn") : known ? QStringLiteral("ok") : QStringLiteral("info"));
         }
-        welcomeGo->setText(running || job.any ? tr("Show set-up") : plan["ready"].toBool() ? tr("Make a machine") : tr("Set up macOS"));
+        welcomeGo->setText(running || job.any ? tr("Show set-up") : plan["ready"].toBool() ? tr("Create virtual machine") : tr("Set up macOS"));
     }
 
     // ---- the steps' frame
@@ -1193,14 +1229,14 @@ private:
                 int done = 0;
                 for (const Step &s : std::as_const(job.steps))
                     done += s.state == "done";
-                next->setText(done ? tr("Go on") : tr("Start"));
+                next->setText(done ? tr("Resume") : tr("Start"));
                 next->setEnabled(planKnown() && !starting);
             }
         } else if (at == 3) {
             next->setVisible(!madeId.isEmpty());
             next->setText(tr("Start %1").arg(madeName));
             if (!madeId.isEmpty())
-                extra(tr("Show it"), [this] {
+                extra(tr("Show in library"), [this] {
                     showWelcome();
                     if (selectMachine)
                         selectMachine(madeId);
@@ -1216,7 +1252,7 @@ private:
         auto *v = new QVBoxLayout(w);
         v->setContentsMargins(24, 18, 24, 18);
         v->setSpacing(12);
-        hostTitle = heading(tr("Checking your computer…"));
+        hostTitle = heading(tr("Checking the host…"));
         v->addWidget(hostTitle);
         auto *box = new QFrame;
         box->setObjectName("checks");
@@ -1245,7 +1281,7 @@ private:
     void checkHost()
     {
         hostAsked = true;
-        hostTitle->setText(tr("Checking your computer…"));
+        hostTitle->setText(tr("Checking the host…"));
         doctor = QJsonObject();
         foot();
         async(this, [] { return take(anthem_doctor_json()); }, [this](const QJsonObject &r) {
@@ -1254,12 +1290,48 @@ private:
         });
     }
 
+    // The checks as this page has them: those of zero copy in one line (`anthem doctor` has each), and the version's
+    // without the commands for another one
+    static QJsonArray shortened(const QJsonArray &all)
+    {
+        QJsonArray out;
+        QJsonObject zero;
+        QStringList lacks, why;
+        for (const auto &v : all) {
+            QJsonObject c = v.toObject();
+            const QString id = c["id"].toString();
+            if (id == "macos")
+                c["detail"] = QString();
+            if (!id.startsWith("zc-")) {
+                out.append(c);
+                continue;
+            }
+            if (id == "zc-route")
+                continue;               // (of no use without a Vulkan guest)
+            const QString level = c["level"].toString();
+            if (zero.isEmpty() || (zero["level"] == "ok" && level != "ok") || (zero["level"] == "info" && level == "warn"))
+                zero["level"] = level;
+            if (level != "ok") {
+                lacks << c["what"].toString().section(QStringLiteral(": "), 1);
+                if (!why.contains(c["detail"].toString()))
+                    why << c["detail"].toString();
+            }
+        }
+        if (!zero.isEmpty()) {
+            zero["what"] = tr("Zero-copy display");
+            zero["says"] = lacks.isEmpty() ? tr("available for 3D acceleration") : tr("not available for 3D acceleration: %1").arg(lacks.join(QStringLiteral(", ")));
+            zero["detail"] = why.join(' ');
+            out.append(zero);
+        }
+        return out;
+    }
+
     void drawChecks()
     {
         clearLayout(checksGrid);
         const shell::Look l = shell::look();
         int row = 0, warns = 0;
-        for (const auto &cv : doctor["checks"].toArray()) {
+        for (const auto &cv : shortened(doctor["checks"].toArray())) {
             const QJsonObject c = cv.toObject();
             const QString level = c["level"].toString();
             warns += level == "warn" || level == "stop";
@@ -1286,17 +1358,17 @@ private:
         }
         const int stopped = stops();
         if (!doctor["ok"].toBool(true) && !doctor.contains("checks")) {
-            hostTitle->setText(tr("Your computer could not be checked"));
+            hostTitle->setText(tr("The host could not be checked"));
             hostNote->setText(doctor["error"].toString());
             tint(hostNote, "stop");
             hostNote->show();
         } else {
-            hostTitle->setText(stopped ? tr("Your computer can't run machines yet")
-                               : warns == 1 ? tr("Your computer is ready, with one warning")
-                               : warns ? tr("Your computer is ready, with %1 warnings").arg(warns) : tr("Your computer is ready"));
+            hostTitle->setText(stopped ? tr("This host can't run virtual machines yet")
+                               : warns == 1 ? tr("The host is ready, with one warning")
+                               : warns ? tr("The host is ready, with %1 warnings").arg(warns) : tr("The host is ready"));
             // (said only where there is something to do)
             hostNote->setVisible(stopped > 0);
-            hostNote->setText(tr("Put right what is marked with a cross, then check again."));
+            hostNote->setText(tr("Fix the items marked with a cross, then check again."));
             tint(hostNote, "stop");
         }
         if (at == 0)
@@ -1391,21 +1463,18 @@ private:
             const QJsonObject o = x.toObject();
             const QString id = o["id"].toString(), release = o["release"].toString();
             const bool chosen = id == c["chosen"].toString();
-            // (one that is set up can be gone back to, though nothing newer of it can be had)
-            const bool can = chosen || o["available"].toBool() || o["installed"].toBool();
             auto *row = new QWidget;
             auto *rv = new QVBoxLayout(row);
             rv->setContentsMargins(0, 0, 0, 0);
             rv->setSpacing(4);
             auto *b = new QRadioButton(release.isEmpty() ? o["name"].toString() : tr("%1 (%2)").arg(o["name"].toString(), release));
             b->setChecked(chosen);
-            b->setEnabled(can);
             rv->addWidget(b);
             QString text = o["about"].toString();
-            if (!can)
-                text += QLatin1Char(' ') + o["why_not"].toString();
-            else if (o["installed"].toBool())
+            if (o["installed"].toBool())
                 text += QLatin1Char(' ') + tr("Its system disk is installed.");
+            else if (o["note"].isString())
+                text += QLatin1Char(' ') + o["note"].toString();
             b->setAccessibleDescription(text);
             rv->addWidget(under(text));
             if (chosen)
@@ -1454,13 +1523,13 @@ private:
         auto *hv = new QVBoxLayout(h);
         hv->setContentsMargins(18, 14, 18, 14);
         hv->setSpacing(6);
-        autoInstall = new QRadioButton(tr("Anthem installs it"));
+        autoInstall = new QRadioButton(tr("Automatic installation"));
         autoInstall->setChecked(true);
         hv->addWidget(autoInstall);
-        hv->addWidget(under(tr("macOS is downloaded from Apple and put together on this computer. Once it is done, new machines are ready in seconds.")));
-        handInstall = new QRadioButton(tr("I install it myself"));
+        hv->addWidget(under(tr("macOS is downloaded from Apple and prepared on this host as a base image. Virtual machines are linked clones of it, created in seconds.")));
+        handInstall = new QRadioButton(tr("Manual installation"));
         hv->addWidget(handInstall);
-        hv->addWidget(under(tr("You get a machine with an empty disk and Anathema's installer, just as on a real PC.")));
+        hv->addWidget(under(tr("Creates a virtual machine with an empty virtual disk that boots Anathema's installer, as on a PC.")));
         auto *hg = new QButtonGroup(h);
         hg->addButton(autoInstall);
         hg->addButton(handInstall);
@@ -1485,14 +1554,15 @@ private:
         auto *pv = new QVBoxLayout(partsCard);
         pv->setContentsMargins(18, 14, 18, 14);
         pv->setSpacing(6);
-        pv->addWidget(heading(tr("Anathema's own parts"), 1.1));
-        partsReleased = new QRadioButton(tr("Use the released ones"));
+        pv->addWidget(heading(tr("Anathema components"), 1.1));
+        partsReleased = new QRadioButton(tr("Released binaries"));
         partsReleased->setChecked(true);
         pv->addWidget(partsReleased);
-        pv->addWidget(under(tr("Faster. They are downloaded from Anathema's release page.")));
-        partsBuild = new QRadioButton(tr("Build them on this computer"));
+        partsReleasedAbout = under(tr("Downloaded from Anathema's release page. Faster."));
+        pv->addWidget(partsReleasedAbout);
+        partsBuild = new QRadioButton(tr("Build from source"));
         pv->addWidget(partsBuild);
-        pv->addWidget(under(tr("The translator, the drivers and the graphics are built from Anathema's source text. This takes 40 to 70 minutes longer and needs 30 GB more disk space while it runs.")));
+        pv->addWidget(under(tr("Engine, translator, drivers and graphics are compiled on this host. Takes 1 to 2 hours longer and 12 GB more disk space during set-up.")));
         partsWhy = under(QString());
         pv->addWidget(partsWhy);
         auto *pw = new QHBoxLayout;
@@ -1501,9 +1571,9 @@ private:
         connect(partsAgain, &QPushButton::clicked, this, [this] { lookParts(); });
         pw->addWidget(partsAgain);
         partsOwn = new QPushButton(tr("Build from my own copy…"));
-        partsOwn->setToolTip(tr("For a folder with a newer copy of Anathema's source text"));
+        partsOwn->setToolTip(tr("For a folder with a newer copy of Anathema's source code"));
         connect(partsOwn, &QPushButton::clicked, this, [this] {
-            const QString d = QFileDialog::getExistingDirectory(this, tr("Folder with Anathema's source text"), QDir::homePath());
+            const QString d = QFileDialog::getExistingDirectory(this, tr("Folder with Anathema's source code"), QDir::homePath());
             if (!d.isEmpty())
                 buildFrom(d);
         });
@@ -1513,9 +1583,9 @@ private:
         partsPick = new QWidget;
         auto *ppv = new QVBoxLayout(partsPick);
         ppv->setContentsMargins(0, 0, 0, 0);
-        ppv->addWidget(picker(&partsEdit, tr("Folder with Anathema's source text"), true, QString(), [this] { setParts(); }));
-        partsEdit->setPlaceholderText(tr("Newest source text from Anathema's repository"));
-        ppv->addWidget(under(tr("You can choose a folder with your own copy. It is only read, never changed.")));
+        ppv->addWidget(picker(&partsEdit, tr("Folder with Anathema's source code"), true, QString(), [this] { setParts(); }));
+        partsEdit->setPlaceholderText(tr("The commit this version of Anthem was tested with, from GitHub"));
+        ppv->addWidget(under(tr("Optional: a local checkout to build instead. It is only read.")));
         pv->addWidget(partsPick);
         partsNote = wrapped();
         partsNote->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1543,7 +1613,7 @@ private:
             form->addRow(title + ':', e);
             return e;
         };
-        fullEdit = field(tr("Your name"), false);
+        fullEdit = field(tr("Full name"), false);
         userEdit = field(tr("Account name"), false);
         passEdit = field(tr("Password"), true);
         passAgain = field(tr("Password again"), true);
@@ -1559,9 +1629,9 @@ private:
         av->addLayout(form);
         autologin = new QCheckBox(tr("Log in without asking for the password"));
         av->addWidget(autologin);
-        autologinAbout = under(tr("Anybody who opens the machine is then logged in."));
+        autologinAbout = under(tr("Anyone who starts the virtual machine is logged in."));
         av->addWidget(autologinAbout);
-        helper = new QCheckBox(tr("Let Anthem work inside macOS without a password"));
+        helper = new QCheckBox(tr("Install the guest helper (root shell without a password)"));
         av->addWidget(helper);
         helperAbout = under({});
         av->addWidget(helperAbout);
@@ -1626,7 +1696,7 @@ private:
     // any more is open again.
     void propose()
     {
-        if (running || starting || partsBusy || !wantsAccount())
+        if (running || starting || partsBusy || !wantsAccount() || selfBuilt())
             return;
         if (partsOffer != QLatin1String("ready") && partsBuild->isChecked() && partsEdit->text().trimmed().isEmpty()) {
             partsReleased->setChecked(true);
@@ -1666,6 +1736,11 @@ private:
     {
         const bool build = partsBuild->isChecked(), free = !running && !starting && !partsBusy;
         partsCard->setVisible(wantsAccount());      // (once macOS is put together, there is nothing left to choose)
+        // (a channel without a release: there is only the build)
+        partsReleased->setVisible(!selfBuilt());
+        partsReleasedAbout->setVisible(!selfBuilt());
+        if (selfBuilt() && !partsBuild->isChecked())
+            partsBuild->setChecked(true);
         partsReleased->setEnabled(free);
         const bool folder = !partsEdit->text().trimmed().isEmpty(), ready = partsOffer == QLatin1String("ready");
         partsBuild->setEnabled(free && (ready || folder));
@@ -1673,8 +1748,8 @@ private:
         partsWhy->setText(folder && build ? QString()
                           : partsLooking ? tr("Checking whether this is possible…")
                           : partsOffer == QLatin1String("not-yet") ? tr("Not available yet: Anathema has not published everything that is needed to build them.")
-                          : partsOffer == QLatin1String("unreachable") ? tr("Anthem can't reach GitHub, where the source text comes from. Check your internet connection.")
-                          : ready && lacks && !build ? tr("This needs programs that this computer doesn't have yet. Choose it to see which.")
+                          : partsOffer == QLatin1String("unreachable") ? tr("Anthem can't reach GitHub, where the source code comes from. Check your internet connection.")
+                          : ready && lacks && !build ? tr("Needs build tools that are not installed on this host. Select it to see which.")
                           : QString());
         partsWhy->setVisible(!partsWhy->text().isEmpty());
         partsAgain->setVisible(free && !(folder && build) && partsOffer == QLatin1String("unreachable"));
@@ -1687,8 +1762,18 @@ private:
         partsNote->setText(!build || partsBusy ? QString()
                            : !partsError.isEmpty() ? partsError
                            : missing.isEmpty() ? QString()
-                           : tr("Building needs programs that this computer doesn't have yet: %1. Install them with your system's package manager, then choose this again.").arg(missing.join(QStringLiteral(", "))));
+                           : tr("Not installed on this host, but needed for the build: %1. Install them with your distribution's package manager, then check again.").arg(missing.join(QStringLiteral(", "))));
         partsNote->setVisible(!partsNote->text().isEmpty());
+    }
+
+    // the chosen channel has no release that can be fetched: it is built here
+    bool selfBuilt() const
+    {
+        const QJsonObject c = whole["channel"].toObject();
+        for (const auto &x : c["channels"].toArray())
+            if (x.toObject()["id"] == c["chosen"])
+                return x.toObject()["how"].toString() == "build";
+        return false;
     }
 
     // the parts are to be built here, and something stands against it
@@ -1906,7 +1991,7 @@ private:
         lb->setContentsMargins(0, 0, 0, 0);
         lb->setSpacing(4);
         auto *lh = new QHBoxLayout;
-        auto *lt = new QLabel(tr("What the steps say"));
+        auto *lt = new QLabel(tr("Step log"));
         QPalette lp = lt->palette();
         lp.setColor(QPalette::WindowText, l.softer);
         lt->setPalette(lp);
@@ -1930,7 +2015,7 @@ private:
         logView->setMaximumBlockCount(3000);        // (the recompiling says a line a program: the oldest go)
         logView->setLineWrapMode(QPlainTextEdit::WidgetWidth);
         logView->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-        logView->setAccessibleName(tr("What the steps say"));
+        logView->setAccessibleName(tr("Step log"));
         // (where its reader puts it - the bars moved by hand, the wheel, the keys - is where it stays)
         connect(logView->verticalScrollBar(), &QAbstractSlider::actionTriggered, this, [this] {
             QTimer::singleShot(0, logView, [this] { logFollows = logView->verticalScrollBar()->value() >= logView->verticalScrollBar()->maximum() - 2; });
@@ -2059,7 +2144,7 @@ private:
             else if (st.state == "failed")
                 side = st.seconds >= 1 ? tr("failed after %1").arg(duration(st.seconds)) : tr("failed");
             else
-                side = st.licence ? tr("about %1 min, asks for a licence").arg(st.minutes) : tr("about %1 min").arg(st.minutes);
+                side = st.licence ? tr("about %1 min, licence to accept").arg(st.minutes) : tr("about %1 min").arg(st.minutes);
             if (rows[i].side->text() != side)
                 rows[i].side->setText(side);
         }
@@ -2082,7 +2167,8 @@ private:
         } else if (running && s) {
             title = s->title;
             about = s->about;
-            times = s->began ? tr("%1 so far; usually about %2 min.").arg(duration((now - s->began) / 1000.0)).arg(s->minutes)
+            const bool over = s->began && now - s->began > s->minutes * 60000LL;
+            times = s->began ? (over ? tr("%1 so far, longer than the usual %2 min.") : tr("%1 so far; usually about %2 min.")).arg(duration((now - s->began) / 1000.0)).arg(s->minutes)
                              : tr("Usually about %1 min.").arg(s->minutes);
         } else if (running) {
             title = tr("Set-up is starting…");
@@ -2098,10 +2184,10 @@ private:
             note = bad && !bad->error.isEmpty() ? QString() : job.error;
             level = QStringLiteral("stop");
         } else if (plan["ready"].toBool()) {
-    title = byHand() ? tr("Anathema's installer is here") : tr("The system is made");
+            title = byHand() ? tr("Anathema's installer image is ready") : tr("macOS is set up");
             about = QString();
         } else {
-            title = stopped() ? tr("Set-up was stopped") : todo == job.steps.size() ? tr("Ready to build") : tr("Ready to go on");
+            title = stopped() ? tr("Set-up was stopped") : todo == job.steps.size() ? tr("Ready to build") : tr("Ready to resume");
             about = todo == 1 ? tr("1 step left, about %1.").arg(duration(minutes * 60.0)) : tr("%1 steps left, about %2.").arg(todo).arg(duration(minutes * 60.0));
             if (!startError.isEmpty()) {
                 note = startError;
@@ -2111,7 +2197,7 @@ private:
                 level = QStringLiteral("warn");
             } else if (bool whole = true; plan["account"].isString() && wantsAccount() && (accountWrong(&whole), !whole)) {
                 // (said here, before the button leads back to the account page)
-                note = tr("\"Go on\" asks for your password again first: Anthem does not keep it.");
+                note = tr("\"Resume\" asks for your password again first: Anthem does not keep it.");
                 level = QStringLiteral("info");
             }
         }
@@ -2281,6 +2367,8 @@ private:
         v->addWidget(doneTitle);
         doneLead = wrapped();
         v->addWidget(doneLead);
+        doneGraphics = wrapped();
+        v->addWidget(doneGraphics);
         systemsBox = new QVBoxLayout;
         systemsBox->setSpacing(8);
         v->addLayout(systemsBox);
@@ -2289,15 +2377,15 @@ private:
         auto *fv = new QVBoxLayout(firstCard);
         fv->setContentsMargins(18, 14, 18, 14);
         fv->setSpacing(8);
-        fv->addWidget(heading(tr("Make your first machine"), 1.1));
+        fv->addWidget(heading(tr("Create a virtual machine"), 1.1));
         auto *row = new QHBoxLayout;
         row->addWidget(new QLabel(tr("Name:")));
         nameEdit = new QLineEdit;
         nameEdit->setMaxLength(60);
-        nameEdit->setAccessibleName(tr("The machine's name"));
+        nameEdit->setAccessibleName(tr("Name of the virtual machine"));
         row->addWidget(nameEdit, 1);
         fromSystem = new QComboBox;
-        fromSystem->setAccessibleName(tr("The system it is made from"));
+        fromSystem->setAccessibleName(tr("System it is cloned from"));
         row->addWidget(fromSystem);
         createButton = mainButton(tr("Create"));
         connect(createButton, &QPushButton::clicked, this, [this] { createFirst(); });
@@ -2315,7 +2403,7 @@ private:
 
     static QString kindWords(const QString &kind)
     {
-        return kind == "desktop" ? tr("with the macOS desktop") : kind == "headless" ? tr("without a desktop (headless)") : kind == "installer" ? tr("to be installed in the machine") : kind;
+        return kind == "desktop" ? tr("macOS desktop") : kind == "headless" ? tr("headless") : kind == "installer" ? tr("installer medium") : kind;
     }
 
     void drawDone()
@@ -2323,11 +2411,11 @@ private:
         QJsonArray systems = plan["systems"].toArray();
         if (plan["installer"].isString() && (byHand() || systems.isEmpty()))
             systems = {QJsonObject{{"kind", "installer"}, {"label", plan["macos"].toObject()["label"]}}};
-        doneTitle->setText(systems.isEmpty() ? tr("There is no system yet") : byHand() ? tr("Anathema's installer is ready") : tr("macOS is set up"));
+        doneTitle->setText(systems.isEmpty() ? tr("macOS is not set up yet") : byHand() ? tr("Anathema's installer image is ready") : tr("macOS is set up"));
         doneLead->setText(systems.isEmpty() ? tr("The build has steps left.")
                           : byHand()        ? QString()
-                                            : tr("A machine's first start takes longer than later ones: several minutes on a busy computer. Until the login window "
-                                                 "comes, its screen shows white text that can stand still for a while."));
+                                            : tr("The first boot of a virtual machine takes several minutes. Until the login window appears, the console shows "
+                                                 "kernel messages and can stand still for a while."));
         doneLead->setVisible(!doneLead->text().isEmpty());
         QStringList now;
         for (const auto &v : systems)
@@ -2356,8 +2444,10 @@ private:
             // (the name given in the page for a new machine, also when the window was closed since)
             if (nameEdit->text().isEmpty() && !systems.isEmpty())
                 nameEdit->setText(!machineAsked()["name"].toString().isEmpty() ? machineAsked()["name"].toString()
-                                  : systems[0].toObject()["kind"].toString() == "headless" ? tr("Headless") : tr("Desktop"));
+                                  : systems[0].toObject()["kind"].toString() == "headless" ? tr("Headless") : tr("My Mac"));
         }
+        doneGraphics->setText(plan["gpu_std"].toString());
+        doneGraphics->setVisible(!systems.isEmpty() && !byHand() && !doneGraphics->text().isEmpty());
         fromSystem->setVisible(systems.size() > 1);
         firstCard->setVisible(!systems.isEmpty());
         createButton->setEnabled(!creating && !nameEdit->text().trimmed().isEmpty());
@@ -2386,7 +2476,7 @@ private:
             if (r["ok"].toBool()) {
                 madeId = r["id"].toString();
                 madeName = r["name"].toString();
-                firstNote->setText(tr("\"%1\" is made.").arg(madeName));
+                firstNote->setText(tr("Virtual machine \"%1\" created.").arg(madeName));
                 tint(firstNote, "ok");
                 nameEdit->clear();
                 if (onFirstMade)
@@ -2395,7 +2485,7 @@ private:
                 if (selectMachine)
                     selectMachine(madeId);
             } else {
-                firstNote->setText(r["error"].toString(tr("Something went wrong.")));
+                firstNote->setText(r["error"].toString(tr("Unknown error.")));
                 tint(firstNote, "stop");
             }
             firstNote->show();
@@ -2416,7 +2506,7 @@ private:
     QCheckBox *helper;
     bool wantsSeen = false;
     QLabel *helperAbout;
-    QWidget *partsCard, *partsPick;
+    QWidget *partsCard, *partsPick, *partsReleasedAbout;
     QRadioButton *partsReleased, *partsBuild;
     QLineEdit *partsEdit;
     QLabel *partsNote, *partsWhy;
@@ -2483,7 +2573,7 @@ private:
     bool licenceReadable = false;   // ... and it is the text the job means
     QString licenceError, answer, answerError;     // answer: the sha256 an answer was given for
     // step 4
-    QLabel *doneTitle, *doneLead, *firstNote;
+    QLabel *doneTitle, *doneLead, *doneGraphics, *firstNote;
     QVBoxLayout *systemsBox;
     QStringList shownSystems;
     QFrame *firstCard;

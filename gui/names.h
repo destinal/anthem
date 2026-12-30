@@ -137,7 +137,7 @@ inline QString adapter(const QJsonObject &status)
     return set == "auto" ? QObject::tr("Automatic: %1").arg(choice("gpu", card)) : choice("gpu", card);
 }
 
-// Why gpu=auto took no faster adapter; empty: it took the fastest, or the adapter is set by hand
+// Why gpu=auto took no faster adapter, or why its system has Standard VGA; empty: there is nothing to say
 inline QString adapterWhy(const QJsonObject &status)
 {
     const QJsonObject g = status["graphics"].toObject();

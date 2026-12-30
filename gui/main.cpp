@@ -91,8 +91,8 @@ public:
         });
 
         // the keys while a machine's screen has the keyboard (widgets.h ScreenView)
-        auto *keys = section(l, tr("Machines' screens"));
-        auto *desktopKeys = new QCheckBox(tr("Send the desktop's own shortcuts to the machine too"));
+        auto *keys = section(l, tr("Virtual machine displays"));
+        auto *desktopKeys = new QCheckBox(tr("Pass the desktop's own shortcuts to the guest"));
         desktopKeys->setObjectName("desktop-keys");
         desktopKeys->setChecked(ScreenView::takesDesktopKeys());
         keys->addRow(desktopKeys);
@@ -101,7 +101,7 @@ public:
         connect(desktopKeys, &QCheckBox::toggled, this, [](bool on) { ScreenView::setTakesDesktopKeys(on); });
 
         // the kernel's console in a machine's window and in the launcher's tab: attached when asked, or when its tab is opened
-        auto *ports = section(l, tr("Machines' consoles"));
+        auto *ports = section(l, tr("Serial consoles"));
         auto *autoAttach = new QCheckBox(tr("Attach the console when its tab or pane is opened"));
         autoAttach->setObjectName("terminal-attach-on-open");
         autoAttach->setChecked(QSettings().value("preferences/terminal-attach-on-open", false).toBool());
@@ -115,9 +115,9 @@ public:
         onQuit->setObjectName("on-quit");
         onQuit->addItem(tr("Ask"), int(quitting::Choice::Ask));
         onQuit->addItem(tr("Leave them running"), int(quitting::Choice::Leave));
-        onQuit->addItem(tr("Switch them off"), int(quitting::Choice::Stop));
+        onQuit->addItem(tr("Power them off"), int(quitting::Choice::Stop));
         onQuit->setCurrentIndex(qMax(0, onQuit->findData(int(quitting::remembered()))));
-        quit->addRow(tr("Machines still running:"), onQuit);
+        quit->addRow(tr("Running virtual machines:"), onQuit);
         onQuit->setToolTip(tr("With nobody to ask (the session ends, SIGTERM), Ask leaves them running"));
         connect(onQuit, &QComboBox::currentIndexChanged, this, [onQuit] { quitting::remember(quitting::Choice(onQuit->currentData().toInt())); });
 
@@ -520,7 +520,8 @@ private:
             wanted.clear();
             side->setMachines(ms, starting ? startingId : QString(), keep);
             listKnown = true;
-            noneText->setText(ms.isEmpty() ? tr("No virtual machines.") : QString());
+            noMachines = ms.isEmpty();
+            sayNone();
             showSide();
             const QString id = side->currentId();
             if (id != current) {
@@ -583,11 +584,20 @@ private:
         followSetup();
     }
 
+    // The right side without a marked machine: whether there is a system to make one from
+    void sayNone()
+    {
+        const QString ready = wiz->readyLabel();
+        noneText->setText(!noMachines ? QString() : ready.isEmpty() ? tr("No virtual machines.") : tr("No virtual machines. %1 is set up and ready to use.").arg(ready));
+    }
+
     // How far set-up is, under the list, while its own page is not the one in front
     void followSetup()
     {
         // (the plan became known, or a system ready: the right side may be another)
         const bool nothing = listKnown && current.isEmpty() && wiz->nothingYet();
+        if (listKnown)
+            sayNone();
         side->setVisible(!makerUp);         // (a new machine has the whole window)
         const int want = makerUp ? 3 : wizardUp || nothing ? 2 : current.isEmpty() ? 0 : 1;
         if (stack->currentIndex() != want)
@@ -826,6 +836,7 @@ private:
     wizard::Brief *setupLine = nullptr;
     bool wizardUp = false;          // set-up is in front, though a machine may be marked
     bool listKnown = false;         // the machines were listed once
+    bool noMachines = false;                // the list is known and empty
     QListWidget *list;
     QStackedWidget *stack;
     QTabWidget *tabs;
