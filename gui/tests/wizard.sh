@@ -1,5 +1,6 @@
 #!/bin/bash
-# wizard-account.sh ANTHEM-GUI: the set-up's page "macOS" says what keeps "Next" from going on, and leads to it.
+# wizard.sh ANTHEM-GUI: the set-up's page "macOS" says what keeps "Next" from going on, and leads to it; the last page
+# keeps the machine's name.
 # Needs no display, no network and no macOS; everything goes into a folder of its own.
 set -eu
 gui=$(realpath "$1"); d=$(mktemp -d); trap 'rm -r "$d"' EXIT
@@ -23,4 +24,9 @@ want "$a" "password field seen and focused" "the password's field is in view and
 b=$(run b "2 wizard build|3 wizard goto 1|4 wizard next|5 wizard say|5.5 wizard account testuser secret|6 wizard next|7 wizard say") || b="(said nothing)"
 want "$b" "step 1, Next on" "Next can be pressed while the password is missing, and stays on the page"
 want "$b" "step 2" "with the password it goes on"
+# the machine's name, given in the page for a new machine, is still there when the window was closed during the set-up
+mkdir -p "$d/c/anthem"; truncate -s 64G "$d/work/release/system/disk.img"; : > "$d/work/release/system/events.jsonl"
+printf '[setup]\nmachine="{\\"name\\":\\"Work Mac\\"}"\n' > "$d/c/anthem/anthem.conf"
+c=$(run c "2 wizard begin|5 wizard say") || c="(said nothing)"
+want "$c" 'machine "Work Mac"' "the last page has the name given in the first"
 exit $bad

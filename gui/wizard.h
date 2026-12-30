@@ -648,7 +648,7 @@ public:
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
     // "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
     // "hand", "auto", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade",
-    // "say" (one line on stdout for tests: the step, Next's words and state, the footer's words, the password's field)
+    // "say" (one line on stdout for tests: the step, Next's words and state, the footer's words, the password's field, the machine's name)
     void play(const QString &what, const QString &arg)
     {
         if (what == "begin")
@@ -695,8 +695,8 @@ public:
                 if (extras->indexOf(l) >= 0)
                     words << l->text();
             const bool seen = !passEdit->visibleRegion().isEmpty();
-            printf("wizard: step %d, %s %s, \"%s\", password field %s%s; %s\n", at, qPrintable(next->text()), next->isEnabled() ? "on" : "off", qPrintable(words.join(' ')),
-                   seen ? "seen" : "not seen", passEdit->hasFocus() ? " and focused" : "", qPrintable(welcomeDisk->text()));
+            printf("wizard: step %d, %s %s, \"%s\", password field %s%s; machine \"%s\"; %s\n", at, qPrintable(next->text()), next->isEnabled() ? "on" : "off", qPrintable(words.join(' ')),
+                   seen ? "seen" : "not seen", passEdit->hasFocus() ? " and focused" : "", qPrintable(nameEdit->text()), qPrintable(welcomeDisk->text()));
             fflush(stdout);
         }
         else if (what == "log")
@@ -2353,8 +2353,10 @@ private:
                 systemsBox->addLayout(h);
                 fromSystem->addItem(kindWords(s["kind"].toString()), s);
             }
+            // (the name given in the page for a new machine, also when the window was closed since)
             if (nameEdit->text().isEmpty() && !systems.isEmpty())
-                nameEdit->setText(systems[0].toObject()["kind"].toString() == "headless" ? tr("Headless") : tr("Desktop"));
+                nameEdit->setText(!machineAsked()["name"].toString().isEmpty() ? machineAsked()["name"].toString()
+                                  : systems[0].toObject()["kind"].toString() == "headless" ? tr("Headless") : tr("Desktop"));
         }
         fromSystem->setVisible(systems.size() > 1);
         firstCard->setVisible(!systems.isEmpty());
