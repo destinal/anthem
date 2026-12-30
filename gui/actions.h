@@ -36,8 +36,14 @@ protected:
                 if (key != Qt::Key_Space)
                     safe->click();
                 return true;
+            } else if (o == danger && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
+                // (moved to: Enter means this button; left to the box it would press the default one, Cancel)
+                danger->click();
+                return true;
             }
-        } else if (e->type() == QEvent::FocusIn && o == danger && !moved) {
+        } else if (e->type() == QEvent::FocusIn && o == danger && !moved && static_cast<QFocusEvent *>(e)->reason() != Qt::MouseFocusReason) {
+            // (not while the mouse presses it: Qt gives up a press when the keyboard leaves the button, and
+            // the click never came - only one shorter than this timer did)
             QTimer::singleShot(0, safe, [s = safe] { s->setFocus(Qt::OtherFocusReason); });
         }
         return false;

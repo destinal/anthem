@@ -903,15 +903,44 @@ static void fillInFront(const QString &text)
             field->setText(text);
 }
 
-// the question in front: its button of that name pressed
+// the question in front: its button of that name pressed as a hand does it, with the mouse and for a while
+// (click() skips the press, and with it whatever takes the press away again)
 static void pressInFront(const QString &name)
 {
-    if (QWidget *d = QApplication::activeModalWidget())
-        for (QAbstractButton *b : d->findChildren<QAbstractButton *>())
-            if (QString(b->text()).remove('&') == name) {
-                b->click();
-                break;
-            }
+    QWidget *d = QApplication::activeModalWidget();
+    if (!d)
+        return;
+    for (QAbstractButton *b : d->findChildren<QAbstractButton *>()) {
+        if (QString(b->text()).remove('&') != name)
+            continue;
+        const auto mouse = [b](QEvent::Type type, Qt::MouseButtons held) {
+            const QPointF at = b->rect().center();
+            QMouseEvent e(type, at, b->mapToGlobal(at), Qt::LeftButton, held, Qt::NoModifier);
+            QApplication::sendEvent(b, &e);
+        };
+        if (b->focusPolicy() & Qt::ClickFocus)
+            b->setFocus(Qt::MouseFocusReason);
+        mouse(QEvent::MouseButtonPress, Qt::LeftButton);
+        QTimer::singleShot(120, b, [mouse] { mouse(QEvent::MouseButtonRelease, Qt::NoButton); });
+        break;
+    }
+}
+
+// "Tab Return": keys pressed one after the other in the question in front, each where the keyboard then is
+static void keysInFront(const QString &names)
+{
+    for (const QString &name : names.split(' ', Qt::SkipEmptyParts)) {
+        QWidget *d = QApplication::activeModalWidget();
+        QWidget *w = d ? d->focusWidget() : nullptr;
+        if (!w)
+            return;
+        const int key = QKeySequence(name)[0].key();
+        QKeyEvent down(QEvent::KeyPress, key, Qt::NoModifier), up(QEvent::KeyRelease, key, Qt::NoModifier);
+        QPointer<QWidget> there(w);
+        QApplication::sendEvent(w, &down);
+        if (there)
+            QApplication::sendEvent(there, &up);
+    }
 }
 
 // Whether the process of that number is this program (another start of it): what its lock names is asked of
@@ -1167,7 +1196,7 @@ int main(int argc, char **argv)
     // (settings.h), screen ... (the console window: MachineWindow::play), log choose NAME / find TEXT,
     // rename, delete (the marked machine's, each with its question), appearance light|dark|system (for this run),
     // prefs FILE.png (the Preferences' picture), about, grab FILE.png, grabmodal FILE.png (the question in front),
-    // field TEXT (typed into the question in front), press BUTTON (of the question in front), button TEXT (of the launcher itself),
+    // field TEXT (typed into the question in front), press BUTTON, keys Tab Return (of the question in front), button TEXT (of the launcher itself),
     // close (the launcher's window)
     play(envValue("MANAGER_PLAY"), &m, [&m](const QString &what, const QString &arg) {
         appearance::Mode mode = appearance::Mode::System;
@@ -1218,6 +1247,8 @@ int main(int argc, char **argv)
                 d->grab().save(arg);
         } else if (what == "press")
             pressInFront(arg);
+        else if (what == "keys")
+            keysInFront(arg);
         else if (what == "button") {
             for (QPushButton *b : m.findChildren<QPushButton *>())
                 if (b->isVisible() && b->isEnabled() && b->text() == arg)

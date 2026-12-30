@@ -70,6 +70,14 @@ J
 flock "$d/work/release/system/setup.lock" sleep 14 & i=$(run i "2 wizard build|5 wizard text") || i="(said nothing)"
 wait
 want "$i" "left in all" "after the answer the set-up is shown as running again"
+# "Stop", and "Stop set-up" in its question: with the mouse, pressed for as long as a hand does it, and with the keyboard
+rm "$d/work/release/system/events.jsonl"; now=$(date +%s)
+echo "{\"kind\":\"step\",\"id\":\"make\",\"title\":\"Preparing\",\"about\":\"\",\"minutes\":26,\"n\":3,\"of\":4,\"state\":\"start\",\"t\":$now}" > "$d/work/release/system/events.jsonl"
+stops() { setsid bash -c 'echo $$ > "$1/job.pid"; exec flock "$1/setup.lock" sleep 20' - "$d/work/release/system" & job=$!
+    run j "2 wizard build|4 wizard stop|5 $1" > /dev/null || true
+    if kill -0 $job 2>/dev/null; then echo "FAIL $2: the set-up still runs"; bad=1; else echo "ok   $2"; fi; wait; }
+stops "press Stop set-up" "Stop set-up, pressed with the mouse, ends the job"
+stops "keys Tab Return" "Stop set-up, moved to with Tab and pressed with Enter, ends the job"
 # the channel without a release: the field for a checkout is there at once, and the version is that of the build
 k=$(run k "2 wizard begin|3 wizard goto 1|4 wizard channel experimental|5 wizard text") || k="(said nothing)"
 want "$k" "Optional: a local checkout to build instead" "Experimental shows the field for a checkout at once"
