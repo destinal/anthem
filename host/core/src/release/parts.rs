@@ -17,13 +17,14 @@ use std::process::Command;
 
 /// Builds everything that runs in macOS' kernel, and the graphics.
 const SCRIPT: &str = "tools/release/parts.sh";
-/// The source text that is built where nobody names another: one commit, the one this Anthem was tried with. (Anathema's own
-/// repository doesn't have the program that builds everything yet; this copy of it does.)
+/// The source text that is built where nobody names another: one commit of the branch Anathema 0.2.0 is developed in, the one
+/// this Anthem was tried with. (Anathema's own repository doesn't have it; this copy of it does.)
 const REPOSITORY: &str = "https://github.com/destinal/anathema";
-const COMMIT: &str = "123d300bdf04d563b85b0ff6cd11dfbc9204d2d5";
+const COMMIT: &str = "e58b6b412aaacc73efeef03e509a400cd8c67573";
 const DRIVERS_REPOSITORY: &str = "https://github.com/destinal/anathema-drivers";
-/// The drivers' commit that goes with it. COMMIT itself still names an older one, without a correction to the Radeon driver.
-const DRIVERS_COMMIT: &str = "1ecdd36486a096da985a0f064b2132c806b60823";
+/// The drivers' commit that goes with it: the one COMMIT names, from the fork (the address COMMIT names is Anathema's own,
+/// which may not have it).
+const DRIVERS_COMMIT: &str = "8885f7c02f5d36c4b0eaba63a455b442b4333ab6";
 const DRIVERS: &str = "tools/m27/kext";
 /// Space the copy, the downloads and the builds take while they are there: 26 GB measured in Anathema's own build.
 pub const NEEDS_GB: u64 = 30;
