@@ -1,17 +1,18 @@
-// The launcher's Settings page: everything that is set for one machine, made from the library's
-// catalogue (anthem_settings_json: host/core settings.rs), so a new setting appears here without a
-// change to this file. A box for each group, a row for each setting: its name, the first sentence
-// of its help, what it is set with (by its kind), and "Default" where it is not at its default.
-// The rest - all of the help, what each choice means, what its value needs of this computer and
-// of the stick - is in the row's tip and behind its "?". A change is kept at once (there is no
-// Save); what the library says of it - an error, or that a running machine has it from its next
-// start - is shown at its row, and after an error the row shows the value that is kept.
+// The launcher's Settings page: everything that is set for one machine, from the library's catalogue
+// (anthem_settings_json: host/core settings.rs) - a new setting appears here without a change to this
+// file. names.h says on which page a setting is, what it is called and whether it is an advanced one;
+// this file adds what is no setting: the virtual disk's size. The catalogue's whole help, what each
+// choice means and what a value needs of this computer is in a row's tip. A change is kept at once
+// (OK only goes back to the Details); what the library says of it - an error, or that a running machine
+// has it from its next start - is shown at its row, and after an error the row shows the value that is kept.
 //
-// The switch and the frame of boxes and rows are scribbler's settings.h (same author,
-// GPL-2.0-or-later); the rows themselves are new.
+// The switch and the rows' frame are scribbler's settings.h (same author, GPL-2.0-or-later).
 #pragma once
 #include "widgets.h"
 #include "shell.h"
+#include "actions.h"
+#include "names.h"
+#include "devices.h"
 
 // A switch, as on a phone: on at the right.
 class Switch : public QAbstractButton
@@ -51,58 +52,130 @@ protected:
 };
 
 
-// A box of choices that shows the chosen one by its word alone; what each means is in the list (as wide as its
-// longest line)
+// A box of choices drawn as the frame's fields are
 class ChoiceBox : public QComboBox
 {
 public:
-    using QComboBox::QComboBox;
+    explicit ChoiceBox(QWidget *parent = nullptr) : QComboBox(parent)
+    {
+        setFocusPolicy(Qt::StrongFocus);
+        setFixedHeight(shell::look().px(40));
+    }
 
 protected:
+    // (the wheel turns the page; a box is changed by a click or a key)
+    void wheelEvent(QWheelEvent *e) override { e->ignore(); }
     void paintEvent(QPaintEvent *) override
     {
-        QStylePainter p(this);
-        QStyleOptionComboBox o;
-        initStyleOption(&o);
-        p.drawComplexControl(QStyle::CC_ComboBox, o);
-        const QRect field = style()->subControlRect(QStyle::CC_ComboBox, &o, QStyle::SC_ComboBoxEditField, this);
-        o.currentText = fontMetrics().elidedText(currentData().toString(), Qt::ElideRight, field.width() - 4);
-        p.drawControl(QStyle::CE_ComboBoxLabel, o);
+        const shell::Look l = shell::look();
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (!isEnabled())
+            p.setOpacity(0.55);
+        p.setPen(QPen(hasFocus() || (isEditable() && lineEdit()->hasFocus()) ? l.mark : l.buttonLine, 1));
+        p.setBrush(isEditable() ? l.field : underMouse() ? l.buttonOver : l.button);
+        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+        const int room = l.px(30);
+        const double x = width() - l.px(18), y = height() / 2.0 - 1.5;
+        p.setPen(QPen(l.soft, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawPolyline(QPolygonF{{x - 4, y}, {x, y + 4}, {x + 4, y}});
+        if (!isEditable()) {
+            p.setPen(l.text);
+            const QRect field = rect().adjusted(l.px(12), 0, -room, 0);
+            p.drawText(field, Qt::AlignVCenter | Qt::AlignLeft, fontMetrics().elidedText(currentText(), Qt::ElideRight, field.width()));
+        }
     }
 };
 
-class SettingsPage : public QScrollArea
+// The pages of settings: their names on the left, the rows of the one in front, and under it what takes
+// back and what goes back to the machine's Details. A change is kept at once.
+class SettingsPage : public QWidget
 {
 public:
     std::function<void()> onChanged;        // a setting of the machine was changed
+    std::function<void()> onDone;           // OK
 
     SettingsPage()
     {
         const shell::Look l = shell::look();
-        setWidgetResizable(true);
-        setFrameShape(QFrame::NoFrame);
-        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setObjectName(QStringLiteral("settingsPage"));
+        setStyleSheet(shell::sheet(l));
+        auto *whole = new QHBoxLayout(this);
+        whole->setContentsMargins(0, 0, 0, 0);
+        whole->setSpacing(0);
+        // the pages
+        auto *left = new QWidget;
+        left->setFixedWidth(qMax(l.px(196), fontMetrics().horizontalAdvance(tr("Advanced settings")) + l.px(70)));
+        auto *lv = new QVBoxLayout(left);
+        lv->setContentsMargins(l.px(16), l.px(16), l.px(10), l.px(16));
+        lv->setSpacing(l.px(4));
+        tabsBox = new QVBoxLayout;
+        tabsBox->setSpacing(l.px(4));
+        lv->addLayout(tabsBox);
+        lv->addStretch(1);
+        advanced = new QCheckBox(tr("Advanced settings"));
+        advanced->setProperty("shell", "check");
+        advanced->setChecked(QSettings().value("settings/advanced").toBool());
+        connect(advanced, &QCheckBox::toggled, this, [this](bool on) {
+            QSettings().setValue("settings/advanced", on);
+            shown.clear();
+            rebuild();
+        });
+        lv->addWidget(advanced);
+        whole->addWidget(left);
+        auto *side = new QFrame;
+        side->setFixedWidth(1);
+        side->setStyleSheet(QStringLiteral("background: %1;").arg(l.line.name()));
+        whole->addWidget(side);
+        // the page in front
+        auto *right = new QVBoxLayout;
+        right->setContentsMargins(0, 0, 0, 0);
+        right->setSpacing(0);
+        scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         auto *page = new QWidget;
-        page->setStyleSheet(shell::sheet(l));
-        auto *outer = new QHBoxLayout(page);
-        outer->setContentsMargins(28, 18, 28, 22);
-        auto *column = new QWidget;
-        column->setMaximumWidth(880);
-        outer->addWidget(column, 1);
-        outer->addStretch(0);
-        auto *v = new QVBoxLayout(column);
-        v->setContentsMargins(0, 0, 0, 0);
-        v->setSpacing(18);
-        lead = words(tr("Changes are kept at once."), l.soft);
-        v->addWidget(lead);
-        groups = new QVBoxLayout;
-        groups->setSpacing(22);
-        v->addLayout(groups);
+        auto *v = new QVBoxLayout(page);
+        v->setContentsMargins(l.px(28), l.px(12), l.px(28), l.px(20));
+        v->setSpacing(l.px(8));
         wrong = words(QString(), l.badText);
         wrong->hide();
         v->addWidget(wrong);
+        groups = new QVBoxLayout;
+        groups->setSpacing(0);
+        v->addLayout(groups);
         v->addStretch(1);
-        setWidget(page);
+        scroll->setWidget(page);
+        right->addWidget(scroll, 1);
+        // under it
+        auto *foot = new QWidget;
+        foot->setObjectName(QStringLiteral("settingsFoot"));
+        foot->setStyleSheet(QStringLiteral("QWidget#settingsFoot { background: %1; border-top: 1px solid %2; }").arg(l.side.name(), l.line.name()));
+        auto *fh = new QHBoxLayout(foot);
+        fh->setContentsMargins(l.px(28), l.px(11), l.px(28), l.px(11));
+        fh->setSpacing(l.px(10));
+        lead = words(QString(), l.soft);
+        fh->addWidget(lead, 1);
+        restore = new QPushButton(tr("Restore defaults"));
+        restore->setProperty("shell", "plain");
+        connect(restore, &QPushButton::clicked, this, [this] { restoreAll(); });
+        fh->addWidget(restore);
+        auto *ok = new QPushButton(tr("OK"));
+        ok->setProperty("shell", "main");
+        ok->setMinimumWidth(l.px(90));
+        connect(ok, &QPushButton::clicked, this, [this] {
+            // (a value being typed is taken: its field is left)
+            if (QWidget *f = focusWidget())
+                f->clearFocus();
+            if (onDone)
+                onDone();
+        });
+        fh->addWidget(ok);
+        right->addWidget(foot);
+        whole->addLayout(right, 1);
+        sayFoot();
         timer = new QTimer(this);
         connect(timer, &QTimer::timeout, this, [this] { fetch(); });
         timer->start(3000);
@@ -114,6 +187,9 @@ public:
         if (machine == id)
             return;
         id = machine;
+        diskSaid.clear();
+        diskWrong = false;
+        diskInfo = QJsonObject();
         data = QJsonArray();
         shown.clear();
         said.clear();
@@ -128,29 +204,58 @@ public:
         if (on == running)
             return;
         running = on;
+        sayFoot();
+        refreshDisk();
         if (!on) {
             for (auto it = said.begin(); it != said.end();)
                 it = it->second ? std::next(it) : said.erase(it);
             refreshItems();
         }
+        if (devices) {      // (Attach means another thing now)
+            shown.clear();
+            rebuild();
+        }
     }
 
     // For pictures and tests: "set KEY VALUE" (as chosen in its row), "default KEY" (its Default pressed),
-    // "show KEY" (scrolled to that setting's row)
+    // "show KEY" (scrolled to that setting's row), "page NAME", "advanced on|off", "expand GB"
     void play(const QString &what, const QString &arg)
     {
         if (what == "set")
             apply(arg.section(' ', 0, 0), arg.section(' ', 1));
         else if (what == "default")
             apply(arg, QStringLiteral("default"));
-        else if (what == "show" && items.contains(arg))
-            ensureWidgetVisible(items[arg].box, 0, 40);
+        else if (what == "page")
+            choosePage(arg);
+        else if (what == "advanced")
+            advanced->setChecked(arg == "on");
+        else if (what == "device" && devices)
+            devices->press(arg);
+        else if (what == "expand")
+            expand(arg.toInt());
+        else if (what == "show") {
+            const names::Name n = names::of(setting(arg));
+            if (n.advanced)
+                advanced->setChecked(true);
+            choosePage(n.page);
+            if (items.contains(arg))
+                scroll->ensureWidgetVisible(items[arg].box, 0, 40);
+        }
     }
 
 protected:
+    void resizeEvent(QResizeEvent *e) override
+    {
+        QWidget::resizeEvent(e);
+        // (made again for another width, but not under a value being typed)
+        if (madeFor != controlWidth() && !shown.isEmpty() && !(focusWidget() && scroll->isAncestorOf(focusWidget()) && focusWidget()->hasFocus())) {
+            shown.clear();
+            rebuild();
+        }
+    }
     void showEvent(QShowEvent *e) override
     {
-        QScrollArea::showEvent(e);
+        QWidget::showEvent(e);
         fetch();
     }
 
@@ -158,7 +263,6 @@ private:
     struct Item {
         QWidget *box = nullptr;
         QLabel *name = nullptr, *help = nullptr, *note = nullptr;
-        QPushButton *more = nullptr;        // "?": all there is to say of it
         QPushButton *toDefault = nullptr;
         Switch *onOff = nullptr;
         QSpinBox *spin = nullptr;
@@ -224,99 +328,268 @@ private:
                 one += '/' + c.toObject()["value"].toString();
             all << one;
         }
-        if (all != shown || id.isEmpty()) {
+        // (the laptop's parts are rows only while it is one)
+        all << setting("laptop")["value"].toString();
+        const bool anew = all != shown || id.isEmpty();
+        if (anew) {
+            setUpdatesEnabled(false);
+            madeFor = controlWidth();
             shown = all;
             items.clear();
-            while (QLayoutItem *it = groups->takeAt(0)) {
-                if (it->widget())
-                    it->widget()->deleteLater();
-                delete it;
-            }
-            // a box for each group, in the catalogue's order
-            QStringList names;
-            for (const auto &v : std::as_const(data))
-                if (!names.contains(v.toObject()["group"].toString()))
-                    names << v.toObject()["group"].toString();
-            for (const QString &g : std::as_const(names)) {
-                QStringList keys;
-                for (const auto &v : std::as_const(data))
-                    if (v.toObject()["group"].toString() == g)
-                        keys << v.toObject()["key"].toString();
-                group(g, keys);
-            }
+            clear(groups);
+            drawPages();
         }
-        lead->setVisible(!data.isEmpty());
         refreshItems();
+        if (anew) {
+            // (laid out before it is painted: else the new rows show for a moment on top of each other)
+            groups->activate();
+            scroll->widget()->layout()->activate();
+            layout()->activate();
+            setUpdatesEnabled(true);
+        }
     }
 
-    // a titled group: a box with a row for each setting
-    void group(const QString &title, const QStringList &keys)
+    // The names of the pages that have something, and the rows of the one in front
+    void drawPages()
     {
         const shell::Look l = shell::look();
-        auto *g = new QWidget;
-        auto *v = new QVBoxLayout(g);
-        v->setContentsMargins(0, 0, 0, 0);
-        v->setSpacing(4);
-        v->addWidget(words(title, l.text, QFont::DemiBold, 1.15));
-        v->addSpacing(4);
-        auto *card = new QFrame;
-        card->setObjectName(QStringLiteral("shellCard"));
-        auto *cl = new QVBoxLayout(card);
-        cl->setContentsMargins(1, 1, 1, 1);
-        cl->setSpacing(0);
-        for (const QString &key : keys) {
-            if (cl->count()) {
-                auto *rule = new QFrame;
-                rule->setFixedHeight(1);
-                rule->setStyleSheet(QStringLiteral("background: %1;").arg(shell::blend(l.card, l.line, 0.7).name()));
-                cl->addWidget(rule);
-            }
-            cl->addWidget(row(key));
+        clear(tabsBox);
+        diskSize = nullptr;
+        QStringList there = names::pages();
+        QHash<QString, QStringList> keys;
+        for (const auto &v : std::as_const(data)) {
+            const names::Name n = names::of(v.toObject());
+            const QString key = v.toObject()["key"].toString();
+            if ((key.startsWith("laptop_") || key.startsWith("battery_")) && setting("laptop")["value"].toString() != "on")
+                continue;
+            if (!n.advanced || advanced->isChecked())
+                keys[n.page] << v.toObject()["key"].toString();
         }
-        v->addWidget(card);
-        groups->addWidget(g);
+        // (the host's devices: lists of their own, whatever settings there are beside them)
+        const QString usb = names::pages()[4], pci = names::pages()[5];
+        there.removeIf([&](const QString &p) { return !keys.contains(p) && (data.isEmpty() || (p != usb && p != pci)); });
+        if (!there.contains(page))
+            page = there.value(0);
+        for (const QString &name : std::as_const(there)) {
+            auto *b = new QPushButton(name);
+            b->setProperty("shell", "ghost");
+            b->setCheckable(true);
+            b->setChecked(name == page);
+            b->setCursor(Qt::PointingHandCursor);
+            connect(b, &QPushButton::clicked, this, [this, name] { choosePage(name); });
+            tabsBox->addWidget(b);
+            buttons.insert(name, b);
+        }
+        QStringList mine = keys.value(page);
+        // (in the order of names.h; what it does not name comes after)
+        std::stable_sort(mine.begin(), mine.end(), [](const QString &a, const QString &b) {
+            const int x = names::placeOf(a), y = names::placeOf(b);
+            return (x < 0 ? 1000 : x) < (y < 0 ? 1000 : y);
+        });
+        const auto rule = [this] { groups->addWidget(new shell::Rule); };
+        if (page == names::pages()[1] && !mine.isEmpty())
+            groups->addWidget(diskRow());
+        devices = nullptr;
+        if (page == usb || page == pci)
+            groups->addWidget(devices = new settings::HostDevices(page == usb ? settings::HostDevices::Usb : settings::HostDevices::Pci, id, running));
+        for (const QString &key : std::as_const(mine)) {
+            if (groups->count())
+                rule();
+            groups->addWidget(row(key));
+        }
+    }
+    void choosePage(const QString &name)
+    {
+        if (name == page || !buttons.contains(name)) {
+            if (buttons.contains(name))
+                buttons[name]->setChecked(true);
+            return;
+        }
+        // (a value being typed there is taken first)
+        if (QWidget *f = focusWidget(); f && groups->parentWidget()->isAncestorOf(f))
+            f->clearFocus();
+        page = name;
+        shown.clear();
+        rebuild();
+        scroll->verticalScrollBar()->setValue(0);
+        buttons[name]->setFocus();
+    }
+    void clear(QVBoxLayout *l)
+    {
+        buttons.clear();
+        while (QLayoutItem *it = l->takeAt(0)) {
+            if (it->widget()) {
+                it->widget()->hide();
+                it->widget()->deleteLater();
+            }
+            delete it;
+        }
+    }
+    void sayFoot() { lead->setText(running ? tr("The VM is running. Changes take effect at the next power-on.") : tr("Changes are saved immediately.")); }
+
+    // ---- the virtual disk's size: it can only grow, and only while the machine is off
+
+    QWidget *diskRow()
+    {
+        const shell::Look l = shell::look();
+        auto *box = new QWidget;
+        auto *h = new QHBoxLayout(box);
+        h->setContentsMargins(0, l.px(13), 0, l.px(13));
+        h->setSpacing(l.px(14));
+        auto *texts = new QVBoxLayout;
+        texts->setSpacing(2);
+        texts->addWidget(words(tr("Virtual disk size"), l.text, QFont::Medium));
+        diskNote = words(QString(), l.soft);
+        texts->addWidget(diskNote);
+        h->addLayout(texts, 1);
+        diskSize = new QSpinBox;
+        diskSize->setProperty("shell", "find");
+        diskSize->setSuffix(tr(" GB"));
+        diskSize->setRange(1, 65536);
+        diskSize->setAccessibleName(tr("Virtual disk size"));
+        diskSize->setEnabled(false);
+        connect(diskSize, &QSpinBox::valueChanged, this, [this] { diskGo->setEnabled(diskSize->isEnabled() && diskSize->value() > have()); });
+        h->addWidget(diskSize);
+        diskGo = new QPushButton(tr("Expand…"));
+        diskGo->setProperty("shell", "plain");
+        diskGo->setEnabled(false);
+        connect(diskGo, &QPushButton::clicked, this, [this] {
+            const int to = diskSize->value();
+            if (sure(this, tr("Anthem"), tr("Expand the virtual disk to %1 GB?").arg(to), tr("A virtual disk cannot be shrunk again."), tr("Expand")))
+                expand(to);
+        });
+        h->addWidget(diskGo);
+        diskSize->setFixedSize(controlWidth() - diskGo->sizeHint().width() - l.px(14), l.px(40));
+        refreshDisk();
+        askDisk(QString());
+        return box;
+    }
+    int have() const { return int(std::ceil(diskInfo["size_gb"].toDouble() - 0.001)); }
+    // size: what it is to be ("200G"), or empty: only read
+    void askDisk(const QString &size)
+    {
+        if (id.isEmpty())
+            return;
+        const QByteArray i = id.toUtf8(), z = size.toUtf8();
+        const QString asked = id;
+        const bool set = !size.isEmpty();
+        async(this, [i, z, set] { return take(anthem_disk_json(i.constData(), set ? z.constData() : nullptr)); }, [this, asked, set](const QJsonObject &r) {
+            if (asked != id)
+                return;
+            diskWrong = !r["ok"].toBool();
+            if (!diskWrong)
+                diskInfo = r;
+            diskSaid = diskWrong ? r["error"].toString() : r["note"].toString();
+            refreshDisk();
+            if (diskSize && !diskWrong) {
+                QSignalBlocker b(diskSize);
+                diskSize->setMinimum(have());
+                diskSize->setValue(have());
+                diskGo->setEnabled(false);
+            }
+            if (set && !diskWrong && onChanged)
+                onChanged();
+        });
+    }
+    void expand(int gb) { askDisk(QStringLiteral("%1G").arg(gb)); }
+    void refreshDisk()
+    {
+        if (!diskSize)
+            return;
+        const shell::Look l = shell::look();
+        diskSize->setEnabled(!running && !diskInfo.isEmpty());
+        diskGo->setEnabled(diskSize->isEnabled() && diskSize->value() > have());
+        QPalette p = diskNote->palette();
+        p.setColor(QPalette::WindowText, diskWrong ? l.badText : l.soft);
+        diskNote->setPalette(p);
+        const QString used = diskInfo["allocated"].toString();
+        QStringList w;
+        if (!diskSaid.isEmpty())
+            w << diskSaid;
+        if (!diskWrong)
+            w << (running ? tr("Can be expanded while the VM is powered off.") : tr("Dynamically allocated (qcow2)%1. Can be expanded, not shrunk.").arg(!used.isEmpty() ? tr(", %1 allocated on the host").arg(used) : QString()));
+        diskNote->setText(w.join('\n'));
     }
 
-    enum { ControlWidth = 300 };
+    // ---- Restore defaults: every setting that has another value, after a question; processors and memory go
+    // back to what suits this computer (anthem_resources_json), as for a new machine
 
-    // one setting: its name and its help; "Default"; what it is set with
+    void restoreAll()
+    {
+        QStringList named;
+        QJsonObject to;
+        for (const auto &v : std::as_const(data)) {
+            const QJsonObject s = v.toObject();
+            if (s["is_default"].toBool(true) || s["key"] == "cpus" || s["key"] == "memory" || s["key"] == "installer")
+                continue;
+            to.insert(s["key"].toString(), QStringLiteral("default"));
+            named << names::of(s).label;
+        }
+        const QJsonObject host = take(anthem_resources_json(nullptr));
+        const int cpus = host["vcpus"].toObject()["default"].toInt(), ram = host["ram_gb"].toObject()["default"].toInt();
+        if (cpus > 0 && setting("cpus")["value"].toString() != QString::number(cpus)) {
+            to.insert("cpus", QString::number(cpus));
+            named << tr("%1 vCPUs").arg(cpus);
+        }
+        if (ram > 0 && std::abs(shell::gigabytes(setting("memory")["value"].toString()) - ram) > 0.01) {
+            to.insert("memory", QStringLiteral("%1G").arg(ram));
+            named << tr("%1 GB RAM").arg(ram);
+        }
+        if (to.isEmpty()) {
+            QMessageBox::information(this, tr("Anthem"), tr("All settings have their default values."));
+            return;
+        }
+        if (!sure(this, tr("Anthem"), tr("Restore the default settings?"), tr("Changes: %1.\n\nThe virtual disk is not changed.").arg(named.join(QStringLiteral(", "))), tr("Restore defaults")))
+            return;
+        applyAll(to, QString());
+    }
+
+    // An amount of memory is "4G" to the library and "4 GB" to people; what is typed may be either
+    QString shownAs(const QString &key, const QString &value) const
+    {
+        static const QRegularExpression amount(QStringLiteral("^(\\d+)([GM])$"));
+        const QRegularExpressionMatch m = amount.match(value);
+        return setting(key)["kind"].toString() == "size" && m.hasMatch() ? QStringLiteral("%1 %2B").arg(m.captured(1), m.captured(2)) : names::choice(key, value);
+    }
+    static QString kept(const QString &kind, const QString &typed)
+    {
+        const QString t = typed.trimmed();
+        static const QRegularExpression amount(QStringLiteral("^(\\d+)\\s*([GM])i?B?$"), QRegularExpression::CaseInsensitiveOption);
+        const QRegularExpressionMatch m = amount.match(t);
+        return kind == "size" && m.hasMatch() ? m.captured(1) + m.captured(2).toUpper() : t;
+    }
+
+    // (narrower in a small window: the names and notes beside them need their room)
+    int controlWidth() const { return qBound(shell::look().px(200), (width() - shell::look().px(252)) * 42 / 100, shell::look().px(320)); }
+
+    // one setting: its name and a line about it; "Default" where it has another value; what it is set with
     QWidget *row(const QString &key)
     {
         const shell::Look l = shell::look();
         const QJsonObject s = setting(key);
-        const QString kind = s["kind"].toString(), label = s["label"].toString();
+        const names::Name n = names::of(s);
+        const QString kind = s["kind"].toString(), label = n.label;
         Item it;
         it.box = new QWidget;
         auto *h = new QHBoxLayout(it.box);
-        h->setContentsMargins(16, 10, 14, 10);
-        h->setSpacing(12);
+        h->setContentsMargins(0, l.px(13), 0, l.px(13));
+        h->setSpacing(l.px(14));
         auto *texts = new QVBoxLayout;
         texts->setSpacing(2);
         it.name = words(label, l.text, QFont::Medium);
-        // (its first sentence: the rest is behind "?")
-        const QString help = s["help"].toString();
-        const qsizetype stop = help.indexOf(QStringLiteral(". "));
-        it.help = words(stop < 0 ? help : help.left(stop + 1), l.soft);
+        it.help = words(n.note, l.soft);
+        it.help->setVisible(!n.note.isEmpty());
         it.note = words(QString(), l.soft);
         texts->addWidget(it.name);
         texts->addWidget(it.help);
         texts->addWidget(it.note);
         h->addLayout(texts, 1);
-        it.more = new QPushButton(QStringLiteral("?"));
-        it.more->setProperty("shell", "link");
-        it.more->setStyleSheet(QStringLiteral("QPushButton { padding: 6px 6px; }"));
-        it.more->setCursor(Qt::PointingHandCursor);
-        it.more->setAccessibleName(tr("%1: more about it").arg(label));
-        QPushButton *more = it.more;
-        connect(more, &QPushButton::clicked, more, [more] { QToolTip::showText(more->mapToGlobal(QPoint(0, more->height())), more->toolTip(), more, QRect(), 30000); });
-        h->addWidget(it.more);
         it.toDefault = new QPushButton(tr("Default"));
         it.toDefault->setProperty("shell", "link");
-        it.toDefault->setStyleSheet(QStringLiteral("QPushButton { padding: 6px 4px; }"));
         it.toDefault->setCursor(Qt::PointingHandCursor);
-        it.toDefault->setAccessibleName(tr("%1: back to the default").arg(label));
+        it.toDefault->setAccessibleName(tr("%1: restore default").arg(label));
         const QString usual = s["default"].toString();
-        it.toDefault->setToolTip(usual.isEmpty() ? tr("Back to the default: none") : tr("Back to the default: %1").arg(usual));
+        it.toDefault->setToolTip(tr("Default: %1").arg(usual.isEmpty() ? tr("none") : shownAs(key, usual)));
         connect(it.toDefault, &QPushButton::clicked, this, [this, key] { apply(key, QStringLiteral("default")); });
         h->addWidget(it.toDefault);
         // what it is set with
@@ -329,8 +602,13 @@ private:
             it.spin = new QSpinBox;
             it.spin->setRange(s["min"].toInt(), s["max"].toInt());
             it.spin->setAccessibleName(label);
+            if (key == "battery_design" || key == "battery_full")
+                it.spin->setSuffix(tr(" mWh"));
             it.spin->setKeyboardTracking(false);        // (a number being typed is not a choice until it is whole)
-            it.spin->setMinimumWidth(90);
+            it.spin->setProperty("shell", "find");
+            it.spin->setFixedSize(l.px(130), l.px(40));
+            if (key == "cpus")
+                it.spin->setMaximum(qMax(s["value"].toString().toInt(), qMin(s["max"].toInt(), QThread::idealThreadCount())));
             QSpinBox *spin = it.spin;
             // (the arrows held: the last number counts, once they rest)
             auto *rest = new QTimer(spin);
@@ -345,12 +623,14 @@ private:
         } else if (kind == "choice" || kind == "size" || kind == "resolution") {
             it.choice = new ChoiceBox;
             it.choice->setAccessibleName(label);
-            it.choice->setFixedWidth(ControlWidth);
+            it.choice->setFixedWidth(controlWidth());
             QComboBox *c = it.choice;
             if (kind == "choice") {
                 for (const auto &v : s["choices"].toArray()) {
                     const QJsonObject ch = v.toObject();
-                    c->addItem(QStringLiteral("%1 — %2").arg(ch["value"].toString(), ch["means"].toString()), ch["value"].toString());
+                    const QString value = ch["value"].toString(), named = names::choice(key, value);
+                    // (a choice names.h does not know: the catalogue's own words for it)
+                    c->addItem(named == value && !ch["means"].toString().isEmpty() ? QStringLiteral("%1 (%2)").arg(ch["means"].toString(), value) : named, value);
                     c->setItemData(c->count() - 1, ch["means"].toString(), Qt::ToolTipRole);
                 }
                 // (the list as wide as its longest line, whatever the box's width)
@@ -363,12 +643,18 @@ private:
             } else {
                 // a field for any value, with the usual ones to pick from
                 c->setEditable(true);
+                c->lineEdit()->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; color: %1; border: 0; padding: 0 %2px; selection-background-color: %3; }").arg(l.text.name()).arg(l.px(8)).arg(l.accent.name()));
                 c->setInsertPolicy(QComboBox::NoInsert);
-                c->addItems(kind == "size" ? QStringList{"4G", "6G", "8G", "12G", "16G", "24G", "32G"}
+                QStringList sizes;
+                const int most = int(std::ceil(shell::HostMeters::hostRam()));
+                for (int gb : {4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128})
+                    if (most <= 0 || gb <= most)
+                        sizes << tr("%1 GB").arg(gb);
+                c->addItems(kind == "size" ? sizes
                                            : QStringList{"1280x720", "1280x800", "1440x900", "1600x900", "1920x1080", "1920x1200", "2560x1440", "3840x2160"});
-                c->lineEdit()->setPlaceholderText(kind == "size" ? tr("6G, 8192M") : tr("1920x1080"));
-                const auto chosen = [this, key, c] {
-                    const QString t = c->currentText().trimmed();
+                c->lineEdit()->setPlaceholderText(kind == "size" ? tr("6 GB, 8192 MB") : tr("1920x1080"));
+                const auto chosen = [this, key, kind, c] {
+                    const QString t = kept(kind, c->currentText());
                     if (!t.isEmpty() && t != setting(key)["value"].toString())
                         apply(key, t);
                 };
@@ -380,8 +666,9 @@ private:
             // text, a list of forwarded ports, a folder or a file of this computer: a field (and Browse)
             const bool folder = kind == "folder", file = kind == "file";
             it.edit = new QLineEdit;
+            it.edit->setProperty("shell", "find");
             it.edit->setAccessibleName(label);
-            it.edit->setPlaceholderText(kind == "forwards" ? tr("tcp:2222:22") : folder ? tr("none") : file ? tr("the default") : QString());
+            it.edit->setPlaceholderText(kind == "forwards" ? tr("tcp:2222:22") : folder ? tr("none") : file ? tr("Anthem's QEMU") : QString());
             QLineEdit *e = it.edit;
             connect(e, &QLineEdit::editingFinished, this, [this, key, e] {
                 if (e->text().trimmed() != setting(key)["value"].toString())
@@ -389,13 +676,13 @@ private:
             });
             if (folder || file) {
                 auto *both = new QWidget;
-                both->setFixedWidth(ControlWidth);
+                both->setFixedWidth(controlWidth());
                 auto *bl = new QHBoxLayout(both);
                 bl->setContentsMargins(0, 0, 0, 0);
                 bl->setSpacing(6);
                 bl->addWidget(e, 1);
                 auto *browse = new QPushButton(tr("Browse…"));
-                browse->setProperty("shell", "small");
+                browse->setProperty("shell", "plain");
                 browse->setAccessibleName(tr("%1: browse").arg(label));
                 connect(browse, &QPushButton::clicked, this, [this, key, e, folder, label] {
                     const QString from = e->text().isEmpty() ? QDir::homePath() : e->text();
@@ -406,7 +693,7 @@ private:
                 bl->addWidget(browse);
                 h->addWidget(both);
             } else {
-                e->setFixedWidth(ControlWidth);
+                e->setFixedWidth(controlWidth());
                 h->addWidget(e);
             }
         }
@@ -431,7 +718,7 @@ private:
             // what this value needs ("*": every value but the default) - whether that is met is not known here
             QStringList all{s["help"].toString()};
             for (const auto &v : s["choices"].toArray())
-                all << QStringLiteral("%1: %2").arg(v.toObject()["value"].toString(), v.toObject()["means"].toString());
+                all << QStringLiteral("%1: %2").arg(names::choice(key, v.toObject()["value"].toString()), v.toObject()["means"].toString());
             QStringList needs;
             for (const auto &v : s["needs"].toArray()) {
                 const QJsonObject n = v.toObject();
@@ -441,10 +728,8 @@ private:
             if (!needs.isEmpty())
                 all << tr("Needs %1.").arg(needs.join(tr(", and ")));
             const QString tip = QStringLiteral("<qt>") + all.join('\n').toHtmlEscaped().replace('\n', QStringLiteral("<br>")) + QStringLiteral("</qt>");
-            it.more->setToolTip(tip);
             it.name->setToolTip(tip);
             it.help->setToolTip(tip);
-            it.more->setVisible(all.size() > 1 || all[0] != it.help->text());
             // what the library said of the last change: an error (in red), or a note
             const QPair<QString, bool> note = said.value(key);
             if (it.note->text() != note.first || it.note->isHidden() == !note.first.isEmpty()) {
@@ -467,9 +752,9 @@ private:
                     it.choice->setCurrentIndex(it.choice->findData(value));
                 it.choice->setToolTip(it.choice->currentText());
             } else if (it.choice) {
-                if ((force || !(it.choice->hasFocus() && it.choice->lineEdit()->isModified())) && !it.choice->view()->isVisible() && it.choice->currentText() != value) {
+                if ((force || !(it.choice->hasFocus() && it.choice->lineEdit()->isModified())) && !it.choice->view()->isVisible() && it.choice->currentText() != shownAs(key, value)) {
                     QSignalBlocker b(it.choice);
-                    it.choice->setCurrentText(value);
+                    it.choice->setCurrentText(shownAs(key, value));
                     it.choice->lineEdit()->setModified(false);
                 }
             } else if (it.edit) {
@@ -488,18 +773,25 @@ private:
     // as it would be written after KEY= on the command line; "default" takes the setting back to its default.
     void apply(const QString &key, const QString &value)
     {
+        applyAll(QJsonObject{{key, value}}, key);
+    }
+    // key: the row that says what the library answers; empty: the line over the rows says it
+    void applyAll(const QJsonObject &what, const QString &key)
+    {
         if (id.isEmpty())
             return;
-        const QByteArray i = id.toUtf8(), j = QJsonDocument(QJsonObject{{key, value}}).toJson(QJsonDocument::Compact);
+        const QByteArray i = id.toUtf8(), j = QJsonDocument(what).toJson(QJsonDocument::Compact);
         const QString asked = id;
         async(this, [i, j] { return take(anthem_set_settings_json(i.constData(), j.constData())); }, [this, asked, key](const QJsonObject &r) {
             if (asked != id)
                 return;
             if (r["ok"].toBool()) {
                 const QString note = r["note"].toString();
-                note.isEmpty() ? (void)said.remove(key) : (void)said.insert(key, {note, false});
+                key.isEmpty() || note.isEmpty() ? (void)said.remove(key) : (void)said.insert(key, {note, false});
                 if (onChanged)
                     onChanged();
+            } else if (key.isEmpty()) {
+                complain(this, r);
             } else {
                 said.insert(key, {r["error"].toString(tr("Something went wrong.")), true});
             }
@@ -514,8 +806,22 @@ private:
     QHash<QString, Item> items;
     QHash<QString, QPair<QString, bool>> said;      // by setting: what the library said of its last change, and whether it is an error
     QVBoxLayout *groups;
+    QString page;                   // the one in front
+    int madeFor = 0;                // the width the rows' controls were made for
+    QVBoxLayout *tabsBox;
+    QHash<QString, QPushButton *> buttons;
+    QCheckBox *advanced;
+    QScrollArea *scroll;
+    QPushButton *restore;
     QLabel *lead, *wrong;
+    QJsonObject diskInfo;           // anthem_disk_json's answer
+    QString diskSaid;               // ... what it said last, and whether that is an error
+    bool diskWrong = false;
+    QLabel *diskNote = nullptr;
+    QPointer<QSpinBox> diskSize;
+    QPushButton *diskGo = nullptr;
     QTimer *timer;
     quint64 asks = 0;               // the answers asked for so far: only the last one counts
+    settings::HostDevices *devices = nullptr;   // on the USB and PCI pages
     bool asking = false, running = false;
 };
