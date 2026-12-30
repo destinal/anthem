@@ -767,7 +767,9 @@ impl Machine {
     }
 
     pub fn summary(&self) -> Value {
-        json!({"id": self.id, "name": self.name(), "kind": self.meta["kind"], "created": self.meta["created"],
+        let set = self.settings();
+        json!({"cpus": crate::settings::text(set, "cpus"), "memory": crate::settings::text(set, "memory"),
+               "id": self.id, "name": self.name(), "kind": self.meta["kind"], "created": self.meta["created"],
                "started": self.meta["started"], "state": self.state(),
                "macos": crate::versions::Macos::of(self, false).json()})
     }
