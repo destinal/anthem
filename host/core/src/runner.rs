@@ -429,6 +429,8 @@ fn run_once(
     let mut runs = false;
     let mut asked = Instant::now() - Duration::from_secs(5);
     let mut keeper = crate::priority::Keeper::new(qemu.id(), nice);
+    let mut ready = crate::priority::Ready::new(qemu.id());
+    let mut ready_said = false;
     let mut kept = Instant::now();
     state["priority"] = json!(nice);
     let result = loop {
@@ -490,6 +492,13 @@ fn run_once(
             kept = Instant::now();
             if let Some(said) = keeper.keep() {
                 println!("{said}");
+            }
+            // (how much the vCPUs wait for this computer's processor: the window says it while it is much)
+            let share = ready.look();
+            state["cpu_ready"] = json!(share);
+            if let (Some(n), false) = (share, ready_said) {
+                ready_said = true;
+                println!("host CPU contention: the vCPUs waited {n} % of the time for a host CPU, the guest can stand still for seconds");
             }
         }
         if asked.elapsed() >= Duration::from_secs(1) {

@@ -1221,14 +1221,24 @@ private:
             graphicsPane->show(s, state);
             showLaptop(s["laptop"].isObject());
         }
-        // the hardware in a line; a panic's first line instead of it
+        // the hardware in a line; a panic's first line instead of it, or that the host has too little CPU time for the VM
         const QString panic = state.on ? s["run"].toObject()["panic"].toObject()["line"].toString() : QString();
         if (known) {
             const QJsonObject set = s["settings"].toObject();
             QStringList hw{tr("%1 vCPUs").arg(set["cpus"].toString()), tr("%1 RAM").arg(names::size(set["memory"].toString())), names::adapter(s)};
             hw << (set["network"].toString() == "none" ? tr("No network") : tr("%1, %2").arg(names::choice("network", set["network"].toString()), names::choice("nic", set["nic"].toString())));
-            stateLine->setText(panic.isEmpty() ? hw.join(QStringLiteral("      ")) : tr("Kernel panic: %1").arg(panic));
-            stateLine->setToolTip(panic.isEmpty() ? names::adapterWhy(s) : panic);
+            const QString busy = state.on ? names::contention(s) : QString();
+            if (!panic.isEmpty()) {
+                stateLine->setText(tr("Kernel panic: %1").arg(panic));
+                stateLine->setToolTip(panic);
+            } else if (!busy.isEmpty()) {
+                stateLine->setText(busy);
+                stateLine->setToolTip(tr("Ready time: how long the vCPUs waited for a host CPU, of the time they had work, over the last 10 s. "
+                                         "The guest can stand still for seconds. End other work on the host, or lower its priority."));
+            } else {
+                stateLine->setText(hw.join(QStringLiteral("      ")));
+                stateLine->setToolTip(names::adapterWhy(s));
+            }
         }
         sayKeys(keysAct->isChecked());
     }

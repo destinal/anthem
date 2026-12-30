@@ -170,4 +170,16 @@ inline QString noSuspend(const QJsonObject &status)
     return why.isEmpty() ? QString() : QObject::tr("Suspend is not available with this configuration.\n%1").arg(why.join('\n'));
 }
 
+// The vCPUs wait for the host's processor so much that the guest stands still for seconds; empty while they do not
+inline QString contention(const QJsonObject &status)
+{
+    const int share = status["run"].toObject()["cpu_ready"].toInt();
+    if (share <= 0)
+        return QString();
+    const QJsonObject p = status["priority"].toObject();
+    const int nice = p["qemu"].toInt();
+    return nice > p["wanted"].toInt() ? QObject::tr("Host CPU contention: vCPU ready time %1 %, QEMU at nice %2").arg(share).arg(nice)
+                                      : QObject::tr("Host CPU contention: vCPU ready time %1 %").arg(share);
+}
+
 } // namespace names
