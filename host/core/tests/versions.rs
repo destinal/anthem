@@ -372,17 +372,16 @@ fn a_channel_takes_only_what_its_own_key_signed() {
     };
     let w = Work::new("channel");
     assert_eq!((channel::chosen(), release::version().home()), (Channel::Stable, w.at.join("work/release")));
-    // no key, no channel: said, and nothing is chosen, fetched or made
+    // no key yet: the next version is offered as built here, and looking or choosing fetches and makes nothing
     std::env::remove_var("ANTHEM_PREVIEW_TEST_KEY");
     let d = channel::describe();
-    assert_eq!((&d["chosen"], &d["channels"][0]["available"], &d["channels"][1]["available"]), (&json!("stable"), &json!(true), &json!(false)), "{d}");
-    assert!(channel::choose(Channel::Experimental).unwrap_err().to_string().contains(d["channels"][1]["why_not"].as_str().unwrap()));
+    assert_eq!((&d["chosen"], &d["channels"][0]["how"], &d["channels"][1]["how"], &d["channels"][1]["available"]), (&json!("stable"), &json!("release"), &json!("build"), &json!(true)), "{d}");
+    assert!(d["channels"][1]["release"].is_null() && d["channels"][1]["note"].as_str().is_some_and(|n| n.contains("built on this PC")), "{d}");
     let run = || {
         let said = std::cell::RefCell::new(String::new());
         let r = release::run(false, Some("get"), &|| panic!("no account is asked for"), &|v| said.borrow_mut().push_str(&v.to_string()), &|_| false, false);
         (said.into_inner(), format!("{:#}", r.unwrap_err()))
     };
-    assert!(Channel::Experimental.with(run).1.contains("No preview has been published"));
     assert!(!w.at.join("work/experimental").exists());
 
     let (stable, preview) = (SigningKey::from_bytes(&[1; 32]), SigningKey::from_bytes(&[2; 32]));

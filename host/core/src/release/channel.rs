@@ -8,7 +8,7 @@
 use super::{home, installer_image, state, test_setting};
 use crate::setup;
 use crate::{paths, versions::Version};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};

@@ -138,7 +138,7 @@ fn channel_text(d: &Value) -> String {
             _ => String::new(),
         };
         s.push_str(&format!("{mark} {:<13} {}{is}\n", word("id"), word("about")));
-        for k in ["warning", "why_not"] {
+        for k in ["warning", "note"] {
             if let Some(t) = c[k].as_str() {
                 s.push_str(&format!("                {t}\n"));
             }
