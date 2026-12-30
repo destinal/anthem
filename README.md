@@ -90,6 +90,13 @@ computer passed to a machine.
 
 ## Build
 
+In one go, from nothing to the first machine (it names the packages that are missing and asks before it installs them with sudo;
+`start.sh experimental` takes the preview of Anathema's next version instead):
+
+    git clone https://github.com/destinal/anthem && anthem/start.sh
+
+The same by hand:
+
     ./build.sh                               # Anthem's QEMU: fetches destinal/anthem-qemu (QEMU 11.1.4 + Anthem) at a pinned commit, builds
     (cd host && cargo build --release)       # the library and the command line: host/target/release/anthem
     cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
