@@ -1,6 +1,7 @@
 //! `anthem`: every machine from the command line, and the process a started machine is (`run`).
 
 mod console;
+mod devices;
 mod engine;
 mod files;
 mod laptop;
@@ -87,6 +88,12 @@ usage: anthem <command>
   qmp ID COMMAND [JSON]              one command of QEMU's machine protocol to a running machine, its answer as
                                      JSON (anthem qmp dev query-status; anthem qmp dev human-monitor-command
                                      '{\"command-line\":\"info pci\"}')
+  pci [ID] [--json]                  the host's PCI devices: IOMMU group, driver, what speaks against passthrough
+  pci attach ID ADDRESS [--accept CODE,...]   from the next power-on, with its whole IOMMU group; needs the
+                                     administrator's password at each power-on. pci detach ID ADDRESS
+  usb [ID] [--json]                  the host's USB devices
+  usb attach ID PORT|VENDOR:PRODUCT [--at-power-on] [--any-port] [--accept CODE,...]   to the running machine now
+                                     (--at-power-on: at each power-on too). usb detach ID PORT|VENDOR:PRODUCT
   laptop ID [--json]                 a machine with laptop=on: its battery, power adapter, lid, screen brightness and
                                      touchpad, as they are now (off: as it starts)
   laptop ID KEY=VALUE ... [BUTTON]   changes them while it runs; kept for its next start, as what it is left with is.
@@ -494,6 +501,7 @@ fn main() {
                 }
             }
             "laptop" => laptop::run(&args)?,
+            "pci" | "usb" => devices::run(&args)?,
             "tweak" => {
                 let mut m = machine(&args)?;
                 let words: Vec<String> = args[2.min(args.len())..].iter().filter(|a| !a.starts_with("--")).cloned().collect();

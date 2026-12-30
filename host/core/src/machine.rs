@@ -42,6 +42,12 @@ impl Tie {
     }
 }
 
+#[cfg(target_os = "linux")]
+use crate::passthrough::Held;
+/// (elsewhere no device of the host is ever taken)
+#[cfg(not(target_os = "linux"))]
+pub(crate) enum Held {}
+
 pub(crate) fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
@@ -628,7 +634,7 @@ impl Machine {
         crate::suspend::tidy(self);
         // what cannot work is said here, by the program the user started, before anything runs
         let mut ends = Endpoints::new(&self.run_dir());
-        crate::qemu::plan(self, &mut ends)?;
+        let plan = crate::qemu::plan(self, &mut ends)?;
         let mut notes = self.allocate_ports()?;
         // a stick Anthem built for other settings than the machine has now (engine.rs): said, not refused -
         // the machine starts, with the drivers of the stick it has
@@ -642,10 +648,26 @@ impl Machine {
                 self.id
             ));
         }
+        // the host's devices last: polkit asks for a password here (passthrough.rs)
+        let ram = crate::suspend::memory(&plan.args).unwrap_or(0);
+        let held = self.take_devices(ram, &mut notes)?;
         self.meta["started"] = json!(now());
         self.save()?;
-        let tie = self.spawn_run(&notes, tied, Duration::from_secs(60), &|m| m.qemu_answers())?;
+        // (with a PCI device QEMU locks all of the guest's RAM before it answers)
+        let patience = Duration::from_secs(60 + if self.meta["pci"].as_array().is_some_and(|p| !p.is_empty()) { ram >> 29 } else { 0 });
+        let tie = self.spawn_run(&notes, tied, patience, held, &|m| m.qemu_answers())?;
         Ok(((!notes.is_empty()).then(|| notes.join("\n")), tie))
+    }
+
+    /// The host's PCI and USB devices the machine has, taken from the host for the run about to start.
+    pub(crate) fn take_devices(&mut self, ram: u64, notes: &mut Vec<String>) -> Result<Option<Held>> {
+        #[cfg(target_os = "linux")]
+        return crate::passthrough::prepare(&crate::hostdev::Host::default(), self, ram, notes);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (ram, notes);
+            Ok(None)
+        }
     }
 
     /// A suspended machine's start: the run reads its state back (suspend::incoming); this returns once the guest
@@ -658,13 +680,20 @@ impl Machine {
         self.meta["resumed"] = json!(now());
         self.save()?;
         let patience = Duration::from_secs(120 + 60 * (saved["memory"].as_u64().unwrap_or(0) >> 31));
-        let tie = self.spawn_run(&notes, tied, patience, &|m| !m.suspended() && m.qemu_answers())?;
+        let tie = self.spawn_run(&notes, tied, patience, None, &|m| !m.suspended() && m.qemu_answers())?;
         Ok((Some(notes.join("\n")), tie))
     }
 
     /// Starts the machine's run, detached, and waits until `ready` says so or the run has ended (its last words are
     /// the error then).
-    fn spawn_run(&self, notes: &[String], tied: bool, patience: Duration, ready: &dyn Fn(&Machine) -> bool) -> Result<Option<Tie>> {
+    fn spawn_run(
+        &self,
+        notes: &[String],
+        tied: bool,
+        patience: Duration,
+        held: Option<Held>,
+        ready: &dyn Fn(&Machine) -> bool,
+    ) -> Result<Option<Tie>> {
         let run = self.run_dir();
         let _ = std::fs::remove_dir_all(&run);
         std::fs::create_dir_all(&run)?;
@@ -681,7 +710,13 @@ impl Machine {
         } else {
             cmd.env_remove("ANTHEM_TIED");
         }
+        #[cfg(target_os = "linux")]
+        if let Some(h) = &held {
+            h.hand_to(&mut cmd);
+        }
         let mut child = crate::detach::spawn(&mut cmd).with_context(|| format!("starting {}", paths::cli().display()))?;
+        // (the run has them now: its end must be theirs)
+        drop(held);
         let tie = child.stdin.take().map(Tie);
         let until = Instant::now() + patience;
         while !ready(self) {
@@ -794,6 +829,9 @@ impl Machine {
         }
         if settings::on(set, "vsock") {
             v["vsock_cid"] = self.meta["vsock_cid"].clone();
+        }
+        for what in ["pci", "usb"] {
+            v[what] = json!(self.meta[what].as_array().cloned().unwrap_or_default());
         }
         if let Some(l) = crate::laptop::seen(self) {
             v["laptop"] = l;

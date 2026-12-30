@@ -205,6 +205,36 @@ void anthem_copy_answer(const anthem_copy *c, int answer, int for_all);
 void anthem_copy_cancel(const anthem_copy *c);
 void anthem_copy_free(anthem_copy *c);
 
+/* PCI and USB passthrough. All of them block: call them on a worker thread. "text" and "name" are ready to be shown.
+ * id: the machine; in the two lists it may be NULL (then nothing is "attached").
+ * host_pci: {"iommu":{"on":bool,"text":""},"memory":{"locked_bytes":N,"limit_bytes":N or null (unlimited),"text":""},
+ *   "devices":[{"address":"0000:03:00.0","name":"","vendor":"8086","device":"15f3","class":"Ethernet controller",
+ *     "class_code":"020000","group":N or null,"driver":"igc" or null,"group_with":[addresses attached together with it],
+ *     "attached":bool,"refused":[{"code":"","text":""}],"warnings":[{"code":"","text":""}]}],
+ *   "missing":[{"address":"","name":"","text":""}] (attached, but not in this host now)}
+ * attach: options {"address":"0000:03:00.0","accept":["default-route"]}: the whole IOMMU group, from the next power-on.
+ *   {"ok":true,"attached":[...],"note":""}; {"ok":false,"error":"","warnings":[...]}: ask the user, then call it again
+ *   with their codes in "accept"; {"ok":false,"error":"","refused":[...]}: not possible.
+ * Codes. refused: iommu-off, no-group, bridge, display, disk, in-use, group. warnings: default-route, network, boot-vga,
+ *   input (a keyboard or mouse), bluetooth, unmounted-disk.
+ * detach: the whole group again; a running guest keeps it until the power-off. {"ok":true,"detached":[...],"note":""}
+ * With a PCI device attached anthem_start_json asks for the administrator's password (polkit's dialog) and blocks
+ * until it is answered, at most 5 minutes; anthem_suspend_json refuses.
+ * host_usb: {"devices":[{"port":"1-4.2","bus":N,"address":N,"vendor":"","product":"","name":"","speed_mbps":N,"class":"",
+ *     "drivers":[...],"refused":[...],"warnings":[...],"attached":bool (this machine's list has it),"connected":bool (the
+ *     running guest has it),"at_power_on":bool,"key":"" or null}],
+ *   "assigned":[{"key":"","vendor":"","product":"","port":"" or null (any port),"name":"","present":bool,"connected":bool,
+ *     "at_power_on":bool,"error":"" or null}]}
+ * attach: options {"port":"1-4.2","any_port":bool (by vendor and product at any port),"at_power_on":bool,"accept":[...]}:
+ *   to the running machine at once (polkit may ask). {"ok":true,"key":"","note":""}, or ok false as for PCI.
+ * detach: by its key, now and from the machine's list. */
+char *anthem_host_pci_json(const char *id);
+char *anthem_pci_attach_json(const char *id, const char *options_json);
+char *anthem_pci_detach_json(const char *id, const char *address);
+char *anthem_host_usb_json(const char *id);
+char *anthem_usb_attach_json(const char *id, const char *options_json);
+char *anthem_usb_detach_json(const char *id, const char *key);
+
 #ifdef __cplusplus
 }
 #endif

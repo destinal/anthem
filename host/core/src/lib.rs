@@ -15,9 +15,11 @@ pub mod glread;
 #[cfg(target_os = "linux")]
 pub mod gpuprio;
 pub mod guest;
+pub mod hostdev;
 pub mod jsonfmt;
 pub mod laptop;
 pub mod machine;
+pub mod passthrough;
 pub mod paths;
 pub mod priority;
 pub mod qemu;

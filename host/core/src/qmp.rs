@@ -28,6 +28,11 @@ pub trait Stream: Read + Write + Send {
     fn exit_status(&self) -> Option<i32> {
         None
     }
+    /// Sends the bytes with an open file along (SCM_RIGHTS), where the stream can.
+    #[cfg(unix)]
+    fn send_file(&self, _bytes: &[u8], _file: std::os::fd::BorrowedFd) -> std::io::Result<()> {
+        Err(std::io::Error::other("no open file can be sent over this connection"))
+    }
 }
 
 impl Stream for TcpStream {
@@ -54,6 +59,31 @@ impl Stream for std::os::unix::net::UnixStream {
     }
     fn shutdown(&self) {
         let _ = std::os::unix::net::UnixStream::shutdown(self, std::net::Shutdown::Both);
+    }
+    fn send_file(&self, bytes: &[u8], file: std::os::fd::BorrowedFd) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        // (aligned as cmsghdr wants it; room for one descriptor)
+        let mut control = [0u64; 8];
+        let mut iov = libc::iovec { iov_base: bytes.as_ptr() as *mut _, iov_len: bytes.len() };
+        // SAFETY: every pointer in msg is to a local that outlives the call, and CMSG_* stay within control's 64 bytes.
+        let sent = unsafe {
+            let mut msg: libc::msghdr = std::mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr().cast();
+            msg.msg_controllen = libc::CMSG_SPACE(4) as _;
+            let c = libc::CMSG_FIRSTHDR(&msg);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(4) as _;
+            std::ptr::write_unaligned(libc::CMSG_DATA(c).cast::<libc::c_int>(), file.as_raw_fd());
+            libc::sendmsg(self.as_raw_fd(), &msg, 0)
+        };
+        match sent {
+            n if n < 0 => Err(std::io::Error::last_os_error()),
+            n if n as usize == bytes.len() => Ok(()),
+            _ => Err(std::io::Error::other("sent in part only")),
+        }
     }
 }
 
@@ -267,6 +297,19 @@ impl Qmp {
         }
         self.w.write_all(format!("{msg}\n").as_bytes())?;
         self.w.flush()?;
+        self.answer()
+    }
+
+    /// Gives QEMU an open file; the name it can open it by ("/dev/fdset/3"). QEMU forgets it when this conversation
+    /// ends, unless something of it has the file open by then.
+    #[cfg(unix)]
+    pub fn give_file(&mut self, file: std::os::fd::BorrowedFd) -> Result<String> {
+        self.w.send_file(b"{\"execute\": \"add-fd\"}\n", file)?;
+        let set = self.answer()?;
+        Ok(format!("/dev/fdset/{}", set["fdset-id"].as_u64().ok_or_else(|| anyhow!("the emulator did not take the file"))?))
+    }
+
+    fn answer(&mut self) -> Result<Value> {
         loop {
             let mut line = String::new();
             if self.r.read_line(&mut line)? == 0 {

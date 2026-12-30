@@ -5,7 +5,8 @@
 //! What changes by itself (the screen) is asked for by a generation counter and copied when it moved.
 
 use anthem_core::machine::{Create, DiskFrom, Machine, Tie};
-use anthem_core::{laptop, paths, rfb, settings};
+use anthem_core::hostdev::Host;
+use anthem_core::{laptop, passthrough, paths, rfb, settings};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -28,7 +29,10 @@ fn answer(r: anyhow::Result<Value>) -> *mut c_char {
             if !v.is_object() {
                 v = json!({ "value": v });
             }
-            v["ok"] = json!(true);
+            // (a device that is refused, or needs a warning accepted, says false itself)
+            if v["ok"] != false {
+                v["ok"] = json!(true);
+            }
             v
         }
         Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
@@ -789,6 +793,69 @@ pub unsafe extern "C" fn anthem_setup_parts_json(choice_json: *const c_char) -> 
     })
 }
 
+/// The machine of a list that can do without one (NULL or "").
+fn maybe(id: &str) -> anyhow::Result<Option<Machine>> {
+    (!id.is_empty()).then(|| Machine::open(id)).transpose()
+}
+
+/// The host's PCI devices, and which of them the machine has (anthem.h).
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_host_pci_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Ok(passthrough::host_pci(&Host::default(), maybe(&id)?.as_ref())))
+}
+
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_pci_attach_json(id: *const c_char, options_json: *const c_char) -> *mut c_char {
+    let (id, options) = (text(id), text(options_json));
+    guarded(move || passthrough::attach_pci(&Host::default(), &mut Machine::open(&id)?, &parsed(&options)?))
+}
+
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_pci_detach_json(id: *const c_char, key: *const c_char) -> *mut c_char {
+    let (id, key) = (text(id), text(key));
+    guarded(move || passthrough::detach_pci(&mut Machine::open(&id)?, &key))
+}
+
+/// The host's USB devices, and which of them the machine has (anthem.h).
+///
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_host_usb_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Ok(passthrough::host_usb(&Host::default(), maybe(&id)?.as_ref())))
+}
+
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_usb_attach_json(id: *const c_char, options_json: *const c_char) -> *mut c_char {
+    let (id, options) = (text(id), text(options_json));
+    guarded(move || passthrough::attach_usb(&Host::default(), &mut Machine::open(&id)?, &parsed(&options)?))
+}
+
+/// # Safety
+///
+/// Each string argument is NULL or a NUL-terminated string that stays valid while the call runs.
+#[no_mangle]
+pub unsafe extern "C" fn anthem_usb_detach_json(id: *const c_char, key: *const c_char) -> *mut c_char {
+    let (id, key) = (text(id), text(key));
+    guarded(move || passthrough::detach_usb(&mut Machine::open(&id)?, &key))
+}
+
 /// Ends the running job with the step it is at.
 #[no_mangle]
 pub extern "C" fn anthem_setup_stop_json() -> *mut c_char {
@@ -816,4 +883,26 @@ pub extern "C" fn anthem_setup_events_json(from: u64) -> *mut c_char {
 pub unsafe extern "C" fn anthem_setup_answer_json(sha256: *const c_char, agree: c_int) -> *mut c_char {
     let sha = text(sha256);
     guarded(move || anthem_core::setup::answer(&anthem_core::release::version(), &sha, agree != 0).map(|_| json!({})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(v: Value) -> Value {
+        let p = answer(Ok(v));
+        // SAFETY: a string of this library, freed once.
+        unsafe {
+            let v = serde_json::from_str(&text(p)).unwrap();
+            anthem_string_free(p);
+            v
+        }
+    }
+
+    #[test]
+    fn a_refused_device_is_not_reported_as_attached() {
+        assert_eq!(said(json!({"ok": false, "error": "no", "refused": [{"code": "disk", "text": "no"}]}))["ok"], false);
+        assert_eq!(said(json!({}))["ok"], true);
+        assert_eq!(said(json!({"attached": []}))["ok"], true);
+    }
 }

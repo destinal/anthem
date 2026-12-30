@@ -161,7 +161,7 @@ pub fn unsaveable(args: &[String]) -> Vec<String> {
         why.push("its USB network adapter (nic=...): QEMU cannot save it. Another nic".to_string());
     }
     if has(&|a| a.starts_with("vfio-pci")) {
-        why.push("a device of this computer passed through (vfio-pci, in qemu_args)".to_string());
+        why.push("a device of this computer passed through (PCI passthrough, vfio-pci)".to_string());
     }
     why
 }
@@ -181,7 +181,7 @@ fn size_of(text: &str) -> Option<u64> {
 }
 
 /// The guest's memory in bytes, from `-m`.
-fn memory(args: &[String]) -> Option<u64> {
+pub(crate) fn memory(args: &[String]) -> Option<u64> {
     let i = args.iter().position(|a| a == "-m")?;
     let v = args.get(i + 1)?;
     size_of(v.split(',').next().unwrap_or(v).trim_start_matches("size="))
@@ -445,7 +445,11 @@ pub fn suspend(m: &Machine, say: &mut dyn FnMut(&str)) -> Result<()> {
     }
     let run = m.run_dir();
     let args = words_of(&run_plan(&run)?);
-    let no = unsaveable(&args);
+    let mut no = unsaveable(&args);
+    let usb = crate::passthrough::connected_usb(m);
+    if !usb.is_empty() {
+        no.push(format!("a USB device of the host attached ({}): detach it first", usb.join(", ")));
+    }
     if !no.is_empty() {
         bail!(
             "it cannot be suspended with {}. Set that with the machine off (anthem set {} ...): it is there from its next start. \
