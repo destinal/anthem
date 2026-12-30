@@ -181,11 +181,25 @@ pub(crate) fn qemu_img() -> Result<PathBuf> {
 
 /// Refuses a setting that does nothing in the system the machine has.
 fn can_have(system: &Value, key: &str, value: &Value) -> Result<()> {
-    let v = value.as_str().map_or_else(|| value.to_string(), String::from);
+    let v = match value {
+        Value::Bool(b) => if *b { "on" } else { "off" }.to_string(),
+        _ => value.as_str().map_or_else(|| value.to_string(), |t| t.trim().to_string()),
+    };
     if !settings::offered(system, key, &v) {
         bail!("{key}={v} does nothing in this machine: its macOS has no driver for it");
     }
     Ok(())
+}
+
+/// `settings::check` for a machine on this system. The catalogue's own value can be one the system has no driver for
+/// (disk_bus=virtio): asked for by name it is refused as any other is, not taken for "back to the default".
+fn checked_for(system: &Value, key: &str, value: &Value) -> Result<Option<Value>> {
+    let v = settings::check(key, value)?;
+    let back = value.is_null() || value.as_str().is_some_and(|t| t.trim().is_empty() || t.trim() == "default");
+    if let Some(asked) = v.as_ref().or((!back).then_some(value)) {
+        can_have(system, key, asked)?;
+    }
+    Ok(v)
 }
 
 /// What tells one system disk from another, wherever the file lies: the number its partition table was given when it was
@@ -410,8 +424,7 @@ impl Machine {
             checked.extend(system["defaults"].as_object().cloned().unwrap_or_default());
         }
         for (k, v) in c.settings.as_object().into_iter().flatten() {
-            if let Some(v) = settings::check(k, v)? {
-                can_have(&system, k, &v)?;
+            if let Some(v) = checked_for(&system, k, v)? {
                 checked.insert(k.clone(), v);
             } else if system["defaults"][k.as_str()].is_null() {
                 checked.remove(k); // (the catalogue's own value was asked for, not this host's)
@@ -541,10 +554,7 @@ impl Machine {
                 }
                 checked.push((k.clone(), Some(json!(n))));
             } else {
-                let v = settings::check(k, v)?;
-                if let Some(v) = &v {
-                    can_have(&self.meta["system"], k, v)?;
-                }
+                let v = checked_for(&self.meta["system"], k, v)?;
                 // (back to the default: this machine's, where its system has others)
                 checked.push((k.clone(), v.or_else(|| self.meta["system"]["defaults"].get(k).cloned())));
             }
@@ -877,6 +887,19 @@ fn run_dir_among(own: PathBuf, temp: &Path, user: &str, id: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_catalogues_default_is_refused_too_where_its_driver_is_missing() {
+        let system = json!({"drivers": ["AnathemaEM", "AnathemaHDA"], "defaults": {"disk_bus": "nvme", "nic": "e1000e", "adb": "off"}});
+        for (k, v) in [("disk_bus", json!("virtio")), ("nic", json!("virtio")), ("adb", json!(true)), ("nic", json!("aqc113"))] {
+            assert!(checked_for(&system, k, &v).unwrap_err().to_string().contains("no driver"), "{k}={v}");
+        }
+        for (k, v) in [("disk_bus", json!("default")), ("disk_bus", json!("")), ("adb", Value::Null), ("vsock", json!(false)), ("wifi", json!("off"))] {
+            assert_eq!(checked_for(&system, k, &v).unwrap(), None, "{k}={v}");
+        }
+        assert_eq!(checked_for(&system, "disk_bus", &json!("nvme")).unwrap(), Some(json!("nvme")));
+        assert_eq!(checked_for(&Value::Null, "disk_bus", &json!("virtio")).unwrap(), None);
+    }
 
     #[test]
     fn a_copy_whatever_the_file_system() {
