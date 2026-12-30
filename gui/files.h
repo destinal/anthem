@@ -256,18 +256,18 @@ public:
         bar->setIconSize(QSize(18, 18));
         bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         upload = bar->addAction(themed("go-next", QStyle::SP_ArrowRight), tr("Upload"), this, [this] { uploadSelected(); });
-        upload->setToolTip(tr("Copy the selected files on this computer to the machine folder shown"));
+        upload->setToolTip(tr("Copy the selected files on the host to the guest folder shown"));
         download = bar->addAction(themed("go-previous", QStyle::SP_ArrowLeft), tr("Download"), this, [this] { downloadSelected(); });
-        download->setToolTip(tr("Copy the selected files on the machine to the folder shown on this computer"));
+        download->setToolTip(tr("Copy the selected files on the guest to the folder shown on the host"));
         bar->addSeparator();
         newFolder = bar->addAction(themed("folder-new", QStyle::SP_FileDialogNewFolder), tr("New folder"), this, [this] { makeFolder(); });
-        newFolder->setToolTip(tr("Create a folder in the machine folder shown"));
+        newFolder->setToolTip(tr("Create a folder in the guest folder shown"));
         rename = bar->addAction(themed("edit-rename", QStyle::SP_FileDialogDetailedView), tr("Rename"), this, [this] { renameSelected(); });
-        rename->setToolTip(tr("Rename the selected item on the machine (F2)"));
+        rename->setToolTip(tr("Rename the selected item on the guest (F2)"));
         remove = bar->addAction(themed("edit-delete", QStyle::SP_TrashIcon), tr("Delete"), this, [this] { deleteSelected(); });
-        remove->setToolTip(tr("Delete the selected items on the machine, including folder contents (Del)"));
+        remove->setToolTip(tr("Delete the selected items on the guest, including folder contents (Del)"));
         copyPath = bar->addAction(themed("edit-copy", QStyle::SP_FileIcon), tr("Copy path"), this, [this] { copyPaths(); });
-        copyPath->setToolTip(tr("Copy the path of the selected items on the machine (or of the folder shown) to the clipboard"));
+        copyPath->setToolTip(tr("Copy the path of the selected items on the guest (or of the folder shown) to the clipboard"));
         bar->addSeparator();
         hidden = new QCheckBox(tr("Hidden files"));
         hidden->setToolTip(tr("Also show files whose names start with a dot, on both sides"));
@@ -288,7 +288,7 @@ public:
         lhome->setIcon(themed("go-home", QStyle::SP_DirHomeIcon));
         lhome->setToolTip(tr("Your home folder"));
         localPath = new QLineEdit;
-        localPath->setToolTip(tr("The folder on this computer shown below"));
+        localPath->setToolTip(tr("The folder on the host shown below"));
         lrow->addWidget(new QLabel(tr("<b>This computer</b>")));
         lrow->addWidget(lup);
         lrow->addWidget(lhome);
@@ -358,7 +358,7 @@ public:
         places->setPopupMode(QToolButton::InstantPopup);
         places->setMenu(new QMenu(places));
         remotePath = new QLineEdit;
-        remotePath->setToolTip(tr("The folder on the machine shown below"));
+        remotePath->setToolTip(tr("The folder on the guest shown below"));
         rrow->addWidget(new QLabel(tr("<b>Machine</b>")));
         rrow->addWidget(up);
         rrow->addWidget(reload);
@@ -628,7 +628,7 @@ private:
         connectButton->setEnabled(now != 1 && (machineOn || now == 2));
         connectLabel->setText(now == 2 ? tr("Connected")
                               : now == 1 ? tr("Connecting…")
-                              : !machineOn ? tr("The machine is off")
+                              : !machineOn ? tr("The VM is powered off")
                               : why.isEmpty() ? tr("Not connected") : tr("Not connected: %1").arg(why));
         if (now != state) {
             const bool came = now == 2, went = state == 2;
@@ -750,14 +750,14 @@ private:
         async(this, [i, what, pa, pb] { return take(anthem_files_do_json(i.constData(), what.constData(), pa.constData(), pb.constData())); }, [this, mark](const QJsonObject &r) {
             go(model->folder, false, mark);
             if (!r["ok"].toBool())
-                QMessageBox::warning(this, tr("Files on the machine"), r["error"].toString());
+                QMessageBox::warning(this, tr("Files on the guest"), r["error"].toString());
         });
     }
 
     bool goodName(const QString &name)
     {
         if (name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains(QChar(0))) {
-            QMessageBox::warning(this, tr("Files on the machine"), tr("\"%1\" is not a valid name: it must not contain \"/\" or be \".\" or \"..\".").arg(name));
+            QMessageBox::warning(this, tr("Files on the guest"), tr("\"%1\" is not a valid name: it must not contain \"/\" or be \".\" or \"..\".").arg(name));
             return false;
         }
         return true;
@@ -770,7 +770,7 @@ private:
         bool ok = false;
         QPointer<FilesPage> me(this);
         const QString folder = model->folder;
-        const QString name = QInputDialog::getText(this, tr("New folder"), tr("Name of the new folder in %1 on the machine:").arg(folder), QLineEdit::Normal, tr("New folder"), &ok);
+        const QString name = QInputDialog::getText(this, tr("New folder"), tr("Name of the new folder in %1 on the guest:").arg(folder), QLineEdit::Normal, tr("New folder"), &ok);
         if (me && ok && goodName(name))
             act("mkdir", files::joined(folder, name), QString(), name);
     }
@@ -811,21 +811,21 @@ private:
         }, [this, paths](const QJsonObject &r) {
             note(QString(), false);
             if (!r["error"].toString().isEmpty()) {
-                QMessageBox::warning(this, tr("Files on the machine"), r["error"].toString());
+                QMessageBox::warning(this, tr("Files on the guest"), r["error"].toString());
                 return;
             }
             const int entries = int(r["entries"].toDouble());
             const QString what = paths.size() == 1 ? tr("\"%1\"").arg(paths[0]) : files::many(paths.size(), tr("the selected item"), tr("the %1 selected items"));
             QString text;
             if (entries <= paths.size())
-                text = tr("Delete %1 from the machine?").arg(what);
+                text = tr("Delete %1 from the guest?").arg(what);
             else if (r["more"].toBool())
-                text = tr("Delete %1 from the machine, including everything in it - more than %2 files and folders?").arg(what).arg(entries);
+                text = tr("Delete %1 from the guest, including everything in it - more than %2 files and folders?").arg(what).arg(entries);
             else
-                text = tr("Delete %1 from the machine, including everything in it - %2 in total?").arg(what, files::many(entries, tr("1 file or folder"), tr("%1 files and folders")));
+                text = tr("Delete %1 from the guest, including everything in it - %2 in total?").arg(what, files::many(entries, tr("1 file or folder"), tr("%1 files and folders")));
             QPointer<FilesPage> me(this);
             QMessageBox box(QMessageBox::Warning, tr("Delete"), text, QMessageBox::NoButton, this);
-            box.setInformativeText(tr("This cannot be undone: the machine has no trash."));
+            box.setInformativeText(tr("This cannot be undone: the guest has no trash."));
             QPushButton *yes = box.addButton(tr("Delete"), QMessageBox::DestructiveRole);
             box.addButton(QMessageBox::Cancel);
             box.setDefaultButton(QMessageBox::Cancel);
@@ -844,7 +844,7 @@ private:
             }, [this](const QJsonObject &r) {
                 go(model->folder);
                 if (!r["error"].toString().isEmpty())
-                    QMessageBox::warning(this, tr("Files on the machine"), tr("Some items could not be deleted. The machine reported:\n%1").arg(r["error"].toString()));
+                    QMessageBox::warning(this, tr("Files on the guest"), tr("Some items could not be deleted. The guest reported:\n%1").arg(r["error"].toString()));
             });
         });
     }
@@ -914,7 +914,7 @@ private:
             const QString name = upload ? QFileInfo(s).fileName() : s.section('/', -1);
             row->setText(0, name.isEmpty() ? s : name);
             row->setIcon(0, upload ? themed("go-next", QStyle::SP_ArrowRight) : themed("go-previous", QStyle::SP_ArrowLeft));
-            row->setText(1, upload ? tr("to the machine: %1").arg(dest) : tr("to this computer: %1").arg(QDir::toNativeSeparators(dest)));
+            row->setText(1, upload ? tr("to the guest: %1").arg(dest) : tr("to this computer: %1").arg(QDir::toNativeSeparators(dest)));
             row->setToolTip(0, s);
             row->setToolTip(1, row->text(1));
             row->setText(3, tr("Waiting"));
@@ -1043,7 +1043,7 @@ private:
         questioning = true;
         anthem_copy *copy = jobs[n].copy;
         QPointer<FilesPage> me(this);
-        QMessageBox box(QMessageBox::Question, tr("Already exists"), jobs[n].upload ? tr("The machine already has\n%1").arg(q["to"].toString()) : tr("This computer already has\n%1").arg(QDir::toNativeSeparators(q["to"].toString())),
+        QMessageBox box(QMessageBox::Question, tr("Already exists"), jobs[n].upload ? tr("The guest already has\n%1").arg(q["to"].toString()) : tr("This computer already has\n%1").arg(QDir::toNativeSeparators(q["to"].toString())),
                         QMessageBox::NoButton, this);
         box.setInformativeText(tr("Replace it with %1?").arg(jobs[n].upload ? QDir::toNativeSeparators(q["from"].toString()) : q["from"].toString()));
         QPushButton *replace = box.addButton(tr("Replace"), QMessageBox::AcceptRole);

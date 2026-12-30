@@ -311,7 +311,7 @@ protected:
         else if (running)
             why = tr("Not connected.");
         else
-            why = tr("The machine is off.");
+            why = tr("The VM is powered off.");
         p.setFont(QApplication::font());
         const QRect room = rect().adjusted(8, 0, -bar->width() - 8, -6);
         QRect box = p.boundingRect(room, Qt::AlignBottom | Qt::AlignLeft | Qt::TextWordWrap, why);
@@ -572,6 +572,7 @@ public:
         l->setSpacing(0);
         auto *row = new QHBoxLayout;
         row->setContentsMargins(6, 4, 6, 4);
+        row->setSpacing(10);
         button = new QPushButton(tr("Attach"));
         label = new QLabel;
         label->setWordWrap(true);
@@ -620,7 +621,7 @@ private:
         const QString text = s == 1 ? tr("Attached")
                              : s == 3 ? tr("Attaching…")
                              : s == 2 ? tr("In use by %1").arg(terminal->holderName())
-                             : !running ? tr("The machine is off: its last log")
+                             : !running ? tr("The VM is powered off: log of its last run")
                              : !why.isEmpty() ? tr("Not attached: %1").arg(why) : tr("Not attached: the live log");
         if (text != label->text())
             label->setText(text);
@@ -672,6 +673,7 @@ public:
         l->setSpacing(0);
         auto *row = new QHBoxLayout;
         row->setContentsMargins(6, 4, 6, 4);
+        row->setSpacing(10);
         button = new QPushButton;
         label = new QLabel;
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -756,7 +758,7 @@ private:
         label->setText(ended ? tr("The shell ended")
                        : state == 2 ? tr("Connected: a root shell")
                        : state == 1 ? tr("Connecting…")
-                       : !machineOn ? tr("The machine is off")
+                       : !machineOn ? tr("The VM is powered off")
                        : why.isEmpty() ? tr("Not connected") : tr("Not connected: %1").arg(why));
         if (state * 2 + ended != shown) {
             shown = state * 2 + ended;

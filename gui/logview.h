@@ -39,7 +39,7 @@ public:
         found->setEnabled(false);
         row->addWidget(found);
         follow = new QCheckBox(tr("Follow"));
-        follow->setToolTip(tr("Stay at the log's end while the machine runs"));
+        follow->setToolTip(tr("Stay at the log's end while the VM is running"));
         follow->setChecked(true);
         row->addWidget(follow);
         auto *again = new QPushButton(tr("Reload"));

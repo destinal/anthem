@@ -85,8 +85,8 @@ inline void stopAll(const QList<Machine> &machines, int ms, QWidget *parent)
     }
     std::unique_ptr<QProgressDialog> shown;
     if (parent) {
-        shown.reset(new QProgressDialog(machines.size() == 1 ? QObject::tr("Switching off \"%1\"…").arg(machines[0].name)
-                                                             : QObject::tr("Switching off %1 machines…").arg(machines.size()),
+        shown.reset(new QProgressDialog(machines.size() == 1 ? QObject::tr("Powering off \"%1\"…").arg(machines[0].name)
+                                                             : QObject::tr("Powering off %1 virtual machines…").arg(machines.size()),
                                         QString(), 0, int(machines.size()), parent));
         shown->setWindowModality(Qt::WindowModal);
         shown->setMinimumDuration(0);
@@ -118,7 +118,7 @@ public:
         icon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxQuestion).pixmap(40, 40));
         icon->setAlignment(Qt::AlignTop);
         top->addWidget(icon);
-        auto *head = new QLabel(machines.size() == 1 ? tr("1 machine is running") : tr("%1 machines are running").arg(machines.size()));
+        auto *head = new QLabel(machines.size() == 1 ? tr("1 virtual machine is running") : tr("%1 virtual machines are running").arg(machines.size()));
         QFont f = head->font();
         f.setBold(true);
         f.setPointSizeF(f.pointSizeF() * 1.15);
