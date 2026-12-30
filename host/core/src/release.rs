@@ -32,8 +32,8 @@ pub fn is(build: &str) -> bool {
 
 /// Far above a real SHA256SUMS (2 KB).
 const MAX_SUMS: u64 = 64 * 1024;
-/// Free space for all of it, the finished disk included (0.1.3 measured: docs/DESIGN.md).
-const NEEDS_GB: u64 = 85;
+/// Free space for all of it, the finished disk included (in GiB; 0.1.5 and a preview of 0.2.0 measured: docs/DESIGN.md).
+const NEEDS_GB: u64 = 72;
 
 pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded from Apple and put together on this computer, the way Anathema's installer does it on a PC.";
 

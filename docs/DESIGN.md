@@ -93,6 +93,21 @@ machine's, not the system's:
 `ANTHEM_RELEASE_FROM`, `_MEDIA` and `_TEST_KEY` are for tests: only in debug builds and with `--cfg anthem_test`.
 `ANTHEM_PREVIEW_FROM` and `ANTHEM_PREVIEW_TEST_KEY` are the same for the experimental channel.
 
+### Disk space and time
+
+Measured on 2026-12-29 on one PC (20 threads, 18 used, other work beside it, Apple's 10 GB from a local copy), each from an empty
+folder. The engine writes the volume from its entry lists (`--image-from entries`), so there is never a second copy of the tree:
+
+| | Anathema 0.1.5 | Preview of 0.2.0 |
+|---|---|---|
+| Installer | 8 s | 3 s |
+| Preparing | 1539 s (load 30 to 55) | 936 s (load 10 to 45) |
+| The disk | 440 s | 390 s |
+| Most disk space used | 67.2 GB | 68.6 GB |
+| What stays | 26 GB | 26 GB |
+
+The most is used while the volume is written and what it is made from is still there. `NEEDS_GB` (72 GiB, 77 GB) is that and a margin.
+
 ### Release channels
 
 host/core/src/release/channel.rs. A channel is a release page and a key: Stable is github.com/summythq/anathema with Anathema's

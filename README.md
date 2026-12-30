@@ -110,7 +110,7 @@ build.sh also builds virglrenderer (pinned, MIT) and needs epoxy, gbm, libdrm an
 
 ## A first machine
 
-From nothing (85 GB free; 30 to 45 minutes on a PC with 20 threads, and Apple's download of 10 GB):
+From nothing (72 GB free; 25 to 45 minutes on a PC with 20 threads, and Apple's download of 10 GB):
 
     anthem doctor
     anthem setup                             # the steps, and how far they are
@@ -139,7 +139,7 @@ With it Anthem copies files in and out (`anthem push`, `pull`, `adb`), shared fo
 after a pause. Any program and any user of this computer can then do anything in that macOS; other computers can't reach it.
 Without it those three are missing. The helper, the account and its password are chosen before macOS is set up. A finished
 set-up is not changed any more; Anthem says so if you ask for something else. For a macOS with other choices, set it up in a work
-folder of its own (85 GB free again), and name that folder each time you use it:
+folder of its own (72 GB free again), and name that folder each time you use it:
 
     ANTHEM_WORK=~/anthem-second anthem setup run helper=on
     ANTHEM_WORK=~/anthem-second anthem-gui
