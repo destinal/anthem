@@ -141,7 +141,7 @@ pub fn generate(model: &'static Model, next: &mut dyn FnMut() -> u64) -> MacId {
     for v in [rmin, (line - rmin * 68) / 34, (line - rmin * 68) % 34] {
         serial.push(BASE34[v as usize] as char);
     }
-    serial.push_str(pick(next, model.products));
+    serial.push_str(pick::<&str>(next, model.products));
 
     // the board is made the week before the Mac; before week 1 comes week 53 of the year before, as in macserial
     let (mlb_year, mlb_week) = if week == 1 { (year - 1, 53) } else { (year, week - 1) };
@@ -159,7 +159,7 @@ pub fn generate(model: &'static Model, next: &mut dyn FnMut() -> u64) -> MacId {
     let r = next().to_le_bytes();
     rom.copy_from_slice(&r[..6]);
     // a Mac's ROM value is its first network port's address: one of Apple's prefixes, which are all unicast
-    rom[..3].copy_from_slice(pick(next, ROM_PREFIXES));
+    rom[..3].copy_from_slice(pick::<[u8; 3]>(next, ROM_PREFIXES));
     MacId { model, serial, mlb, rom }
 }
 
