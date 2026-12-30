@@ -647,7 +647,8 @@ public:
 
     // For pictures and tests, done as by hand: "begin", "welcome", "build", "goto N", "next", "back", "check",
     // "start", "stop" (its question follows), "agree TEXT" (typed into the licence's field), "accept", "decline",
-    // "hand", "auto", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade"
+    // "hand", "auto", "parts build|released", "source FOLDER", "account USER PASSWORD", "log" (shown or hidden), "name TEXT", "create", "startmade", "showmade",
+    // "say" (one line on stdout for tests: the step, Next's words and state, the footer's words, the password's field)
     void play(const QString &what, const QString &arg)
     {
         if (what == "begin")
@@ -688,6 +689,16 @@ public:
             acceptButton->click();
         else if (what == "decline")
             declineButton->click();
+        else if (what == "say") {
+            QStringList words;
+            for (const QLabel *l : findChildren<QLabel *>())
+                if (extras->indexOf(l) >= 0)
+                    words << l->text();
+            const bool seen = !passEdit->visibleRegion().isEmpty();
+            printf("wizard: step %d, %s %s, \"%s\", password field %s%s; %s\n", at, qPrintable(next->text()), next->isEnabled() ? "on" : "off", qPrintable(words.join(' ')),
+                   seen ? "seen" : "not seen", passEdit->hasFocus() ? " and focused" : "", qPrintable(welcomeDisk->text()));
+            fflush(stdout);
+        }
         else if (what == "log")
             logToggle->click();
         else if (what == "name")
@@ -958,7 +969,9 @@ private:
         if (planKnown()) {
             const bool known = plan["free_gb"].isDouble();
             const int needs = plan["needs_gb"].toInt(), free = plan["free_gb"].toInt();
-            welcomeDisk->setText(!known ? tr("Needs about %1 GB in %2.").arg(needs).arg(system)
+            // (a set-up that runs or is done needs nothing more: 0 is no need to tell)
+            welcomeDisk->setText(needs == 0 ? known ? tr("%1 GB are free in %2.").arg(free).arg(system) : QString()
+                                 : !known ? tr("Needs about %1 GB in %2.").arg(needs).arg(system)
                                  : free < needs ? tr("Needs about %1 GB; only %2 GB are free in %3.").arg(needs).arg(free).arg(system)
                                                 : tr("Needs about %1 GB; %2 GB are free in %3.").arg(needs).arg(free).arg(system));
             welcomeDiskMark->setLevel(known && free < needs ? QStringLiteral("warn") : known ? QStringLiteral("ok") : QStringLiteral("info"));
@@ -1032,6 +1045,15 @@ private:
         extras->addWidget(b);
         return b;
     }
+    // words beside the footer's buttons
+    void extra(const QString &text)
+    {
+        auto *hint = new QLabel(text);
+        QPalette p = hint->palette();
+        p.setColor(QPalette::WindowText, shell::look().softer);
+        hint->setPalette(p);
+        extras->addWidget(hint);
+    }
 
     void goTo(int i)
     {
@@ -1057,12 +1079,20 @@ private:
         if (at == 0) {
             goTo(1);
         } else if (at == 1) {
-            goTo(2);
+            bool good = true;
+            if (wantsAccount())
+                accountWrong(&good);
+            if (good)
+                goTo(2);
+            else
+                showAccount();
         } else if (at == 2) {
             if (plan["ready"].toBool() && !running && !failed())
                 goTo(3);
-            else if (bool good = true; wantsAccount() && (accountWrong(&good), !good))
+            else if (bool good = true; wantsAccount() && (accountWrong(&good), !good)) {
                 goTo(1);        // (going on after a stop: the password is not kept anywhere)
+                showAccount();
+            }
             else
                 start();
         } else if (at == 3) {
@@ -1143,7 +1173,10 @@ private:
             bool good = true;
             if (wantsAccount())
                 accountWrong(&good);
-            next->setEnabled(good && !(wantsAccount() && partsStop()));
+            next->setEnabled(!(wantsAccount() && partsStop()));
+            // (the account may lie below the edge of the window: said here, and Next leads to it)
+            if (!good)
+                extra(accountMissing());
         } else if (at == 2) {
             const bool busy = running || !job.licence.isEmpty();
             if (busy) {
@@ -1151,11 +1184,7 @@ private:
                 next->setVisible(false);
                 if (!foreign && isJob())
                     extra(tr("Stop"), [this] { stop(); });
-                auto *hint = new QLabel(!foreign && !isJob() ? plan.isEmpty() ? QString() : tr("Started in a terminal: it is stopped there.") : tr("You can close this window: set-up goes on."));
-                QPalette p = hint->palette();
-                p.setColor(QPalette::WindowText, shell::look().softer);
-                hint->setPalette(p);
-                extras->addWidget(hint);
+                extra(!foreign && !isJob() ? plan.isEmpty() ? QString() : tr("Started in a terminal: it is stopped there.") : tr("You can close this window: set-up goes on."));
             } else if (failed()) {
                 next->setText(tr("Try again"));
             } else if (plan["ready"].toBool()) {
@@ -1689,6 +1718,30 @@ private:
         return !again.isEmpty() && !pass.startsWith(again) ? tr("The two passwords are not the same.") : QString();
     }
 
+    // the first field that keeps the account from being whole, and that in words for the footer
+    QLineEdit *accountField() const
+    {
+        static const QRegularExpression good(QStringLiteral("^[a-z][a-z0-9_.-]*$"));
+        return userEdit->text().isEmpty() ? fullEdit : !good.match(userEdit->text()).hasMatch() ? userEdit : passEdit->text().isEmpty() ? passEdit : passAgain;
+    }
+    QString accountMissing() const
+    {
+        const QLineEdit *f = accountField();
+        return f == fullEdit ? tr("Your account in macOS: a name and a password are missing.") : f == userEdit ? tr("Your account in macOS: the account name can't be used.")
+             : f == passEdit ? tr("Your account in macOS: the password is missing.") : tr("Your account in macOS: the two passwords are not the same.");
+    }
+    void showAccount()
+    {
+        // (after the page is laid out: right after goTo() the fields may not have their places yet)
+        QTimer::singleShot(0, this, [this] {
+            QLineEdit *f = accountField();
+            for (QWidget *w = f->parentWidget(); w; w = w->parentWidget())
+                if (auto *s = qobject_cast<QScrollArea *>(w))
+                    s->ensureWidgetVisible(accountCard), s->ensureWidgetVisible(f);
+            f->setFocus();
+        });
+    }
+
     void drawAccount()
     {
         bool whole = false;
@@ -2173,7 +2226,7 @@ private:
             accountWrong(&whole);
         if (!whole) {       // (the window was closed since)
             goTo(1);
-            (userEdit->text().isEmpty() ? fullEdit : passEdit)->setFocus();
+            showAccount();
             return;
         }
         starting = true;
