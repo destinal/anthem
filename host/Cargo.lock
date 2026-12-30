@@ -16,7 +16,7 @@ checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
 name = "anthem"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anthem-core",
  "anyhow",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "anthem-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "anthem-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anthem-core",
  "anyhow",

@@ -1,8 +1,5 @@
 # Anthem
 
-> **Unfinished development branch.** The new windows and passthrough settings are being built here; things may be
-> missing or broken. The released version is on [main](https://github.com/destinal/anthem).
-
 Virtual machines running macOS 27 on a Linux PC, made and run with a few clicks or a few commands. Anthem is to
 [Anathema](https://github.com/summythq/anathema) what a virtual machine manager is to a hypervisor: Anathema makes
 macOS 27 start on ordinary x86-64 hardware (its own UEFI loader, Apple's kernel, 27's userspace recompiled to
