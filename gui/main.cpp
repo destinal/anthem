@@ -640,6 +640,14 @@ private:
                 logView->choose(log);
             showTab(tr("Logs"));
         };
+        overview->onTry3d = [this] { startAct->trigger(); };
+        overview->onOnly2d = [this] {
+            const QByteArray i = current.toUtf8();
+            async(this, [i] { return take(anthem_set_settings_json(i.constData(), "{\"gpu\": \"virtio\"}")); }, [this](const QJsonObject &r) {
+                complain(this, r);
+                refreshStatus();
+            });
+        };
         overview->hero->clicked = [this] { openWindow(current); };
         tabs->addTab(overview, tr("Details"));
     }
@@ -658,13 +666,15 @@ private:
             side->say(current, stateWord, state);
         overview->show(s, state);
         settingsPage->setRunning(state.on);
+        settingsPage->setStatus(s);
         followPreview();
         const bool some = !current.isEmpty();
         startAct->setEnabled(some && !state.on && !starting);
         startAct->setText(state.suspended ? tr("&Resume") : tr("&Start"));
         startAct->setToolTip(state.suspended ? tr("Restore the saved state (Ctrl+R)") : tr("Power on the VM (Ctrl+R)"));
         pauseAct->setEnabled(some && state.on);
-        suspendAct->setEnabled(some && state.on && (stateWord == "running" || stateWord == "paused" || stateWord == "panicked"));
+        suspendAct->setEnabled(some && state.on && (stateWord == "running" || stateWord == "paused" || stateWord == "panicked") && names::noSuspend(s).isEmpty());
+        suspendAct->setToolTip(names::noSuspend(s).isEmpty() ? tr("Save RAM and device state to disk and end the QEMU process") : names::noSuspend(s));
         pauseAct->setText(held() ? tr("&Resume") : tr("&Pause"));
         pauseAct->setIcon(held() ? themed("media-playback-start", QStyle::SP_MediaPlay) : themed("media-playback-pause", QStyle::SP_MediaPause));
         pauseAct->setToolTip(held() ? tr("Resume the vCPUs") : tr("Pause the vCPUs"));
@@ -1137,7 +1147,8 @@ int main(int argc, char **argv)
     // (settings.h), screen ... (the console window: MachineWindow::play), log choose NAME / find TEXT,
     // rename, delete (the marked machine's, each with its question), appearance light|dark|system (for this run),
     // prefs FILE.png (the Preferences' picture), about, grab FILE.png, grabmodal FILE.png (the question in front),
-    // field TEXT (typed into the question in front), press BUTTON (of the question in front), close (the launcher's window)
+    // field TEXT (typed into the question in front), press BUTTON (of the question in front), button TEXT (of the launcher itself),
+    // close (the launcher's window)
     play(envValue("MANAGER_PLAY"), &m, [&m](const QString &what, const QString &arg) {
         appearance::Mode mode = appearance::Mode::System;
         if (what == "select")
@@ -1187,7 +1198,11 @@ int main(int argc, char **argv)
                 d->grab().save(arg);
         } else if (what == "press")
             pressInFront(arg);
-        else if (what == "close")
+        else if (what == "button") {
+            for (QPushButton *b : m.findChildren<QPushButton *>())
+                if (b->isVisible() && b->isEnabled() && b->text() == arg)
+                    return b->click();
+        } else if (what == "close")
             m.close();
     });
 

@@ -198,6 +198,16 @@ public:
     }
     void refresh() { fetch(); }
 
+    // What gpu=auto took, or would take, is said at the adapter's row
+    void setStatus(const QJsonObject &status)
+    {
+        const QString now = names::adapter(status) + '\n' + names::adapterWhy(status);
+        if (now == adapter)
+            return;
+        adapter = now;
+        refreshItems();
+    }
+
     // The machine was switched off: what was said of its next start is true no longer
     void setRunning(bool on)
     {
@@ -731,7 +741,15 @@ private:
             it.name->setToolTip(tip);
             it.help->setToolTip(tip);
             // what the library said of the last change: an error (in red), or a note
-            const QPair<QString, bool> note = said.value(key);
+            QPair<QString, bool> note = said.value(key);
+            if (key == "gpu" && note.first.isEmpty()) {
+                if (value == "auto")
+                    note.first = adapter.section('\n', 0, 0) + (adapter.section('\n', 1).isEmpty() ? QString() : tr(". %1").arg(adapter.section('\n', 1)));
+                else if (value == "std")
+                    note.first = tr("Ignores the Resolution and Displays settings: one display, with the modes of the standard VGA.");
+                else if (value == "virtio-3d")
+                    note.first = tr("Suspend is not available with 3D acceleration. The VM fails to power on if QEMU cannot start with 3D; Automatic falls back to 2D.");
+            }
             if (it.note->text() != note.first || it.note->isHidden() == !note.first.isEmpty()) {
                 QPalette p = it.note->palette();
                 p.setColor(QPalette::WindowText, note.second ? l.badText : l.waitText);
@@ -802,6 +820,7 @@ private:
 
     QString id;
     QJsonArray data;                // anthem_settings_json's "settings": the catalogue with this machine's values
+    QString adapter;                // names::adapter of its status, and names::adapterWhy in the lines after it
     QStringList shown;              // the catalogue the rows were made from
     QHash<QString, Item> items;
     QHash<QString, QPair<QString, bool>> said;      // by setting: what the library said of its last change, and whether it is an error

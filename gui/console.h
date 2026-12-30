@@ -546,6 +546,8 @@ public:
     void show(const QJsonObject &s, const shell::State &st)
     {
         set = s["settings"].toObject();
+        adapter = names::adapter(s);
+        why = names::adapterWhy(s);
         on = st.on;
         say();
     }
@@ -555,7 +557,10 @@ private:
     {
         const ScreenView *screen = view ? view() : nullptr;
         const bool live = on && screen && screen->live();
-        QList<QStringList> now{{tr("Adapter"), names::choice("gpu", set["gpu"].toString())}, {tr("Displays"), set["displays"].toString()}};
+        QList<QStringList> now{{tr("Adapter"), adapter, QStringLiteral("wrap")}};
+        if (!why.isEmpty())
+            now << QStringList{tr("3D acceleration"), why, QStringLiteral("wrap")};
+        now << QStringList{tr("Displays"), set["displays"].toString()};
         if (live) {
             now << QStringList{tr("Scanout"), QStringLiteral("%1 x %2").arg(screen->screenSize().width()).arg(screen->screenSize().height())};
             const int rate = screen->rate();
@@ -570,6 +575,7 @@ private:
     Facts *facts;
     QPushButton *shot;
     QJsonObject set;
+    QString adapter, why;
     bool on = false;
 };
 

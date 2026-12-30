@@ -108,7 +108,7 @@ inline QString choice(const QString &key, const QString &value)
     static const QHash<QString, QString> all = {
         {"disk_bus=virtio", t("virtio-blk")}, {"disk_bus=nvme", t("NVMe")},
         {"disk_writes=keep", t("Persistent")}, {"disk_writes=discard", t("Non-persistent")},
-        {"gpu=auto", t("Automatic")}, {"gpu=std", t("Standard VGA")}, {"gpu=virtio", t("virtio-gpu")}, {"gpu=virtio-3d", t("virtio-gpu, 3D acceleration")},
+        {"gpu=auto", t("Automatic")}, {"gpu=std", t("Standard VGA")}, {"gpu=virtio", t("virtio-gpu, 2D")}, {"gpu=virtio-3d", t("virtio-gpu, 3D acceleration")},
         {"gpu_priority=normal", t("Normal")}, {"gpu_priority=high", t("High, realtime")},
         {"gpu_vulkan=auto", t("Automatic")}, {"gpu_vulkan=nvidia", t("NVIDIA")}, {"gpu_vulkan=amd", t("AMD (RADV)")}, {"gpu_vulkan=intel", t("Intel (ANV)")}, {"gpu_vulkan=lavapipe", t("lavapipe (software)")},
         {"screen=native", t("D-Bus, dma-buf")}, {"screen=vnc", t("VNC")},
@@ -126,6 +126,39 @@ inline QString choice(const QString &key, const QString &value)
         {"on_panic=pause", t("Pause the VM")}, {"on_panic=none", t("Continue (KDP)")}, {"on_panic=shutdown", t("Power off the VM")},
     };
     return all.value(key + '=' + value, value);
+}
+
+// The display adapter of a machine (its status): what gpu=auto took, or would take, is said with it
+inline QString adapter(const QJsonObject &status)
+{
+    const QString set = status["settings"].toObject()["gpu"].toString(), card = status["graphics"].toObject()["card"].toString();
+    if (card.isEmpty() || card == set)
+        return choice("gpu", set);
+    return set == "auto" ? QObject::tr("Automatic: %1").arg(choice("gpu", card)) : choice("gpu", card);
+}
+
+// Why gpu=auto took no faster adapter; empty: it took the fastest, or the adapter is set by hand
+inline QString adapterWhy(const QJsonObject &status)
+{
+    const QJsonObject g = status["graphics"].toObject();
+    const QString failed = g["failed"].toObject()["why"].toString(), why = g["why"].toString();
+    return failed.isEmpty() || g["card"].toString() == "virtio-3d" ? why : QObject::tr("QEMU failed to start with 3D acceleration: %1").arg(failed);
+}
+
+// Why a running machine cannot be suspended (its status); empty: it can
+inline QString noSuspend(const QJsonObject &status)
+{
+    static const QHash<QString, QString> all = {
+        {"3d", QObject::tr("3D acceleration: QEMU cannot save virgl's state")},
+        {"share", QObject::tr("shared folder: virtiofsd's state is not saved")},
+        {"wifi", QObject::tr("emulated Wi-Fi adapter: the QEMU model has no migration state")},
+        {"nic", QObject::tr("USB network adapter: the QEMU model has no migration state")},
+        {"pci", QObject::tr("PCI passthrough: vfio-pci devices cannot be saved")},
+    };
+    QStringList why;
+    for (const auto &w : status["cannot_suspend"].toArray())
+        why << all.value(w.toString(), w.toString());
+    return why.isEmpty() ? QString() : QObject::tr("Suspend is not available with this configuration.\n%1").arg(why.join('\n'));
 }
 
 } // namespace names

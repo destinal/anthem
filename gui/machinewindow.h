@@ -1177,7 +1177,9 @@ private:
         startAct->setEnabled(known && !starting);
         startAct->setText(state.suspended ? tr("&Resume") : tr("&Start"));
         startAct->setToolTip(state.suspended ? tr("Restore the saved VM state") : tr("Power on"));
-        suspendAct->setEnabled(stateWord == "running" || stateWord == "paused" || stateWord == "panicked");
+        const QString noSuspend = names::noSuspend(s);
+        suspendAct->setEnabled((stateWord == "running" || stateWord == "paused" || stateWord == "panicked") && noSuspend.isEmpty());
+        suspendAct->setToolTip(noSuspend.isEmpty() ? tr("Save the VM state to disk and end QEMU: no CPU and RAM used until it is resumed") : noSuspend);
         suspendAct->setVisible(state.on);
         pauseAct->setVisible(state.on);
         acpiAct->setVisible(state.on);
@@ -1214,10 +1216,10 @@ private:
         const QString panic = state.on ? s["run"].toObject()["panic"].toObject()["line"].toString() : QString();
         if (known) {
             const QJsonObject set = s["settings"].toObject();
-            QStringList hw{tr("%1 vCPUs").arg(set["cpus"].toString()), tr("%1 RAM").arg(names::size(set["memory"].toString())), names::choice("gpu", set["gpu"].toString())};
+            QStringList hw{tr("%1 vCPUs").arg(set["cpus"].toString()), tr("%1 RAM").arg(names::size(set["memory"].toString())), names::adapter(s)};
             hw << (set["network"].toString() == "none" ? tr("No network") : tr("%1, %2").arg(names::choice("network", set["network"].toString()), names::choice("nic", set["nic"].toString())));
             stateLine->setText(panic.isEmpty() ? hw.join(QStringLiteral("      ")) : tr("Kernel panic: %1").arg(panic));
-            stateLine->setToolTip(panic);
+            stateLine->setToolTip(panic.isEmpty() ? names::adapterWhy(s) : panic);
         }
         sayKeys(keysAct->isChecked());
     }

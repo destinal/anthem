@@ -321,7 +321,10 @@ public:
         stickFile->clear();
         fillSources(plan);
         setHost(take(anthem_resources_json(nullptr)));
-        fillDevices();
+        for (QComboBox *c : std::as_const(boxes)) {
+            QSignalBlocker b(c);
+            c->clear();
+        }
         followSource();
         goTo(0);
         name->setFocus();
@@ -635,10 +638,19 @@ private:
         size->offer(l, qMax(now, min));
     }
 
-    // The boxes of the devices: the catalogue's choices, each at its default
+    // The boxes of the devices: what the system of the chosen source has drivers for, each at the default it gives a new
+    // machine; a choice made here stays, where it is still there
     void fillDevices()
     {
-        const QJsonArray all = take(anthem_settings_json(nullptr))["settings"].toArray();
+        const bool fresh = chosen() == "install";
+        const QString from = chosen() == "installer" ? chosen() : chosen() == "import" ? diskFile->text().trimmed() : system()["disk"].toString();
+        const QString which = fresh ? chosen() : from;
+        if (which == devicesOf && boxes["gpu"]->count())
+            return;
+        devicesOf = which;
+        const QJsonObject of = take(from.isEmpty() ? anthem_settings_json(nullptr) : anthem_new_settings_json(from.toUtf8().constData()));
+        gpuAuto = of["gpu_auto"].toObject();
+        const QJsonArray all = of["settings"].toArray();
         for (const auto &x : all) {
             const QJsonObject s = x.toObject();
             const QString key = s["key"].toString();
@@ -646,18 +658,20 @@ private:
             if (!c)
                 continue;
             QSignalBlocker b(c);
+            const QString mine = c->count() && c->currentData() != c->property("usual") ? c->currentData().toString() : QString();
             c->clear();
             QStringList values;
             for (const auto &ch : s["choices"].toArray())
                 values << (ch.isObject() ? ch.toObject()["value"].toString() : ch.toString());
             if (key == "resolution" && values.isEmpty())
                 values = {"1280x800", "1440x900", "1600x1000", "1920x1080", "1920x1200", "2560x1440", "2560x1600", "3840x2160"};
-            const QString usual = s["default"].toString();
+            // (a system still to be installed decides itself; what it takes is "auto" in every one that has a choice)
+            const QString usual = fresh && key == "gpu" ? QStringLiteral("auto") : s["default"].toString();
             if (!usual.isEmpty() && !values.contains(usual))
                 values.prepend(usual);
             for (const QString &v : std::as_const(values))
-                c->addItem(names::choice(key, v), v);
-            c->setCurrentIndex(qMax(0, c->findData(usual)));
+                c->addItem(key == "gpu" && v == "auto" && !gpuAuto["card"].toString().isEmpty() ? tr("Automatic: %1").arg(names::choice(key, gpuAuto["card"].toString())) : names::choice(key, v), v);
+            c->setCurrentIndex(qMax(0, c->findData(!mine.isEmpty() && c->findData(mine) >= 0 ? mine : usual)));
             c->setProperty("usual", usual);
         }
     }
@@ -685,6 +699,7 @@ private:
     {
         const shell::Look l = shell::look();
         const bool import = chosen() == "import";
+        fillDevices();
         files->setVisible(import);
         // (an image used in place keeps its size)
         const bool keeps = import && from->currentData() == "link";
@@ -760,9 +775,11 @@ private:
             size->say(freeGb < 0 ? tr("Dynamically allocated (qcow2). Can be expanded later, not shrunk.") : tr("Dynamically allocated (qcow2). %1 GB free on the host. Can be expanded later, not shrunk.").arg(freeGb), false);
         // the network card only where there is a network; the resolution only where the adapter takes one
         boxes["nic"]->setEnabled(!making && boxes["network"]->currentData() != "none");
-        const bool sized = boxes["gpu"]->currentData() != "std";
+        const QString gpu = boxes["gpu"]->currentData().toString();
+        const bool sized = gpu != "std" && !(gpu == "auto" && gpuAuto["card"].toString() == "std");
+        boxes["gpu"]->setToolTip(gpu == "std" ? tr("One display. Ignores the resolution setting.") : gpu == "auto" ? gpuAuto["why"].toString() : QString());
         boxes["resolution"]->setEnabled(!making && sized);
-        boxes["resolution"]->setToolTip(sized ? QString() : tr("Needs virtio-gpu"));
+        boxes["resolution"]->setToolTip(sized ? QString() : tr("Standard VGA ignores it. Needs virtio-gpu"));
         // the summary
         const QString n = name->text().trimmed();
         QStringList rows{profiles()[profileNow()].name, tr("%1 GB RAM, %2 vCPUs").arg(ram->value()).arg(cpus->value())};
@@ -893,6 +910,8 @@ private:
     QPlainTextEdit *said;
     QPushButton *cancel, *back, *quick, *next = nullptr;
     QList<QJsonObject> systems;             // those set-up made
+    QString devicesOf;                      // the source the boxes of the devices were filled for
+    QJsonObject gpuAuto;                    // what gpu=auto takes there: {"card", "why"}
     QJsonObject host;                       // anthem_resources_json
     int ofImage = 0;                        // the size of the image it is made from, in GB (0: none, or not known)
     bool sizeChosen = false;                // the virtual disk's size was set by hand

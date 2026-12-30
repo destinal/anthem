@@ -74,6 +74,7 @@ class OverviewPage : public QScrollArea
 public:
     std::function<void(const QString &)> onLogs;        // the Logs tab, with that log in front ("serial" ...)
     HeroPicture *hero;
+    std::function<void()> onTry3d, onOnly2d;
 
     OverviewPage()
     {
@@ -110,6 +111,35 @@ public:
         nl->addWidget(console, 0, Qt::AlignVCenter);
         panic->hide();
         v->addWidget(panic);
+
+        // gpu=auto fell back to 2D: what QEMU said, and 3D tried again
+        flat = new QFrame;
+        flat->setObjectName(QStringLiteral("shellCard"));
+        auto *fl = new QHBoxLayout(flat);
+        fl->setContentsMargins(16, 12, 16, 12);
+        fl->setSpacing(12);
+        auto *fv = new QVBoxLayout;
+        fv->setSpacing(4);
+        fv->addWidget(flatTitle = words(QString(), l.waitText, QFont::DemiBold));
+        fv->addWidget(flatLine = words(QString(), l.soft));
+        fv->addWidget(flatMore = words(QString(), l.soft));
+        flatLine->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        flatLine->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        fl->addLayout(fv, 1);
+        const auto add = [this, fl](const QString &text, std::function<void()> OverviewPage::*what) {
+            auto *b = new QPushButton(text);
+            b->setProperty("shell", "plain");
+            b->setCursor(Qt::PointingHandCursor);
+            connect(b, &QPushButton::clicked, this, [this, what] { if (this->*what) (this->*what)(); });
+            fl->addWidget(b, 0, Qt::AlignVCenter);
+            return b;
+        };
+        only2d = add(tr("Use 2D only"), &OverviewPage::onOnly2d);
+        only2d->setToolTip(tr("Set the display adapter to virtio-gpu, 2D: 3D acceleration is not tried at power-on"));
+        try3d = add(tr("Try 3D again"), &OverviewPage::onTry3d);
+        try3d->setToolTip(tr("Power on with 3D acceleration; falls back to virtio-gpu 2D if QEMU fails to start"));
+        flat->hide();
+        v->addWidget(flat);
 
         hero = new HeroPicture;
         v->addWidget(hero, 1);
@@ -176,6 +206,16 @@ public:
             panicMore->setText(s["state"].toString() == "panicked" ? tr("The VM is paused.") : QString());
             panicMore->setVisible(!panicMore->text().isEmpty());
         }
+        const QJsonObject failed = s["graphics"].toObject()["failed"].toObject();
+        flat->setVisible(!failed.isEmpty() && s["graphics"].toObject()["card"].toString() != (st.on ? "virtio-3d" : ""));
+        if (!failed.isEmpty()) {
+            flatTitle->setText(st.on ? tr("3D acceleration failed to start, running with virtio-gpu 2D") : tr("3D acceleration failed at the last power-on, virtio-gpu 2D was used"));
+            flatLine->setText(failed["why"].toString());
+            flatMore->setText(st.on ? tr("3D acceleration is tried again at the next power-on.") : QString());
+            flatMore->setVisible(st.on);
+            try3d->setVisible(!st.on);
+            try3d->setEnabled(st.kind != shell::State::Wait);
+        }
         note->setText(st.more);
         note->setVisible(!st.more.isEmpty());
 
@@ -206,7 +246,7 @@ public:
             const auto named = [&set](const char *key) { return names::choice(QLatin1String(key), set[QLatin1String(key)].toString()); };
             rows << QStringList{tr("Controller"), named("disk_bus") + (set["disk_writes"].toString() == "discard" ? tr(", non-persistent") : QString())};
             const int n = set["displays"].toString().toInt();
-            rows << QStringList{tr("Display"), named("gpu") + (n > 1 ? tr(", %1 displays").arg(n) : QString())};
+            rows << QStringList{tr("Display"), names::adapter(s) + (n > 1 ? tr(", %1 displays").arg(n) : QString())};
             const bool net = set["network"].toString() != "none", wifi = set["wifi"].toString() != "off" && !set["wifi"].toString().isEmpty();
             rows << QStringList{tr("Network"), net ? tr("%1, %2").arg(named("network"), named("nic")) : named("network")};
             if (wifi)
@@ -411,7 +451,9 @@ private:
         }
     }
 
-    QFrame *panic, *connections;
+    QFrame *panic, *flat, *connections;
+    QLabel *flatTitle, *flatLine, *flatMore;
+    QPushButton *only2d, *try3d;
     QLabel *panicTitle, *panicLine, *panicMore, *note, *adbNote, *cpus, *ram, *disk;
     shell::Meter *cpuBar, *ramBar, *diskBar;
     QGridLayout *grid;
