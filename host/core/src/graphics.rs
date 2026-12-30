@@ -34,16 +34,23 @@ fn usable(kind: &str) -> Result<&'static str, String> {
     })
 }
 
-/// What gpu=auto gives a guest with every driver on this host, for `anthem doctor`.
-pub fn on_this_host() -> String {
-    match first_proven(AUTO, usable) {
-        Ok(k) if PROVEN_3D.contains(&k) => format!("gpu=auto: virtio-3d ({k})"),
-        Ok(k) => format!("gpu=auto: virtio, 3D is not proven on this host's Vulkan driver ({k})"),
-        Err(_) => "gpu=auto: virtio".into(),
-    }
+/// The Vulkan driver gpu_vulkan=auto would take for a guest on this host, or why there is none.
+pub fn vulkan_here() -> Result<&'static str, String> {
+    first_proven(AUTO, usable)
 }
 
-/// The same for a machine still to be made of this system, {"card", "why"}, for a window.
+/// gpu=auto turns 3D on with this Vulkan driver.
+pub fn proven(kind: &str) -> bool {
+    PROVEN_3D.contains(&kind)
+}
+
+/// Why a system's machines have Standard VGA and not gpu=auto. None: they have gpu=auto, or nothing is known.
+pub fn std_why(system: &Value) -> Option<&'static str> {
+    (system["drivers"].is_array() && system["defaults"].is_object() && system["defaults"]["gpu"] != AUTO)
+        .then_some("Standard VGA: this Anathema version does not enable its virtio-gpu driver by default (0.2.0 does)")
+}
+
+/// What gpu=auto takes in a machine still to be made of this system, {"card", "why"}, for a window.
 pub fn for_new(system: &Value) -> Value {
     let (program, own) = crate::paths::qemu().unwrap_or_default();
     let set = json!({"gpu": AUTO});
@@ -158,6 +165,10 @@ pub fn status(m: &Machine, run: Option<&Value>) -> Value {
         }
         None => (json!(named), Value::Null),
     };
+    let why = match std_why(&m.meta["system"]) {
+        Some(w) if card == "std" && !auto && m.meta["kind"] != "installer" => json!(w),
+        _ => why,
+    };
     json!({"auto": auto, "card": card, "why": why, "failed": if auto { failed() } else { None }})
 }
 
@@ -208,6 +219,20 @@ mod tests {
         assert_eq!(first_proven("nvidia", two), Ok("nvidia"), "one asked for by name stays");
         let one = |k: &str| if k == "auto" { Ok("intel") } else { Err("not here".to_string()) };
         assert_eq!(first_proven("auto", one), Ok("intel"));
+    }
+
+    /// 0.1.5's virtio-gpu driver needs a boot argument: its machines have Standard VGA, and that is said with the reason.
+    #[test]
+    fn standard_vga_is_said_with_its_reason() {
+        let old = json!({"drivers": ["nvme"], "defaults": {"nic": "e1000e"}});
+        let new = json!({"drivers": ["nvme", "virtio-gpu"], "defaults": {"gpu": AUTO}});
+        assert!(std_why(&old).unwrap().starts_with("Standard VGA: ") && std_why(&new).is_none() && std_why(&json!({})).is_none());
+        let of = |system: &Value, gpu: &str| {
+            let m = Machine { id: "g".into(), dir: "/nonexistent".into(), meta: json!({"settings": {"gpu": gpu}, "system": system}) };
+            status(&m, None)["why"].clone()
+        };
+        assert_eq!(of(&old, "std"), json!(std_why(&old)));
+        assert_eq!((of(&new, "std"), of(&old, "virtio")), (Value::Null, Value::Null), "a card set by hand needs no reason");
     }
 
     #[test]

@@ -109,7 +109,7 @@ pub unsafe extern "C" fn anthem_settings_json(id: *const c_char) -> *mut c_char 
 }
 
 /// The settings of a machine still to be made from `source`, a disk image or "installer", with the defaults it would get:
-/// {"settings": [...], "gpu_auto": {"card", "why"}} (release.rs `new_machine`).
+/// {"settings": [...], "gpu_auto": {"card", "why"}, "gpu_std"} (release.rs `new_machine`).
 ///
 /// # Safety
 ///

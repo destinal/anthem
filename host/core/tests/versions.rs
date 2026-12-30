@@ -278,7 +278,7 @@ fn a_finished_set_up_and_its_machines_keep_their_disk() {
     w.file("work/release/system/state.json", r#"{"macos": "26C62", "version": "0.1.4", "user": "ann", "helper": false}"#);
     release::refuse_changes(&[]).unwrap();
     let why = release::refuse_changes(&asked).unwrap_err().to_string();
-    for said in ["set up here already (macOS (26C62), Anathema 0.1.4, account ann, without Anthem's helper)", "helper=on, user=bob", "ANTHEM_WORK=FOLDER", "go on working"] {
+    for said in ["set up here already (macOS 27.3 (26C62), Anathema 0.1.4, account ann, without Anthem's helper)", "helper=on, user=bob", "ANTHEM_WORK=FOLDER", "go on working"] {
         assert!(why.contains(said), "{why}");
     }
     let bob = Account { user: "bob".into(), password: "p".into(), helper: true, ..Default::default() };
@@ -441,13 +441,17 @@ fn a_channel_takes_only_what_its_own_key_signed() {
         w.file(&format!("work/{c}/system/disk.img"), c);
         w.file(&format!("work/{c}/system/state.json"), &format!(r#"{{"macos": "26C62", "version": "{v}", "virtio": {}}}"#, c == "experimental"));
     }
-    assert_eq!((versions::default().build.as_str(), versions::default().label().as_str()), ("release", "macOS (26C62), Anathema 0.1.5"));
+    assert_eq!((versions::default().build.as_str(), versions::default().label().as_str()), ("release", "macOS 27.3 (26C62), Anathema 0.1.5"));
     channel::choose(Channel::Experimental).unwrap();
     std::env::remove_var("ANTHEM_PREVIEW_TEST_KEY");
-    assert_eq!(versions::default().label(), "macOS (26C62), Anathema 0.2.0-preview.1 (Experimental)");
+    assert_eq!(versions::default().label(), "macOS 27.3 (26C62), Anathema 0.2.0-preview.1 (Experimental)");
     assert_eq!(versions::list().iter().filter(|v| release::is(&v.build)).count(), 2);
     let d = channel::describe();
     assert_eq!((&d["channels"][0]["installed"], &d["channels"][1]["release"]), (&json!(true), &json!("0.2.0-preview.1")));
+    // (one built here is told by its own version, not by that of the installer it was put together with)
+    w.file("work/experimental/system/state.json", r#"{"macos": "26C62", "version": "0.1.5", "made_with": "0.1.5+e58b6b412ff", "built_version": "0.2.0", "virtio": true}"#);
+    assert_eq!(channel::describe()["channels"][1]["release"], "0.2.0");
+    assert_eq!(versions::default().label(), "macOS 27.3 (26C62), Anathema 0.2.0 built from e58b6b412 (Experimental)");
     let lock = setup::hold(&release::version()).unwrap().unwrap();
     assert!(channel::choose(Channel::Stable).unwrap_err().to_string().contains("is running"));
     drop(lock);

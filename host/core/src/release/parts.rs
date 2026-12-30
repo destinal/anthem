@@ -26,8 +26,8 @@ const DRIVERS_REPOSITORY: &str = "https://github.com/destinal/anathema-drivers";
 /// which may not have it).
 const DRIVERS_COMMIT: &str = "8885f7c02f5d36c4b0eaba63a455b442b4333ab6";
 const DRIVERS: &str = "tools/m27/kext";
-/// Space the copy, the downloads and the builds take while they are there: 26 GB measured in Anathema's own build.
-pub const NEEDS_GB: u64 = 30;
+/// What a build needs beside the rest of the set-up, whose most comes later (in GiB): 77 of it all measured, docs/DESIGN.md.
+pub const NEEDS_GB: u64 = 12;
 
 /// What the build scripts call (tools/release/parts.sh has the same list), so that a missing one is said before anything
 /// starts and not after an hour.
@@ -55,6 +55,11 @@ pub fn building() -> bool {
 /// The checkout the user named.
 pub fn checkout() -> Option<PathBuf> {
     choice()["checkout"].as_str().map(PathBuf::from)
+}
+
+/// Apple's headers are here: the folder the user named, or fetched before.
+pub fn has_sdk() -> bool {
+    sdk().unwrap_or_else(|| home().join("source/work/sdk/MacOSX.sdk")).join("usr/lib/libSystem.tbd").is_file()
 }
 
 /// The macOS SDK the user named.
@@ -437,7 +442,9 @@ pub(super) fn build(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Res
     std::fs::create_dir_all(b.work.join("tmp"))?;
     let commit = b.copy()?;
     // (before the hours of building: what comes out says it is this version, and that one may have been withdrawn)
-    revoked::check(&b.system_version()?)?;
+    let version = b.system_version()?;
+    revoked::check(&version)?;
+    note("built_version", json!(version))?;
     if !done("fetch") {
         super::apple_licence(&sys().join("fetch.log"), say, ask)?;
     }
@@ -501,6 +508,11 @@ pub(super) fn built() -> Option<String> {
     let b = state()["built"].clone();
     let name = b["engine"].as_str()?;
     (b["choice"] == choice() && engine(name).join("anathema-core").is_file()).then(|| name.to_string())
+}
+
+/// The commit in the name of an engine built here ("0.1.5+e58b6b412..."). None: a released engine.
+pub(super) fn commit_of(engine: &str) -> Option<&str> {
+    engine.split_once('+').map(|(_, commit)| commit.get(..9).unwrap_or(commit))
 }
 
 /// The copy, the downloads and the builds: not needed once the disk is made.

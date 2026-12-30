@@ -81,8 +81,8 @@ pub struct Facts {
     pub virtiofsd: Option<PathBuf>,
     /// the kernel has an IOMMU switched on (PCI devices can be passed to a machine)
     pub iommu: bool,
-    /// gpu=virtio-3d: the Vulkan driver and render node a machine would get (gpu_vulkan=auto), or why there is none
-    pub vulkan: std::result::Result<String, String>,
+    /// The Vulkan driver a machine would get (gpu_vulkan=auto) and where it is, or why there is none
+    pub vulkan: std::result::Result<(&'static str, String), String>,
     pub versions: Vec<VersionFact>,
 }
 
@@ -301,19 +301,23 @@ pub fn judge(f: &Facts) -> Vec<Check> {
         "sudo modprobe udmabuf",
     ));
     out.push(match &f.vulkan {
-        Ok(found) => Check::new(
+        Ok((kind, at)) if crate::graphics::proven(kind) => {
+            Check::new("vulkan", "Guest graphics", Level::Ok, format!("gpu=auto: virtio-gpu with 3D acceleration (Vulkan driver {kind})"), at.clone())
+        }
+        // (not named in the line itself: it is a card gpu=auto does not use)
+        Ok((kind, at)) => Check::new(
             "vulkan",
-            "3D for guests",
+            "Guest graphics",
             Level::Ok,
-            format!("a Vulkan driver for a graphics card: {found}"),
-            format!("Needed for gpu=virtio-3d. {}", crate::graphics::on_this_host()),
+            "gpu=auto: virtio-gpu, 2D",
+            format!("3D acceleration is on by default with AMD graphics only. gpu=virtio-3d turns it on with this host's Vulkan driver: {kind}, {at}"),
         ),
         Err(why) => Check::new(
             "vulkan",
-            "3D for guests",
-            Level::Info,
-            "no Vulkan driver for a graphics card".to_string(),
-            format!("Needed for gpu=virtio-3d: {why}"),
+            "Guest graphics",
+            Level::Ok,
+            "gpu=auto: virtio-gpu, 2D",
+            format!("gpu=virtio-3d needs a Vulkan driver for a graphics card: {why}"),
         ),
     });
     out.push(optional(
@@ -440,12 +444,11 @@ pub fn gather() -> Facts {
         qemu_img: beside.or_else(|| paths::on_path("qemu-img")),
         virtiofsd: paths::helper("virtiofsd"),
         iommu: std::fs::read_dir("/sys/class/iommu").map(|d| d.count() > 0).unwrap_or(false),
-        vulkan: crate::vulkan::for_machine("auto")
-            .map(|c| {
-                let node = c.rendernode.map(|n| format!(", drawing on {}", n.display())).unwrap_or_default();
-                format!("{} ({}){node}", c.kind, c.icd.display())
-            })
-            .map_err(|e| e.to_string()),
+        vulkan: crate::graphics::vulkan_here().and_then(|kind| {
+            let c = crate::vulkan::for_machine(kind).map_err(|e| format!("{e:#}"))?;
+            let node = c.rendernode.map(|n| format!(", {}", n.display())).unwrap_or_default();
+            Ok((kind, format!("{}{node}", c.icd.display())))
+        }),
         versions: [crate::release::version()]
             .iter()
             .map(|v| {
@@ -456,14 +459,24 @@ pub fn gather() -> Facts {
     }
 }
 
+/// What only 3D takes is no warning where gpu=auto gives a guest none.
+fn only_3d(mut checks: Vec<Check>, on: bool) -> Vec<Check> {
+    for c in checks.iter_mut().filter(|c| !on && c.level == Level::Warn) {
+        c.level = Level::Info;
+    }
+    checks
+}
+
 /// {"checks": [...], "exit": 0 | 1 | 2}
 pub fn run() -> Value {
     let mut checks = judge(&gather());
     // zero copy for gpu=virtio-3d, for 1920x1080 frames (zerocopy.rs)
     #[cfg(target_os = "linux")]
     {
-        let node = crate::vulkan::for_machine("auto").ok().and_then(|c| c.rendernode);
-        checks.extend(crate::zerocopy::judge(&crate::zerocopy::gather(node.as_deref()), 1920, 1080));
+        let kind = crate::graphics::vulkan_here().ok();
+        let node = kind.and_then(|k| crate::vulkan::for_machine(k).ok()).and_then(|c| c.rendernode);
+        let zero = crate::zerocopy::judge(&crate::zerocopy::gather(node.as_deref()), 1920, 1080);
+        checks.extend(only_3d(zero, kind.is_some_and(crate::graphics::proven)));
     }
     json!({"checks": checks.iter().map(Check::json).collect::<Vec<_>>(), "exit": exit_code(&checks)})
 }
@@ -492,7 +505,7 @@ mod tests {
             qemu_img: Some(PathBuf::from("/usr/bin/qemu-img")),
             virtiofsd: Some(PathBuf::from("/usr/lib/virtiofsd")),
             iommu: true,
-            vulkan: Ok("nvidia (/usr/share/vulkan/icd.d/nvidia_icd.json), drawing on /dev/dri/renderD128".into()),
+            vulkan: Ok(("nvidia", "/usr/share/vulkan/icd.d/nvidia_icd.json, /dev/dri/renderD128".into())),
             versions: vec![
                 VersionFact { label: "macOS 1".into(), ready: true, begun: true, needs_gb: 60 },
                 VersionFact { label: "macOS 2".into(), ready: false, begun: false, needs_gb: 140 },
@@ -510,6 +523,18 @@ mod tests {
         // (one that is begun cannot go on)
         f.versions[1].begun = true;
         assert_eq!(says(&f).level, Level::Warn);
+    }
+
+    /// A card gpu=auto leaves alone is not named as the one guests get, and what only 3D takes does not warn there.
+    #[test]
+    fn graphics_as_automatic_takes_them() {
+        let says = |v| judge(&Facts { vulkan: v, ..good() }).into_iter().find(|c| c.id == "vulkan").unwrap().says;
+        assert_eq!(says(Ok(("nvidia", "/icd".into()))), "gpu=auto: virtio-gpu, 2D");
+        assert_eq!(says(Err("none".into())), "gpu=auto: virtio-gpu, 2D");
+        assert!(says(Ok(("amd", "/icd".into()))).contains("3D acceleration (Vulkan driver amd)"));
+        let warn = || vec![Check::new("zc-list", "", Level::Warn, "", ""), Check::new("zc-dev", "", Level::Ok, "", "")];
+        assert_eq!(only_3d(warn(), false).iter().map(|c| c.level).collect::<Vec<_>>(), [Level::Info, Level::Ok]);
+        assert_eq!(only_3d(warn(), true)[0].level, Level::Warn);
     }
 
     fn level(checks: &[Check], id: &str) -> Level {

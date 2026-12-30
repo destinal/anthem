@@ -175,7 +175,7 @@ pub fn judge(f: &Facts, width: u32, height: u32) -> Vec<Check> {
             what,
             Level::Info,
             "NVIDIA dma-buf import depends on the driver and memory type",
-            "The RTX 5060 Ti accepted an imported udmabuf. This check does not test Vulkan import.",
+            "This check does not test Vulkan import.",
         ),
         Some(0x1002) => Check::new("zc-route", what, Level::Info, "AMD: by its dma-buf", ""),
         Some(0x8086) => Check::new("zc-route", what, Level::Info, "Intel: by its dma-buf", ""),

@@ -33,7 +33,7 @@ pub fn is(build: &str) -> bool {
 
 /// Far above a real SHA256SUMS (2 KB).
 const MAX_SUMS: u64 = 64 * 1024;
-/// Free space for all of it, the finished disk included (in GiB; 0.1.5 and a preview of 0.2.0 measured: docs/DESIGN.md).
+/// Free space for all of it, the finished disk included (in GiB; 0.1.5 and 0.2.0 measured: docs/DESIGN.md).
 const NEEDS_GB: u64 = 72;
 
 pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded from Apple and put together on this computer, the way Anathema's installer does it on a PC.";
@@ -41,7 +41,7 @@ pub const ABOUT: &str = "The newest macOS that Anathema supports: downloaded fro
 /// Where everything comes from: said by the wizard and by `anthem setup`, in these words.
 pub const FROM_APPLE: &str = "macOS itself is always downloaded from Apple to this computer, after you've read Apple's licence, and put together here. One part of Apple's does not come from Apple's own servers: the Kernel Debug Kit, with the kernel and Apple's drivers. Anathema's installer downloads it from a copy on GitHub that is not Apple's, and checks it against a fixed checksum. Anthem never contains or shares any of this.";
 pub const FROM_ANATHEMA: &str = "Anathema's own parts (installer, translator, drivers, graphics) are downloaded from Anathema's release page.";
-pub const BUILT_HERE: &str = "Anathema's own parts (engine, translator, drivers, graphics) are built on this computer from its source text. Its companion app, which only a Mac can build, comes from Anathema's release page.";
+pub const BUILT_HERE: &str = "Anathema's own parts (engine, translator, drivers, graphics) are built on this computer from its source code. Its companion app, which only a Mac can build, comes from Anathema's release page.";
 
 pub struct Step {
     pub id: &'static str,
@@ -53,10 +53,10 @@ pub struct Step {
 const STEPS: [Step; 5] = [
     Step { id: "get", title: "Anathema's installer", about: "The published installer (150 to 300 MB) with Anathema's own parts, checked against Anathema's signature.", minutes: 1 },
     // only where the user chose it (parts.rs). Its time: PARTS_MINUTES
-    Step { id: "parts", title: "Building Anathema's parts", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source text. This takes long, and the computer has a lot to do: 71 minutes on a fast PC with 14 threads at work, longer on others.", minutes: 71 },
-    Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers. Apple's licence is shown first.", minutes: 15 },
-    Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and translates its programs. This is the long part; it is done once, not for every machine.", minutes: 15 },
-    Step { id: "disk", title: "The system disk", about: "The disk all machines start from.", minutes: 6 },
+    Step { id: "parts", title: "Building Anathema's parts", about: "The engine, the translator, the drivers and the graphics, built from Anathema's source code. This keeps the CPU busy: 71 to 106 minutes were measured on a PC with 20 threads, longer on others.", minutes: 90 },
+    Step { id: "fetch", title: "macOS from Apple", about: "About 10 GB from Apple's servers.", minutes: 15 },
+    Step { id: "make", title: "Preparing macOS for this computer", about: "Unpacks macOS and recompiles its arm64 programs to x86-64. Done once, not for every virtual machine.", minutes: 15 },
+    Step { id: "disk", title: "The system disk", about: "The base image: every virtual machine is a linked clone of it.", minutes: 6 },
 ];
 
 fn steps() -> Vec<&'static Step> {
@@ -83,7 +83,7 @@ pub struct Account {
 const HELPER: &[u8] = include_bytes!("../../../guest/adbd/nocry-adbd");
 
 /// What the choice gives and what it costs, in the window and on the command line.
-pub const HELPER_ABOUT: &str = "For copying files in and out, shared folders that open by themselves, and the right time after a pause. Any program and any user of this computer can then do anything in this macOS, without its password. Without it, those three are missing. It can't be changed later: a macOS with another choice is set up in a work folder of its own (the README says how).";
+pub const HELPER_ABOUT: &str = "For copying files in and out, shared folders that open by themselves, and the right time after a suspend. Any program and any user of this computer can then do anything in this macOS, without its password. Without it, those three are missing. It can't be changed later: a macOS with another choice is set up in a work folder of its own (the README says how).";
 
 impl Account {
     pub fn from_json(v: &Value) -> Result<Account> {
@@ -141,21 +141,21 @@ fn note(key: &str, value: Value) -> Result<()> {
     Ok(std::fs::rename(new, sys().join("state.json"))?)
 }
 
-/// "macOS (26C62), Anathema 0.1.3"; with parts built here "macOS (26C62), Anathema 615a3daa2 built here"
+/// "macOS 27.3 (26C62), Anathema 0.1.3"; with parts built here "macOS 27.3 (26C62), Anathema 0.2.0 built from 615a3daa2"
 pub fn label() -> String {
     let l = label_of(&state());
     if channel::now() == channel::Channel::Stable { l } else { format!("{l} (Experimental)") }
 }
 
 fn label_of(s: &Value) -> String {
-    let by = match s["made_with"].as_str().and_then(|m| m.split_once('+')) {
-        Some((_, commit)) => Some(format!("{} built here", commit.get(..9).unwrap_or(commit))),
+    let by = match s["made_with"].as_str().and_then(parts::commit_of) {
+        Some(commit) => Some(s["built_version"].as_str().map_or_else(|| format!("{commit} built here"), |v| format!("{v} built from {commit}"))),
         None => s["version"].as_str().map(str::to_string),
     };
     match (s["macos"].as_str(), by) {
-        (Some(m), Some(v)) => format!("macOS ({m}), Anathema {v}"),
+        (Some(m), Some(v)) => format!("{} ({m}), Anathema {v}", Version::of(m).name()),
         (None, Some(v)) => format!("macOS, Anathema {v}"),
-        _ => "macOS, as Anathema's installer makes it".into(),
+        _ => "macOS 27".into(),
     }
 }
 
@@ -229,12 +229,14 @@ pub fn machine_system(by_hand: bool) -> Value {
 }
 
 /// The settings of a machine still to be made from this disk image, or an installer medium ("installer"), and what gpu=auto
-/// would take in it on this host: {"settings": settings.rs `describe_for`, "gpu_auto": {"card", "why"}}.
+/// would take in it on this host: {"settings": settings.rs `describe_for`, "gpu_auto": {"card", "why"}, "gpu_std": why its default is
+/// Standard VGA, or null}.
 pub fn new_machine(source: &str) -> Value {
     let by_hand = source == "installer";
     let of = if by_hand { Some(channel::now()) } else { channel::of_disk(Path::new(source)) };
     let system = of.map_or(Value::Null, |c| c.with(|| machine_system(by_hand)));
-    json!({"settings": settings::describe_for(&system, &json!({})), "gpu_auto": crate::graphics::for_new(&system)})
+    json!({"settings": settings::describe_for(&system, &json!({})), "gpu_auto": crate::graphics::for_new(&system),
+        "gpu_std": if by_hand { None } else { crate::graphics::std_why(&system) }})
 }
 
 fn done(id: &str) -> bool {
@@ -253,9 +255,9 @@ pub fn plan() -> Value {
     json!({
         "macos": v.json(), "channel": channel::describe(), "versions": crate::versions::describe(), "system": sys(), "free_gb": setup::free_gb(&sys()),
         "steps": steps().iter().map(|s| json!({"id": s.id, "title": s.title, "about": s.about, "minutes": minutes(s),
-            "licence": (s.id == "fetch").then_some("Apple's software licence for macOS"), "state": if done(s.id) { "done" } else { "todo" }})).collect::<Vec<_>>(),
+            "licence": licence_of(s.id, !state()["licence"].is_null(), (parts::building() && !done("parts")).then(parts::has_sdk)), "state": if done(s.id) { "done" } else { "todo" }})).collect::<Vec<_>>(),
         "next": left.first().map(|s| s.id), "minutes_left": left.iter().map(|s| minutes(s)).sum::<u32>(), "ready": disk().is_some(),
-        "systems": setup::systems(&v), "running": setup::running(&v), "left_behind": setup::left_behind(),
+        "systems": setup::systems(&v), "gpu_std": disk().and_then(|_| crate::graphics::std_why(&machine_system(false))), "running": setup::running(&v), "left_behind": setup::left_behind(),
         "needs_gb": if disk().is_some() || setup::running(&v) { 0 } else { needs_gb() }, "account": state()["user"], "account_name": state()["full_name"], "wants": state()["wants"],
         // (null: not known before the installer is here)
         "autologin": engine_name().is_some().then(|| engine_has("--autologin") || engine_has("--test-autologin")),
@@ -266,6 +268,16 @@ pub fn plan() -> Value {
     })
 }
 
+/// The licence a step still asks for: none any more once its text was accepted. Where the parts are built, theirs asks for
+/// macOS' too, before the long build. `parts`: they are still to be built, and whether the SDK's headers are here.
+fn licence_of(id: &str, accepted: bool, parts: Option<bool>) -> Option<&'static str> {
+    match (id, parts) {
+        ("parts", Some(_)) | ("fetch", None) if !accepted => Some("Apple's software licence for macOS"),
+        ("parts", Some(false)) => Some("Apple's licence for the macOS SDK"),
+        _ => None,
+    }
+}
+
 fn needs_gb() -> u64 {
     let parts = if parts::building() && !done("parts") { parts::NEEDS_GB } else { 0 };
     NEEDS_GB.saturating_sub(used_gb()) + parts
@@ -274,7 +286,7 @@ fn needs_gb() -> u64 {
 fn enough_room(anyway: bool) -> Result<()> {
     let plan = plan();
     if let (Some(free), Some(needs), false) = (plan["free_gb"].as_u64(), plan["needs_gb"].as_u64(), anyway) {
-        ensure!(free >= needs, "There are {free} GB free in {}, and macOS needs {needs} GB more while it is prepared (about 25 GB stay)", sys().display());
+        ensure!(free >= needs, "There are {free} GB free in {}, and macOS needs {needs} GB more while it is prepared (about 29 GB stay)", sys().display());
     }
     Ok(())
 }
@@ -779,6 +791,23 @@ fn unpack(mut r: impl Read, to: &Path) -> Result<usize> {
 
 // ---- the engine at work
 
+/// How far a download or a copy is. "left_s": what it takes by its own estimate, so that the time left in all is no less.
+fn bytes(id: &str, done: f64, total: f64, eta: Option<f64>) -> Value {
+    let eta = eta.filter(|s| *s >= 1.0);
+    let left = eta.map(|s| format!(", about {} min left", (s / 60.0).ceil())).unwrap_or_default();
+    json!({"kind": "status", "id": id, "text": format!("{:.1} of {:.1} GB{left}", done / 1e9, total / 1e9), "left_s": eta})
+}
+
+/// The engine's name for what it does now. The disk image is written with its command for a USB stick, and named after that.
+fn title(id: &str, of: &str) -> String {
+    match (id, of) {
+        ("disk", "Writing the stick") => "Writing the disk image".into(),
+        ("disk", "Reading the stick back") => "Verifying the disk image".into(),
+        ("disk", _) => of.replace("USB stick", "disk image").replace("stick", "disk image"),
+        _ => of.into(),
+    }
+}
+
 /// Runs the engine and passes on what it says. Ok(None): it ended well; Ok(Some(event)): it stopped at a licence.
 fn drive(args: &[String], stdin: Option<&str>, id: &str, log: &Path, say: Say, seen: &mut dyn FnMut(&Value)) -> Result<Option<Value>> {
     // (Apple's licence is asked for before the long build: the released engine does that)
@@ -818,14 +847,13 @@ fn drive(args: &[String], stdin: Option<&str>, id: &str, log: &Path, say: Say, s
                 told = Some(std::time::Instant::now());
                 let (done, total) = (e["done"].as_f64().unwrap_or(0.0), e["total"].as_f64().unwrap_or(0.0));
                 if e["unit"] == "bytes" {
-                    let left = e["eta_s"].as_f64().filter(|s| *s >= 1.0).map(|s| format!(", about {} min left", (s / 60.0).ceil())).unwrap_or_default();
-                    say(&json!({"kind": "status", "id": id, "text": format!("{:.1} of {:.1} GB{left}", done / 1e9, total / 1e9)}));
+                    say(&bytes(id, done, total, e["eta_s"].as_f64()));
                 } else {
                     say(&json!({"kind": "progress", "id": id, "done": done as u64, "total": total as u64, "what": e["unit"]}));
                 }
                 continue;
             }
-            "step" => say(&json!({"kind": "line", "id": id, "text": e["title"]})),
+            "step" => say(&json!({"kind": "line", "id": id, "text": title(id, e["title"].as_str().unwrap_or(""))})),
             "log" if e["level"] == "warn" => say(&json!({"kind": "line", "id": id, "text": e["text"]})),
             "license" => licence = Some(e.clone()),
             "error" => error = Some(e.clone()),
@@ -884,7 +912,7 @@ fn fetch(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
             args.extend(["--accept-license".into(), "--license-sha256".into(), sha.clone()]);
         }
         let Some(l) = drive(&args, None, "fetch", log, say, &mut seen)? else { break };
-        agree(&l, say, ask)?;
+        agree("fetch", &l, say, ask)?;
     }
     if let Some(b) = build {
         note("macos", json!(b))?;
@@ -892,14 +920,14 @@ fn fetch(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
     Ok(())
 }
 
-/// Apple's licence as the engine shows it, put to the user.
-fn agree(l: &Value, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
+/// Apple's licence as the engine shows it, put to the user by the step that runs.
+fn agree(id: &str, l: &Value, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
     let (sha, text) = (l["sha256"].as_str().unwrap_or("").to_string(), l["text"].as_str().unwrap_or("").to_string());
     ensure!(!sha.is_empty() && !text.is_empty() && state()["licence"] != json!(sha), "Apple's licence could not be read");
     let file = sys().join("licence-macos.txt");
     std::fs::write(&file, &text)?;
     let l = Licence { what: "Apple's software licence for macOS".into(), text, sha256: sha.clone(), file };
-    say(&json!({"kind": "licence", "id": "fetch", "what": l.what, "file": l.file, "sha256": l.sha256}));
+    say(&json!({"kind": "licence", "id": id, "what": l.what, "file": l.file, "sha256": l.sha256}));
     ensure!(ask(&l), "{} was not accepted: macOS was not downloaded", l.what);
     note("licence", json!(sha))
 }
@@ -908,7 +936,7 @@ fn agree(l: &Value, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
 fn apple_licence(log: &Path, say: Say, ask: &dyn Fn(&Licence) -> bool) -> Result<()> {
     if state()["licence"].is_null() {
         if let Some(l) = drive(&fetch_words(), None, "parts", log, say, &mut |_| ())? {
-            agree(&l, say, ask)?;
+            agree("parts", &l, say, ask)?;
         }
     }
     Ok(())
@@ -926,10 +954,10 @@ fn jobs() -> usize {
 }
 
 /// About how long a step takes here. Measured on 2026-12-28: the parts 71 minutes with 14 jobs on a PC that was busy with other
-/// work too (one run, so no formula for fewer threads). With 0.1.3: of 14.5 minutes with 12 jobs, 5.4 were translating,
-/// which is all that gets faster with more threads; the disk 6 minutes with reading it back.
+/// work too, 106 on 2026-12-29 (no formula for fewer threads). Preparing: 16 to 38 minutes with 18 jobs, 21 to 26 with 0.1.5;
+/// about a third of it is translating, which is all that gets faster with more threads. The disk: 5 to 8 minutes.
 fn minutes(s: &Step) -> u32 {
-    if s.id == "make" { 10 + 70 / jobs() as u32 } else { s.minutes }
+    if s.id == "make" { 16 + 100 / jobs() as u32 } else { s.minutes }
 }
 
 /// The volume straight from the lists of what belongs in it, as the installer does it on a PC: the same volume, without a

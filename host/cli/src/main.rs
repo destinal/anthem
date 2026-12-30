@@ -157,10 +157,10 @@ usage: anthem <command>
                                      work folder of its own (ANTHEM_WORK=FOLDER anthem setup run ...)
   setup run parts=released|build [checkout=DIR] [sdk=DIR] [source=URL] [commit=HASH] [drivers=URL]
                                      Anathema's own parts (translator, drivers, graphics): the released ones, or built
-                                     on this computer from its source text: the commit this Anthem was tried with (from
+                                     on this computer from its source code: the commit this Anthem was tried with (from
                                      github.com/destinal/anathema), another repository or commit (source=, commit=,
-                                     drivers=: kept; one given empty goes back), or DIR, which is only read. Takes 40 to 70
-                                     minutes longer and 30 GB more; missing programs are named first. sdk=: a macOS SDK you
+                                     drivers=: kept; one given empty goes back), or DIR, which is only read. Takes 1 to 2
+                                     hours longer and 12 GB more disk space; missing programs are named first. sdk=: a macOS SDK you
                                      have, in place of a download. The choice is kept
   setup channel [stable|experimental] [--json]
                                      the release channels, and what is set up of each; with a name it is chosen from

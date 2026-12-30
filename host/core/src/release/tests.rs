@@ -141,9 +141,42 @@ fn test_settings_are_for_tests() {
 #[test]
 fn a_system_says_whose_parts_it_has() {
     let released = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3"});
-    assert_eq!(label_of(&released), "macOS (26C62), Anathema 0.1.3");
+    assert_eq!(label_of(&released), "macOS 27.3 (26C62), Anathema 0.1.3");
     let own = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3+615a3daa2973"});
-    assert_eq!(label_of(&own), "macOS (26C62), Anathema 615a3daa2 built here");
+    assert_eq!(label_of(&own), "macOS 27.3 (26C62), Anathema 615a3daa2 built here");
+    let own = json!({"macos": "26C62", "version": "0.1.3", "made_with": "0.1.3+615a3daa2973", "built_version": "0.2.0"});
+    assert_eq!(label_of(&own), "macOS 27.3 (26C62), Anathema 0.2.0 built from 615a3daa2");
+}
+
+/// The window says "asks for a licence" of these steps: of none any more whose text was accepted.
+#[test]
+fn a_licence_is_asked_once_and_by_the_step_that_needs_it() {
+    let (macos, sdk) = (Some("Apple's software licence for macOS"), Some("Apple's licence for the macOS SDK"));
+    assert_eq!((licence_of("fetch", false, None), licence_of("fetch", true, None)), (macos, None));
+    // built here: the parts ask for both, before the long build, and the download after them for none
+    assert_eq!((licence_of("parts", false, Some(true)), licence_of("fetch", false, Some(true))), (macos, None));
+    assert_eq!((licence_of("parts", true, Some(false)), licence_of("parts", true, Some(true))), (sdk, None));
+    assert!(["get", "make", "disk"].iter().all(|s| licence_of(s, false, None).is_none()));
+    // and the question carries the step that asks it, which the window waits on
+    let me = include_str!("../release.rs");
+    assert!(me.contains(r#"agree("parts", &l"#) && me.contains(r#"agree("fetch", &l"#) && me.contains(r#""kind": "licence", "id": id"#));
+}
+
+/// The virtual disk is written by the engine's command for USB sticks: a window names what is done here.
+#[test]
+fn no_stick_is_named_where_there_is_none() {
+    assert_eq!(title("disk", "Writing the stick"), "Writing the disk image");
+    assert_eq!(title("disk", "Reading the stick back"), "Verifying the disk image");
+    assert_eq!(title("disk", "Checking the USB stick"), "Checking the disk image");
+    assert_eq!(title("make", "Preparing the drivers"), "Preparing the drivers");
+}
+
+/// A download's own estimate goes with its line, so that the time left in all is never less.
+#[test]
+fn what_is_left_is_said_in_seconds_too() {
+    let e = bytes("fetch", 0.7e9, 1.6e9, Some(200.0));
+    assert_eq!((&e["text"], &e["left_s"]), (&json!("0.7 of 1.6 GB, about 4 min left"), &json!(200.0)));
+    assert_eq!(bytes("fetch", 0.7e9, 1.6e9, None)["left_s"], Value::Null);
 }
 
 /// What Anthem looks for in an engine's program is there in the words the engine has it in.

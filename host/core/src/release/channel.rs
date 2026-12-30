@@ -5,7 +5,7 @@
 //!
 //!   <work>/channel      the chosen channel's id; without the file it is Stable
 
-use super::{home, installer_image, state, test_setting};
+use super::{home, installer_image, parts, state, test_setting};
 use crate::setup;
 use crate::{paths, versions::Version};
 use anyhow::{bail, Context, Result};
@@ -178,8 +178,12 @@ impl Channel {
 
     fn json(self) -> Value {
         self.with(|| {
-            json!({"id": self.id(), "name": self.name(), "about": self.about(), "warning": self.warning(), "release": if self.self_built() { Value::Null } else { state()["version"].clone() },
-                "installed": super::disk().is_some(), "folder": home(), "available": true, "why_not": null, "how": if self.self_built() { "build" } else { "release" }, "note": self.note()})
+            let (s, installed) = (state(), super::disk().is_some());
+            // (what was built here has the installer of a release, and a version of its own)
+            let built = parts::commit_of(s["made_with"].as_str().unwrap_or("")).is_some();
+            let release = if built { s["built_version"].clone() } else if self.self_built() && !installed { Value::Null } else { s["version"].clone() };
+            json!({"id": self.id(), "name": self.name(), "about": self.about(), "warning": self.warning(), "release": release, "installed": installed,
+                "folder": home(), "available": true, "why_not": null, "how": if self.self_built() { "build" } else { "release" }, "note": self.note()})
         })
     }
 }
