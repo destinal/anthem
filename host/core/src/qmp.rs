@@ -262,6 +262,7 @@ pub struct Qmp {
     r: BufReader<Box<dyn Stream>>,
     w: Box<dyn Stream>,
     timeout: Duration,
+    guest_off: bool,
 }
 
 impl Qmp {
@@ -269,21 +270,28 @@ impl Qmp {
         let s = e.connect().context("the emulator does not answer")?;
         s.set_timeout(Some(timeout))?;
         let w = s.try_clone_box()?;
-        let mut q = Qmp { r: BufReader::new(s), w, timeout };
+        let mut q = Qmp { r: BufReader::new(s), w, timeout, guest_off: false };
         let mut hello = String::new();
         q.r.read_line(&mut hello)?;
         q.cmd("qmp_capabilities", Value::Null)?;
         Ok(q)
     }
 
-    /// Until the emulator says something by itself (an event: read, and given to nobody), `limit` at most.
+    /// Until the emulator says something by itself (an event: read; only the guest's shutdown is kept), `limit` at most.
     pub fn wait(&mut self, limit: Duration) -> Result<()> {
         self.w.set_timeout(Some(limit))?;
         let said = self.r.fill_buf().map(<[u8]>::len);
         self.w.set_timeout(Some(self.timeout))?;
         match said {
             Ok(0) => bail!("the emulator hung up"),
-            Ok(_) => self.r.read_line(&mut String::new()).map(|_| ()).map_err(Into::into),
+            Ok(_) => {
+                let mut line = String::new();
+                self.r.read_line(&mut line)?;
+                if let Ok(v) = serde_json::from_str(&line) {
+                    self.note(&v);
+                }
+                Ok(())
+            }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(()),
             Err(e) => Err(e.into()),
         }
@@ -309,6 +317,26 @@ impl Qmp {
         Ok(format!("/dev/fdset/{}", set["fdset-id"].as_u64().ok_or_else(|| anyhow!("the emulator did not take the file"))?))
     }
 
+    fn note(&mut self, said: &Value) {
+        let data = &said["data"];
+        self.guest_off |= said["event"] == "SHUTDOWN" && data["guest"] == true && data["reason"] == "guest-shutdown";
+    }
+
+    /// The guest has shut itself down (QEMU's SHUTDOWN event, as far as it has been read).
+    pub fn guest_shut_down(&self) -> bool {
+        self.guest_off
+    }
+
+    /// Reads what an emulator that has ended left unread; its last events are in there.
+    pub fn drain(&mut self) {
+        // (ends with the hang-up; bounded in case another process still holds the socket)
+        for _ in 0..1000 {
+            if self.wait(Duration::from_millis(50)).is_err() {
+                break;
+            }
+        }
+    }
+
     fn answer(&mut self) -> Result<Value> {
         loop {
             let mut line = String::new();
@@ -316,6 +344,7 @@ impl Qmp {
                 bail!("the emulator hung up");
             }
             let Ok(r) = serde_json::from_str::<Value>(&line) else { continue };
+            self.note(&r);
             if let Some(v) = r.get("return") {
                 return Ok(v.clone());
             }

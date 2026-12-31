@@ -289,6 +289,27 @@ fn without_3d(settings: &Value, args: &[String], ran: Duration) -> bool {
     crate::settings::text(settings, "gpu") == crate::graphics::AUTO && crate::graphics::card_of(args) == "virtio-3d" && ran < AT_START
 }
 
+/// What QEMU's end means for the machine.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    /// Switched off, or stopped.
+    Off,
+    /// The guest had shut down; QEMU crashed while closing.
+    OffCrashed,
+    /// Start again without 3D.
+    Retry2d,
+    Crashed,
+}
+
+fn ended(success: bool, stopping: bool, guest_off: bool, without_3d: bool) -> Ended {
+    match () {
+        _ if success || stopping => Ended::Off,
+        _ if guest_off => Ended::OffCrashed,
+        _ if without_3d => Ended::Retry2d,
+        _ => Ended::Crashed,
+    }
+}
+
 fn run_once(
     m: &Machine,
     run: &Path,
@@ -422,6 +443,7 @@ fn run_once(
     crate::laptop::watch(m, ends.get(crate::laptop::MONITOR), adb_stop.clone());
     let mine = ends.get("run-qmp");
     let mut monitor: Option<Qmp> = None;
+    let mut guest_off = false;
     let mut state = json!({"started": started, "qemu_pid": qemu.id(), "own_qemu": plan.own, "displays": plan.vnc, "status": "starting",
                            "gpu": crate::graphics::card_of(&plan.args), "gpu_why": plan.gpu_why, "screen": plan.screen});
     let mut written = Value::Null;
@@ -436,16 +458,28 @@ fn run_once(
     let result = loop {
         if let Some(st) = qemu.try_wait()? {
             // QEMU ended: asked to (a stop, the guest's own shutdown ends it with 0), or not
+            if let Some(q) = monitor.as_mut() {
+                q.drain();
+                guest_off |= q.guest_shut_down();
+            }
             let stopping = STOP.load(Ordering::SeqCst) || run.join(STOPPING).exists();
-            break if st.success() || stopping {
-                Ok(())
-            } else {
-                let said = last_line(&err);
-                if saved.is_none() && without_3d(m.settings(), &plan.args, since.elapsed()) {
+            let retry = saved.is_none() && without_3d(m.settings(), &plan.args, since.elapsed());
+            let said = || last_line(&err);
+            break match ended(st.success(), stopping, guest_off, retry) {
+                Ended::Off => Ok(()),
+                Ended::OffCrashed => {
+                    println!("the guest OS shut down, the machine is powered off; QEMU crashed while closing ({st}): {}", said());
+                    Ok(())
+                }
+                Ended::Retry2d => {
                     adb_stop.store(true, Ordering::SeqCst);
+                    let said = said();
                     return Err(No3d(if said.is_empty() { st.to_string() } else { said }).into());
                 }
-                Err(anyhow::anyhow!("QEMU ended by itself ({st}){}", if said.is_empty() { String::new() } else { format!(": {said}") }))
+                Ended::Crashed => {
+                    let said = said();
+                    Err(anyhow::anyhow!("QEMU ended by itself ({st}){}", if said.is_empty() { String::new() } else { format!(": {said}") }))
+                }
             };
         }
         if STOP.load(Ordering::SeqCst) {
@@ -518,7 +552,10 @@ fn run_once(
                 monitor = Qmp::connect(&mine, Duration::from_secs(2)).ok();
             }
             if let Some(q) = monitor.as_mut() {
-                match q.cmd("query-status", Value::Null) {
+                let answer = q.cmd("query-status", Value::Null);
+                // (a closing QEMU reports the shutdown and then no longer answers: keep it before the line is dropped)
+                guest_off |= q.guest_shut_down();
+                match answer {
                     Ok(v) => state["status"] = v["status"].clone(),
                     Err(_) => monitor = None,
                 }
@@ -555,6 +592,14 @@ mod tests {
         assert!(!without_3d(&auto, &flat, Duration::from_secs(1)), "2D that fails is not tried for ever");
         assert!(!without_3d(&named, &gl, Duration::from_secs(1)));
         assert!(!without_3d(&auto, &gl, Duration::from_secs(60)), "a machine that ran is not started again");
+    }
+
+    #[test]
+    fn a_crash_after_the_guests_shutdown_is_no_reason_for_2d() {
+        assert_eq!(ended(false, false, true, true), Ended::OffCrashed);
+        assert_eq!(ended(false, false, false, true), Ended::Retry2d);
+        assert_eq!(ended(false, false, false, false), Ended::Crashed);
+        assert_eq!(ended(true, false, false, true), Ended::Off);
     }
 
     #[test]
